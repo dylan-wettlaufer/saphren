@@ -8,6 +8,13 @@
 export { computeLineDiff, type DiffLine, type DiffLineType } from "./diff";
 export { WorkspaceError, type WorkspaceErrorCode } from "./error";
 export { hasContentChanged, hashContent } from "./hash";
+export {
+  DEFAULT_TREE_DEBOUNCE_MS,
+  WorkspaceWatcher,
+  type WorkspaceTreeUpdatedEvent,
+  type WorkspaceWatcherEventMap,
+  type WorkspaceWatcherOptions,
+} from "./watcher";
 export { Workspace, type SearchMatch } from "./workspace";
 export {
   WorkspaceState,
