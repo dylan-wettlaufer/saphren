@@ -6,28 +6,51 @@
 
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { CORE_VERSION } from "@core/index";
+import {
+  DEFAULT_BIND_ADDR,
+  DEFAULT_BIND_HOST,
+  DEFAULT_BIND_PORT,
+  MCP_PATH,
+  SaphrenMcpServer,
+  type McpServerStatus,
+  type SaphrenMcpServerOptions,
+} from "./server";
+import {
+  registerSaphrenTools,
+  type RegisterSaphrenToolsOptions,
+  type WorkspaceStateGetter,
+} from "./tools";
 
-/** Default local loopback host for the Saphren MCP server. */
-export const DEFAULT_BIND_HOST = "127.0.0.1";
-
-/** Default local TCP port for the Saphren MCP server. */
-export const DEFAULT_BIND_PORT = 4721;
-
-/** Default local bind address for the Saphren MCP server. */
-export const DEFAULT_BIND_ADDR = `${DEFAULT_BIND_HOST}:${DEFAULT_BIND_PORT}`;
-
-/** HTTP path where the Streamable HTTP MCP endpoint is mounted. */
-export const MCP_PATH = "/mcp";
+export {
+  DEFAULT_BIND_ADDR,
+  DEFAULT_BIND_HOST,
+  DEFAULT_BIND_PORT,
+  MCP_PATH,
+  SaphrenMcpServer,
+  registerSaphrenTools,
+  type McpServerStatus,
+  type RegisterSaphrenToolsOptions,
+  type SaphrenMcpServerOptions,
+  type WorkspaceStateGetter,
+};
 
 /** Returns the underlying core version coupled to this MCP module. */
 export function coreVersion(): string {
   return CORE_VERSION;
 }
 
-/** Builds a configured placeholder `McpServer` instance for Saphren. */
-export function createMcpServer(): McpServer {
-  return new McpServer({
+/**
+ * Builds a configured `McpServer` instance for Saphren.
+ *
+ * When `options` are provided, registers all v0.1 workspace tools on the server.
+ */
+export function createMcpServer(options?: RegisterSaphrenToolsOptions): McpServer {
+  const server = new McpServer({
     name: "saphren",
     version: CORE_VERSION,
   });
+  if (options) {
+    registerSaphrenTools(server, options);
+  }
+  return server;
 }

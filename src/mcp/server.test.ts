@@ -1,0 +1,612 @@
+import * as fs from "node:fs";
+import { createServer as createHttpServer, type Server as HttpServer } from "node:http";
+import * as os from "node:os";
+import * as path from "node:path";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { hashContent, WorkspaceState, type PendingChange } from "@core/index";
+import {
+  DEFAULT_BIND_HOST,
+  DEFAULT_BIND_PORT,
+  MCP_PATH,
+  SaphrenMcpServer,
+  type McpServerStatus,
+} from "./index";
+
+interface ConnectedClient {
+  client: Client;
+  transport: StreamableHTTPClientTransport;
+}
+
+function makeTempDir(prefix: string): string {
+  return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+}
+
+function writeFile(root: string, relPath: string, content: string): void {
+  const fullPath = path.join(root, relPath);
+  fs.mkdirSync(path.dirname(fullPath), { recursive: true });
+  fs.writeFileSync(fullPath, content, "utf8");
+}
+
+function parseToolJson<T>(result: Awaited<ReturnType<Client["callTool"]>>): T {
+  expect(result.isError).not.toBe(true);
+  const content = result.content as Array<{ type: string; text?: string }>;
+  expect(content.length).toBeGreaterThan(0);
+  expect(content[0]?.type).toBe("text");
+  return JSON.parse(content[0]!.text!) as T;
+}
+
+function getToolErrorText(result: Awaited<ReturnType<Client["callTool"]>>): string {
+  expect(result.isError).toBe(true);
+  const content = result.content as Array<{ type: string; text?: string }>;
+  expect(content.length).toBeGreaterThan(0);
+  return content[0]?.text ?? "";
+}
+
+async function connectClient(status: McpServerStatus): Promise<ConnectedClient> {
+  if (!status.url) {
+    throw new Error("Server status URL is null");
+  }
+  const transport = new StreamableHTTPClientTransport(new URL(status.url), {
+    requestInit: {
+      headers: {
+        Authorization: `Bearer ${status.token}`,
+      },
+    },
+  });
+  const client = new Client({ name: "saphren-test-client", version: "0.1.0" });
+  await client.connect(transport);
+  return { client, transport };
+}
+
+describe("SaphrenMcpServer", () => {
+  const servers: SaphrenMcpServer[] = [];
+  const clients: ConnectedClient[] = [];
+  const tempDirs: string[] = [];
+  const extraHttpServers: HttpServer[] = [];
+
+  afterEach(async () => {
+    while (clients.length > 0) {
+      const conn = clients.pop()!;
+      await conn.client.close().catch(() => {});
+    }
+    while (servers.length > 0) {
+      const server = servers.pop()!;
+      await server.stop().catch(() => {});
+    }
+    while (extraHttpServers.length > 0) {
+      const httpServer = extraHttpServers.pop()!;
+      await new Promise<void>((resolve) => {
+        httpServer.close(() => resolve());
+        httpServer.closeAllConnections();
+      });
+    }
+    while (tempDirs.length > 0) {
+      const dir = tempDirs.pop()!;
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  function createWorkspaceDir(files: Record<string, string>): string {
+    const dir = makeTempDir("saphren-mcp-ws-");
+    tempDirs.push(dir);
+    for (const [rel, content] of Object.entries(files)) {
+      writeFile(dir, rel, content);
+    }
+    return dir;
+  }
+
+  describe("authentication, HTTP routing, and lifecycle", () => {
+    it("rejects requests without a valid Authorization: Bearer token with 401 Unauthorized", async () => {
+      const server = new SaphrenMcpServer({
+        getWorkspaceState: () => null,
+        port: 0,
+      });
+      servers.push(server);
+
+      const initialStatus = server.getStatus();
+      expect(initialStatus.running).toBe(false);
+      expect(initialStatus.url).toBeNull();
+      expect(initialStatus.port).toBeNull();
+      expect(initialStatus.token).toMatch(/^[a-f0-9]{64}$/);
+
+      const status = await server.start();
+      expect(status.running).toBe(true);
+      expect(status.port).toBeGreaterThan(0);
+      expect(status.url).toBe(`http://${DEFAULT_BIND_HOST}:${status.port}${MCP_PATH}`);
+
+      const url = status.url!;
+      const initPayload = JSON.stringify({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "initialize",
+        params: {
+          protocolVersion: "2025-03-26",
+          capabilities: {},
+          clientInfo: { name: "raw", version: "0.1.0" },
+        },
+      });
+
+      // Missing Authorization header
+      const missingRes = await fetch(url, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Accept: "application/json, text/event-stream" },
+        body: initPayload,
+      });
+      expect(missingRes.status).toBe(401);
+      expect(missingRes.headers.get("www-authenticate")).toContain("Bearer");
+
+      // Wrong token of different length
+      const wrongShortRes = await fetch(url, {
+        method: "POST",
+        headers: {
+          Authorization: "Bearer wrong-token",
+          "Content-Type": "application/json",
+        },
+        body: initPayload,
+      });
+      expect(wrongShortRes.status).toBe(401);
+
+      // Wrong token of identical length (exercises timingSafeEqual path)
+      const flippedChar = status.token[0] === "a" ? "b" : "a";
+      const wrongSameLengthToken = flippedChar + status.token.slice(1);
+      const wrongSameLenRes = await fetch(url, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${wrongSameLengthToken}`,
+          "Content-Type": "application/json",
+        },
+        body: initPayload,
+      });
+      expect(wrongSameLenRes.status).toBe(401);
+
+      // Non-Bearer scheme
+      const basicRes = await fetch(url, {
+        method: "GET",
+        headers: { Authorization: `Basic ${status.token}` },
+      });
+      expect(basicRes.status).toBe(401);
+
+      // Unknown path returns 404
+      const notFoundRes = await fetch(`http://${DEFAULT_BIND_HOST}:${status.port}/other`, {
+        method: "GET",
+        headers: { Authorization: `Bearer ${status.token}` },
+      });
+      expect(notFoundRes.status).toBe(404);
+
+      // Unsupported HTTP method on /mcp with valid token returns 405
+      const methodRes = await fetch(url, {
+        method: "PUT",
+        headers: { Authorization: `Bearer ${status.token}` },
+      });
+      expect(methodRes.status).toBe(405);
+    });
+
+    it("supports explicit token, idempotent start/stop, restart, and EADDRINUSE behavior", async () => {
+      expect(() => new SaphrenMcpServer({ getWorkspaceState: () => null, token: "   " })).toThrow();
+
+      const server = new SaphrenMcpServer({
+        getWorkspaceState: () => null,
+        port: 0,
+        token: "custom-secret-token",
+      });
+      servers.push(server);
+
+      const s1 = await server.start();
+      const s2 = await server.start();
+      expect(s2).toEqual(s1);
+      expect(s1.token).toBe("custom-secret-token");
+
+      // Explicit port conflict fails fast
+      const conflicting = new SaphrenMcpServer({
+        getWorkspaceState: () => null,
+        port: s1.port!,
+      });
+      servers.push(conflicting);
+      await expect(conflicting.start()).rejects.toThrow();
+
+      await server.stop();
+      expect(server.getStatus()).toEqual({
+        running: false,
+        url: null,
+        port: null,
+        token: "custom-secret-token",
+      });
+
+      // Restart cleanly after stop
+      const restarted = await server.start();
+      expect(restarted.running).toBe(true);
+      expect(restarted.port).toBeGreaterThan(0);
+    });
+
+    it("falls back to an ephemeral port on EADDRINUSE when default port 4721 is occupied", async () => {
+      const blocker = createHttpServer((_req, res) => {
+        res.writeHead(200);
+        res.end("busy");
+      });
+      extraHttpServers.push(blocker);
+
+      const occupied = await new Promise<boolean>((resolve) => {
+        blocker.once("error", () => resolve(false));
+        blocker.once("listening", () => resolve(true));
+        blocker.listen(DEFAULT_BIND_PORT, DEFAULT_BIND_HOST);
+      });
+
+      // Whether our blocker or an existing local process holds 4721, default server must still bind.
+      const server = new SaphrenMcpServer({
+        getWorkspaceState: () => null,
+      });
+      servers.push(server);
+
+      const status = await server.start();
+      expect(status.running).toBe(true);
+      expect(status.port).toBeGreaterThan(0);
+      if (occupied) {
+        expect(status.port).not.toBe(DEFAULT_BIND_PORT);
+      }
+    });
+  });
+
+  describe("workspace tools over Streamable HTTP", () => {
+    it("returns isError: true with no data leaked when no workspace is open", async () => {
+      const server = new SaphrenMcpServer({
+        getWorkspaceState: () => null,
+        port: 0,
+      });
+      servers.push(server);
+
+      const status = await server.start();
+      const conn = await connectClient(status);
+      clients.push(conn);
+
+      const { tools } = await conn.client.listTools();
+      expect(tools.map((t) => t.name).sort()).toEqual([
+        "list_files",
+        "propose_edit",
+        "read_file",
+        "search_files",
+      ]);
+
+      const listRes = await conn.client.callTool({ name: "list_files", arguments: {} });
+      expect(getToolErrorText(listRes)).toContain("NoWorkspaceOpen");
+      expect(listRes.structuredContent).toBeUndefined();
+
+      const readRes = await conn.client.callTool({
+        name: "read_file",
+        arguments: { path: "notes.md" },
+      });
+      expect(getToolErrorText(readRes)).toContain("NoWorkspaceOpen");
+
+      const searchRes = await conn.client.callTool({
+        name: "search_files",
+        arguments: { query: "hello" },
+      });
+      expect(getToolErrorText(searchRes)).toContain("NoWorkspaceOpen");
+
+      const proposeRes = await conn.client.callTool({
+        name: "propose_edit",
+        arguments: {
+          path: "notes.md",
+          newContent: "# Updated\n",
+          reason: "Test without workspace",
+        },
+      });
+      expect(getToolErrorText(proposeRes)).toContain("NoWorkspaceOpen");
+    });
+
+    it("rejects path traversal, escaping symlinks, and non-.md paths with isError: true", async () => {
+      const parentDir = makeTempDir("saphren-mcp-parent-");
+      tempDirs.push(parentDir);
+
+      const outsideSecret = path.join(parentDir, "secret.txt");
+      const outsideMd = path.join(parentDir, "outside.md");
+      fs.writeFileSync(outsideSecret, "TOP_SECRET_DATA", "utf8");
+      fs.writeFileSync(outsideMd, "# OUTSIDE_SECRET_MD\n", "utf8");
+
+      const wsDir = path.join(parentDir, "workspace");
+      fs.mkdirSync(wsDir, { recursive: true });
+      writeFile(wsDir, "notes.md", "# Notes\n");
+      writeFile(wsDir, "plain.txt", "Not markdown");
+      fs.symlinkSync(outsideMd, path.join(wsDir, "escape.md"));
+
+      const state = WorkspaceState.open(wsDir);
+      const server = new SaphrenMcpServer({
+        getWorkspaceState: () => state,
+        port: 0,
+      });
+      servers.push(server);
+
+      const status = await server.start();
+      const conn = await connectClient(status);
+      clients.push(conn);
+
+      // Path traversal on read_file
+      const traversalRead = await conn.client.callTool({
+        name: "read_file",
+        arguments: { path: "../secret.txt" },
+      });
+      const traversalReadText = getToolErrorText(traversalRead);
+      expect(traversalReadText).toContain("PathOutsideRoot");
+      expect(traversalReadText).not.toContain("TOP_SECRET_DATA");
+      expect(traversalReadText).not.toContain(parentDir);
+
+      // Path traversal on list_files subpath
+      const traversalList = await conn.client.callTool({
+        name: "list_files",
+        arguments: { subpath: ".." },
+      });
+      expect(getToolErrorText(traversalList)).toContain("PathOutsideRoot");
+
+      // Symlink escaping workspace root
+      const symlinkRead = await conn.client.callTool({
+        name: "read_file",
+        arguments: { path: "escape.md" },
+      });
+      const symlinkText = getToolErrorText(symlinkRead);
+      expect(symlinkText).toContain("PathOutsideRoot");
+      expect(symlinkText).not.toContain("OUTSIDE_SECRET_MD");
+
+      // Non-.md file on read_file and propose_edit
+      const nonMdRead = await conn.client.callTool({
+        name: "read_file",
+        arguments: { path: "plain.txt" },
+      });
+      expect(getToolErrorText(nonMdRead)).toContain("UnsupportedFileType");
+
+      const nonMdPropose = await conn.client.callTool({
+        name: "propose_edit",
+        arguments: {
+          path: "plain.txt",
+          newContent: "hacked",
+          reason: "Attempt non-md edit",
+        },
+      });
+      expect(getToolErrorText(nonMdPropose)).toContain("UnsupportedFileType");
+
+      // Path traversal on propose_edit
+      const traversalPropose = await conn.client.callTool({
+        name: "propose_edit",
+        arguments: {
+          path: "../outside.md",
+          newContent: "hacked",
+          reason: "Attempt traversal edit",
+        },
+      });
+      expect(getToolErrorText(traversalPropose)).toContain("PathOutsideRoot");
+      expect(fs.readFileSync(outsideMd, "utf8")).toBe("# OUTSIDE_SECRET_MD\n");
+      expect(state.listProposals()).toHaveLength(0);
+    });
+
+    it("lists, reads live unsaved buffers, searches across live buffer + disk, and tracks workspace switches", async () => {
+      const wsDirA = createWorkspaceDir({
+        "notes.md": "# Notes\nSaved line\n",
+        "guides/intro.md": "# Intro\nShared keyword here\n",
+        "ignored.txt": "ignored",
+      });
+      const wsDirB = createWorkspaceDir({
+        "second.md": "# Workspace B\n",
+      });
+
+      const stateA = WorkspaceState.open(wsDirA);
+      const stateB = WorkspaceState.open(wsDirB);
+      let activeWorkspace: WorkspaceState | null = stateA;
+
+      const server = new SaphrenMcpServer({
+        getWorkspaceState: () => activeWorkspace,
+        port: 0,
+      });
+      servers.push(server);
+
+      const status = await server.start();
+      const conn = await connectClient(status);
+      clients.push(conn);
+
+      // list_files full workspace & subpath
+      const allFiles = parseToolJson<{ files: string[] }>(
+        await conn.client.callTool({ name: "list_files", arguments: {} }),
+      );
+      expect(allFiles.files).toEqual(["guides/intro.md", "notes.md"]);
+
+      const subFiles = parseToolJson<{ files: string[] }>(
+        await conn.client.callTool({ name: "list_files", arguments: { subpath: "guides" } }),
+      );
+      expect(subFiles.files).toEqual(["guides/intro.md"]);
+
+      // read_file clean disk file
+      const cleanRead = parseToolJson<{
+        path: string;
+        content: string;
+        contentHash: string;
+        isDirty: boolean;
+      }>(await conn.client.callTool({ name: "read_file", arguments: { path: "notes.md" } }));
+      expect(cleanRead).toEqual({
+        path: "notes.md",
+        content: "# Notes\nSaved line\n",
+        contentHash: hashContent("# Notes\nSaved line\n"),
+        isDirty: false,
+      });
+
+      // Open and edit notes.md in memory without saving to disk
+      stateA.openFile("notes.md");
+      const unsavedText = "# Notes\nUnsaved draft with shared keyword\n";
+      stateA.updateBuffer("notes.md", unsavedText);
+
+      // read_file serves live unsaved buffer with isDirty: true
+      const dirtyRead = parseToolJson<{
+        path: string;
+        content: string;
+        contentHash: string;
+        isDirty: boolean;
+      }>(await conn.client.callTool({ name: "read_file", arguments: { path: "notes.md" } }));
+      expect(dirtyRead).toEqual({
+        path: "notes.md",
+        content: unsavedText,
+        contentHash: hashContent(unsavedText),
+        isDirty: true,
+      });
+
+      // search_files searches live buffer for open file + disk for others
+      const searchRes = parseToolJson<{
+        matches: Array<{ path: string; line: number; snippet: string }>;
+      }>(await conn.client.callTool({ name: "search_files", arguments: { query: "SHARED KEYWORD" } }));
+      expect(searchRes.matches).toEqual([
+        { path: "guides/intro.md", line: 2, snippet: "Shared keyword here" },
+        { path: "notes.md", line: 2, snippet: "Unsaved draft with shared keyword" },
+      ]);
+
+      // Switch workspace dynamically without reconnecting
+      activeWorkspace = stateB;
+      const switchedFiles = parseToolJson<{ files: string[] }>(
+        await conn.client.callTool({ name: "list_files", arguments: {} }),
+      );
+      expect(switchedFiles.files).toEqual(["second.md"]);
+
+      // Close workspace dynamically
+      activeWorkspace = null;
+      const closedRes = await conn.client.callTool({ name: "list_files", arguments: {} });
+      expect(getToolErrorText(closedRes)).toContain("NoWorkspaceOpen");
+    });
+
+    it("queues proposals via propose_edit without writing to disk and rejects stale expectedBaseHash", async () => {
+      const originalDisk = "# Plan\nInitial version\n";
+      const wsDir = createWorkspaceDir({
+        "plan.md": originalDisk,
+      });
+      const state = WorkspaceState.open(wsDir);
+      const createdProposals: PendingChange[] = [];
+      const onProposalCreated = vi.fn((proposal: PendingChange) => {
+        createdProposals.push(proposal);
+      });
+
+      const server = new SaphrenMcpServer({
+        getWorkspaceState: () => state,
+        onProposalCreated,
+        port: 0,
+      });
+      servers.push(server);
+
+      const status = await server.start();
+      const conn = await connectClient(status);
+      clients.push(conn);
+
+      // Read file to capture contentHash
+      const readRes = parseToolJson<{
+        path: string;
+        content: string;
+        contentHash: string;
+        isDirty: boolean;
+      }>(await conn.client.callTool({ name: "read_file", arguments: { path: "plan.md" } }));
+
+      // Queue proposal with matching expectedBaseHash
+      const proposedText = "# Plan\nExpanded section 2\n";
+      const proposeRes = parseToolJson<{
+        id: string;
+        path: string;
+        baseHash: string;
+        status: string;
+      }>(
+        await conn.client.callTool({
+          name: "propose_edit",
+          arguments: {
+            path: "plan.md",
+            newContent: proposedText,
+            reason: "Expand section 2",
+            expectedBaseHash: readRes.contentHash,
+          },
+        }),
+      );
+
+      expect(proposeRes.path).toBe("plan.md");
+      expect(proposeRes.baseHash).toBe(readRes.contentHash);
+      expect(proposeRes.status).toBe("pending_review");
+      expect(proposeRes.id.length).toBeGreaterThan(0);
+
+      // Callback fired and proposal queued in core
+      expect(onProposalCreated).toHaveBeenCalledTimes(1);
+      expect(createdProposals[0]?.id).toBe(proposeRes.id);
+      const queued = state.getProposal(proposeRes.id);
+      expect(queued).not.toBeNull();
+      expect(queued?.proposedContent).toBe(proposedText);
+      expect(queued?.reason).toBe("Expand section 2");
+
+      // Disk MUST remain untouched
+      expect(fs.readFileSync(path.join(wsDir, "plan.md"), "utf8")).toBe(originalDisk);
+
+      // User edits plan.md in the live buffer -> previous hash is now stale
+      state.openFile("plan.md");
+      state.updateBuffer("plan.md", "# Plan\nUser edited line\n");
+
+      const staleRes = await conn.client.callTool({
+        name: "propose_edit",
+        arguments: {
+          path: "plan.md",
+          newContent: "# Plan\nStale rewrite\n",
+          reason: "Rewrite using outdated snapshot",
+          expectedBaseHash: readRes.contentHash,
+        },
+      });
+      const staleError = getToolErrorText(staleRes);
+      expect(staleError).toContain("StaleBaseHash");
+      expect(staleError).toContain("read_file");
+
+      // Original proposal was NOT replaced and callback was NOT fired again
+      expect(onProposalCreated).toHaveBeenCalledTimes(1);
+      expect(state.getProposal(proposeRes.id)).not.toBeNull();
+      expect(fs.readFileSync(path.join(wsDir, "plan.md"), "utf8")).toBe(originalDisk);
+    });
+
+    it("supports concurrent sessions and cleans up terminated sessions", async () => {
+      const wsDir = createWorkspaceDir({ "doc.md": "# Doc\n" });
+      const state = WorkspaceState.open(wsDir);
+      const server = new SaphrenMcpServer({
+        getWorkspaceState: () => state,
+        port: 0,
+      });
+      servers.push(server);
+
+      const status = await server.start();
+      const conn1 = await connectClient(status);
+      const conn2 = await connectClient(status);
+      clients.push(conn1, conn2);
+
+      expect(conn1.transport.sessionId).toBeTruthy();
+      expect(conn2.transport.sessionId).toBeTruthy();
+      expect(conn1.transport.sessionId).not.toBe(conn2.transport.sessionId);
+
+      const [res1, res2] = await Promise.all([
+        conn1.client.callTool({ name: "list_files", arguments: {} }),
+        conn2.client.callTool({ name: "list_files", arguments: {} }),
+      ]);
+      expect(parseToolJson<{ files: string[] }>(res1).files).toEqual(["doc.md"]);
+      expect(parseToolJson<{ files: string[] }>(res2).files).toEqual(["doc.md"]);
+
+      const terminatedSessionId = conn1.transport.sessionId!;
+      await conn1.transport.terminateSession();
+
+      // Reusing terminated session ID returns 404
+      const reuseRes = await fetch(status.url!, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${status.token}`,
+          "Content-Type": "application/json",
+          Accept: "application/json, text/event-stream",
+          "mcp-session-id": terminatedSessionId,
+        },
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: 99,
+          method: "tools/list",
+          params: {},
+        }),
+      });
+      expect(reuseRes.status).toBe(404);
+
+      // Second concurrent client remains healthy
+      const stillWorking = parseToolJson<{ files: string[] }>(
+        await conn2.client.callTool({ name: "list_files", arguments: {} }),
+      );
+      expect(stillWorking.files).toEqual(["doc.md"]);
+    });
+  });
+});
