@@ -70,8 +70,10 @@ saphren/
 
 ## 3. Local MCP Server (`src/mcp/`)
 
-- **Transport:** Streamable HTTP (`@modelcontextprotocol/sdk` using `McpServer` + `StreamableHTTPServerTransport` over Node's `http` server) listening on `http://127.0.0.1:4721/mcp` (falls back to an ephemeral port if `4721` is occupied).
+- **Transport:** Streamable HTTP (`@modelcontextprotocol/sdk` using `McpServer` + `StreamableHTTPServerTransport` over Node's `http` server) listening strictly on `http://127.0.0.1:4721/mcp` (falls back to an ephemeral port if default port `4721` is occupied).
+- **Authentication:** Random 256-bit Bearer token (`node:crypto`) checked with `crypto.timingSafeEqual` on every `/mcp` request; missing or invalid `Authorization: Bearer <token>` returns `401 Unauthorized`.
 - **Session Management:** In-memory session registry keyed by `mcp-session-id` so external CLI agents (Claude Code, Codex, Gemini CLI) can connect concurrently to the running desktop app.
+- **Dynamic Workspace Resolution:** Accepts `getWorkspaceState: () => WorkspaceState | null` so the server can remain running with no workspace open or across folder switches.
 - **Write Safety Rule:** MCP tools **never** write directly to disk. All edits go through `propose_edit`.
 
 ### v0.1 Tool Contract
@@ -79,9 +81,9 @@ saphren/
 | **Tool** | **Input JSON** | **Output JSON** | **Notes** |
 |---|---|---|---|
 | `list_files` | `{ "subpath"?: string }` | `{ "files": string[] }` | Lists `.md` files relative to workspace root |
-| `read_file` | `{ "path": string }` | `{ "path": string, "content": string, "is_dirty": boolean }` | Reads live in-memory buffer if file is currently open, else disk |
-| `search_files` | `{ "query": string }` | `{ "matches": [{ "path", "line", "snippet" }] }` | Case-insensitive substring search across `.md` files |
-| `propose_edit` | `{ "path": string, "new_content": string, "reason": string }` | `{ "proposal_id": string, "status": "pending_review" }` | Computes diff, queues `PendingChange`, emits UI event |
+| `read_file` | `{ "path": string }` | `{ "path": string, "content": string, "contentHash": string, "isDirty": boolean }` | Reads live in-memory buffer if file is currently open, else disk |
+| `search_files` | `{ "query": string }` | `{ "matches": [{ "path", "line", "snippet" }] }` | Case-insensitive substring search across `.md` files (live buffer for open file) |
+| `propose_edit` | `{ "path": string, "newContent": string, "reason": string, "expectedBaseHash"?: string }` | `{ "id": string, "path": string, "baseHash": string, "status": "pending_review" }` | Rejects stale `expectedBaseHash`, computes diff, queues `PendingChange`, triggers optional `onProposalCreated` hook |
 
 ## 4. Electron IPC Contract (`src/main/` <-> `src/preload/` <-> `src/renderer/`)
 
