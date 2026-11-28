@@ -1,16 +1,86 @@
 import { join } from "node:path";
-import { app, BrowserWindow, ipcMain } from "electron";
-import { CORE_VERSION } from "@core/index";
-import { DEFAULT_BIND_ADDR, MCP_PATH } from "@mcp/index";
-import { IPC_CHANNELS, type AppInfo } from "@shared/ipc";
+import { app, BrowserWindow, dialog, ipcMain } from "electron";
+import {
+  IPC_CHANNELS,
+  type AcceptProposalOptions,
+  type CloseActiveFileOptions,
+  type IpcEventChannel,
+  type IpcEventPayloadMap,
+  type OpenFileOptions,
+  type SaveActiveFileOptions,
+} from "@shared/ipc";
+import { AppController } from "./app-controller";
+
+function broadcastEvent<K extends IpcEventChannel>(
+  channel: K,
+  payload: IpcEventPayloadMap[K],
+): void {
+  for (const win of BrowserWindow.getAllWindows()) {
+    if (!win.isDestroyed() && !win.webContents.isDestroyed()) {
+      win.webContents.send(channel, payload);
+    }
+  }
+}
+
+async function pickFolder(): Promise<string | null> {
+  const owner = BrowserWindow.getFocusedWindow() ?? BrowserWindow.getAllWindows()[0];
+  const options: Electron.OpenDialogOptions = {
+    properties: ["openDirectory"],
+  };
+  const result = owner
+    ? await dialog.showOpenDialog(owner, options)
+    : await dialog.showOpenDialog(options);
+
+  if (result.canceled || result.filePaths.length === 0) {
+    return null;
+  }
+
+  return result.filePaths[0] ?? null;
+}
+
+const controller = new AppController({
+  pickFolder,
+  emit: broadcastEvent,
+  onWatcherError: (error) => {
+    console.error("[saphren] workspace watcher error:", error);
+  },
+});
 
 function registerIpcHandlers(): void {
-  ipcMain.handle(IPC_CHANNELS.GET_APP_INFO, (): AppInfo => {
-    return {
-      coreVersion: CORE_VERSION,
-      mcpDefaultAddr: `http://${DEFAULT_BIND_ADDR}${MCP_PATH}`,
-    };
-  });
+  ipcMain.handle(IPC_CHANNELS.GET_APP_INFO, () => controller.getAppInfo());
+
+  ipcMain.handle(IPC_CHANNELS.WORKSPACE_OPEN_FOLDER, () => controller.openFolder());
+  ipcMain.handle(IPC_CHANNELS.WORKSPACE_LIST_FILES, () => controller.listFiles());
+
+  ipcMain.handle(
+    IPC_CHANNELS.FILE_OPEN,
+    (_event, relPath: string, options?: OpenFileOptions) => controller.openFile(relPath, options),
+  );
+  ipcMain.handle(IPC_CHANNELS.FILE_CLOSE, (_event, options?: CloseActiveFileOptions) =>
+    controller.closeFile(options),
+  );
+  ipcMain.handle(IPC_CHANNELS.FILE_UPDATE_BUFFER, (_event, content: string) =>
+    controller.updateBuffer(content),
+  );
+  ipcMain.handle(IPC_CHANNELS.FILE_SAVE, (_event, options?: SaveActiveFileOptions) =>
+    controller.saveFile(options),
+  );
+  ipcMain.handle(IPC_CHANNELS.FILE_RELOAD_FROM_DISK, () => controller.reloadFileFromDisk());
+
+  ipcMain.handle(IPC_CHANNELS.PROPOSALS_LIST, () => controller.listProposals());
+  ipcMain.handle(
+    IPC_CHANNELS.PROPOSALS_ACCEPT,
+    (_event, id: string, options?: AcceptProposalOptions) =>
+      controller.acceptProposal(id, options),
+  );
+  ipcMain.handle(IPC_CHANNELS.PROPOSALS_REJECT, (_event, id: string) =>
+    controller.rejectProposal(id),
+  );
+  ipcMain.handle(IPC_CHANNELS.PROPOSALS_ACCEPT_ALL, () => controller.acceptAllProposals());
+
+  ipcMain.handle(IPC_CHANNELS.MCP_START, () => controller.startMcp());
+  ipcMain.handle(IPC_CHANNELS.MCP_STOP, () => controller.stopMcp());
+  ipcMain.handle(IPC_CHANNELS.MCP_GET_STATUS, () => controller.getMcpStatus());
 }
 
 function createWindow(): BrowserWindow {
@@ -43,6 +113,20 @@ function createWindow(): BrowserWindow {
 
   return mainWindow;
 }
+
+let isQuitting = false;
+
+app.on("before-quit", (event) => {
+  if (isQuitting) {
+    return;
+  }
+  // Hold process exit until the file watcher and MCP HTTP server shut down cleanly.
+  event.preventDefault();
+  isQuitting = true;
+  void controller.dispose().finally(() => {
+    app.quit();
+  });
+});
 
 void app.whenReady().then(() => {
   registerIpcHandlers();

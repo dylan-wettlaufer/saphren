@@ -1,15 +1,183 @@
 /** Typed IPC channel names shared across main, preload, and renderer. */
 export const IPC_CHANNELS = {
   GET_APP_INFO: "saphren:get-app-info",
+
+  WORKSPACE_OPEN_FOLDER: "workspace:open-folder",
+  WORKSPACE_LIST_FILES: "workspace:list-files",
+
+  FILE_OPEN: "file:open",
+  FILE_CLOSE: "file:close",
+  FILE_UPDATE_BUFFER: "file:update-buffer",
+  FILE_SAVE: "file:save",
+  FILE_RELOAD_FROM_DISK: "file:reload-from-disk",
+
+  PROPOSALS_LIST: "proposals:list",
+  PROPOSALS_ACCEPT: "proposals:accept",
+  PROPOSALS_REJECT: "proposals:reject",
+  PROPOSALS_ACCEPT_ALL: "proposals:accept-all",
+
+  MCP_START: "mcp:start",
+  MCP_STOP: "mcp:stop",
+  MCP_GET_STATUS: "mcp:get-status",
+
+  EVENT_TREE_UPDATED: "workspace:tree-updated",
+  EVENT_FILE_RELOADED: "file:reloaded",
+  EVENT_EXTERNAL_CONFLICT: "file:external-conflict",
+  EVENT_PROPOSALS_UPDATED: "proposals:updated",
+  EVENT_MCP_STATUS_CHANGED: "mcp:status-changed",
 } as const;
 
 /** Runtime metadata returned by the main process. */
 export interface AppInfo {
-  coreVersion: string;
-  mcpDefaultAddr: string;
+  readonly coreVersion: string;
+  readonly mcpDefaultAddr: string;
 }
+
+/** Snapshot returned when a workspace folder is opened. */
+export interface WorkspaceSnapshot {
+  readonly root: string;
+  readonly files: readonly string[];
+}
+
+/** Read-only snapshot of the currently open Markdown file buffer. */
+export interface OpenFileBuffer {
+  readonly path: string;
+  readonly content: string;
+  readonly contentHash: string;
+  readonly diskHash: string;
+  readonly isDirty: boolean;
+  readonly hasExternalConflict: boolean;
+}
+
+/** Options controlling `file.open`. */
+export interface OpenFileOptions {
+  discardDirty?: boolean;
+}
+
+/** Options controlling `file.close`. */
+export interface CloseActiveFileOptions {
+  discardDirty?: boolean;
+}
+
+/** Options controlling `file.save`. */
+export interface SaveActiveFileOptions {
+  force?: boolean;
+}
+
+/** Discriminated outcome returned by `file.save`. */
+export type SaveActiveFileResult =
+  | { readonly status: "saved"; readonly buffer: OpenFileBuffer }
+  | {
+      readonly status: "conflict";
+      readonly buffer: OpenFileBuffer;
+      readonly diskHash: string | null;
+    };
+
+/** Classification of a single line in a computed line diff. */
+export type DiffLineType = "context" | "added" | "removed";
+
+/** A single line in a unified-style line diff. */
+export interface DiffLine {
+  readonly type: DiffLineType;
+  readonly value: string;
+}
+
+/** A staged edit proposal awaiting explicit user approval. */
+export interface PendingChange {
+  readonly id: string;
+  readonly path: string;
+  readonly baseHash: string;
+  readonly proposedContent: string;
+  readonly reason: string;
+  readonly diffLines: readonly DiffLine[];
+  readonly createdAt: string;
+}
+
+/** Options controlling `proposals.accept`. */
+export interface AcceptProposalOptions {
+  force?: boolean;
+}
+
+/** Outcome when a proposal is cleanly applied (or force-applied) to disk. */
+export interface AcceptedProposalResult {
+  readonly status: "accepted";
+  readonly id: string;
+  readonly path: string;
+  readonly openFile: OpenFileBuffer | null;
+}
+
+/** Outcome when accepting a proposal is blocked because the file changed since proposal time. */
+export interface ConflictedProposalResult {
+  readonly status: "conflict";
+  readonly proposal: PendingChange;
+  readonly currentHash: string | null;
+}
+
+/** Discriminated outcome returned by `proposals.accept`. */
+export type AcceptProposalResult = AcceptedProposalResult | ConflictedProposalResult;
+
+/** Outcome returned by `proposals.acceptAll`. */
+export interface AcceptAllProposalsResult {
+  readonly accepted: readonly AcceptedProposalResult[];
+  readonly conflicted: readonly ConflictedProposalResult[];
+}
+
+/** Snapshot of the local MCP HTTP server runtime status. */
+export interface McpStatus {
+  readonly running: boolean;
+  readonly url: string | null;
+  readonly port: number | null;
+  readonly token: string | null;
+}
+
+/** Payload pushed on `workspace:tree-updated`. */
+export interface TreeUpdatedEvent {
+  readonly files: readonly string[];
+}
+
+/** Typed map of push event channels (Main → Renderer) to their payload types. */
+export interface IpcEventPayloadMap {
+  readonly [IPC_CHANNELS.EVENT_TREE_UPDATED]: TreeUpdatedEvent;
+  readonly [IPC_CHANNELS.EVENT_FILE_RELOADED]: OpenFileBuffer;
+  readonly [IPC_CHANNELS.EVENT_EXTERNAL_CONFLICT]: OpenFileBuffer;
+  readonly [IPC_CHANNELS.EVENT_PROPOSALS_UPDATED]: readonly PendingChange[];
+  readonly [IPC_CHANNELS.EVENT_MCP_STATUS_CHANGED]: McpStatus;
+}
+
+/** Union of all push event channel names sent from main to renderer. */
+export type IpcEventChannel = keyof IpcEventPayloadMap;
+
+/** Cleanup callback returned by event subscription helpers. */
+export type Unsubscribe = () => void;
 
 /** Typed API exposed to the renderer on `window.saphren`. */
 export interface SaphrenApi {
   getAppInfo: () => Promise<AppInfo>;
+  workspace: {
+    openFolder: () => Promise<WorkspaceSnapshot | null>;
+    listFiles: () => Promise<string[]>;
+  };
+  file: {
+    open: (path: string, options?: OpenFileOptions) => Promise<OpenFileBuffer>;
+    close: (options?: CloseActiveFileOptions) => Promise<void>;
+    updateBuffer: (content: string) => Promise<OpenFileBuffer>;
+    save: (options?: SaveActiveFileOptions) => Promise<SaveActiveFileResult>;
+    reloadFromDisk: () => Promise<OpenFileBuffer>;
+  };
+  proposals: {
+    list: () => Promise<PendingChange[]>;
+    accept: (id: string, options?: AcceptProposalOptions) => Promise<AcceptProposalResult>;
+    reject: (id: string) => Promise<void>;
+    acceptAll: () => Promise<AcceptAllProposalsResult>;
+  };
+  mcp: {
+    start: () => Promise<McpStatus>;
+    stop: () => Promise<McpStatus>;
+    getStatus: () => Promise<McpStatus>;
+  };
+  onTreeUpdated: (listener: (event: TreeUpdatedEvent) => void) => Unsubscribe;
+  onFileReloaded: (listener: (buffer: OpenFileBuffer) => void) => Unsubscribe;
+  onExternalConflict: (listener: (buffer: OpenFileBuffer) => void) => Unsubscribe;
+  onProposalsUpdated: (listener: (proposals: PendingChange[]) => void) => Unsubscribe;
+  onMcpStatusChanged: (listener: (status: McpStatus) => void) => Unsubscribe;
 }
