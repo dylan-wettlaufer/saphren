@@ -1,0 +1,363 @@
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import {
+  hashContent,
+  WorkspaceState,
+  WorkspaceWatcher,
+  type OpenFileBuffer,
+  type WorkspaceTreeUpdatedEvent,
+  type WorkspaceWatcherEventMap,
+} from "./index";
+
+const tempDirs: string[] = [];
+const activeWatchers: WorkspaceWatcher[] = [];
+
+function makeTempDir(prefix = "saphren-watcher-test-"): string {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  tempDirs.push(dir);
+  return dir;
+}
+
+function createWatcher(state: WorkspaceState, treeDebounceMs = 40): WorkspaceWatcher {
+  const watcher = new WorkspaceWatcher(state, { treeDebounceMs });
+  activeWatchers.push(watcher);
+  return watcher;
+}
+
+function delay(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function waitForEvent<K extends keyof WorkspaceWatcherEventMap>(
+  watcher: WorkspaceWatcher,
+  event: K,
+  timeoutMs = 3000,
+): Promise<WorkspaceWatcherEventMap[K][0]> {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      watcher.off(event, listener as never);
+      reject(new Error(`Timed out after ${timeoutMs}ms waiting for '${String(event)}'`));
+    }, timeoutMs);
+
+    const listener = (payload: WorkspaceWatcherEventMap[K][0]): void => {
+      clearTimeout(timer);
+      resolve(payload);
+    };
+
+    watcher.once(event, listener as never);
+  });
+}
+
+async function waitUntil(predicate: () => boolean, timeoutMs = 3000): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (!predicate()) {
+    if (Date.now() >= deadline) {
+      throw new Error(`Timed out after ${timeoutMs}ms waiting for condition`);
+    }
+    await delay(20);
+  }
+}
+
+afterEach(async () => {
+  while (activeWatchers.length > 0) {
+    const watcher = activeWatchers.pop()!;
+    await watcher.stop();
+  }
+  while (tempDirs.length > 0) {
+    const dir = tempDirs.pop()!;
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+describe("WorkspaceWatcher", () => {
+  it("does not emit initial add events for existing files on start", async () => {
+    const dir = makeTempDir();
+    fs.writeFileSync(path.join(dir, "existing.md"), "# Existing\n");
+    fs.mkdirSync(path.join(dir, "docs"), { recursive: true });
+    fs.writeFileSync(path.join(dir, "docs/guide.md"), "# Guide\n");
+
+    const state = WorkspaceState.open(dir);
+    const watcher = createWatcher(state);
+
+    const events: string[] = [];
+    watcher.on("workspace:tree-updated", () => events.push("tree"));
+    watcher.on("file:reloaded", () => events.push("reloaded"));
+    watcher.on("file:external-conflict", () => events.push("conflict"));
+
+    expect(watcher.isRunning).toBe(false);
+    await watcher.start();
+    expect(watcher.isRunning).toBe(true);
+
+    await delay(200);
+    expect(events).toEqual([]);
+  });
+
+  it("reloads a clean open file and emits file:reloaded on external edit", async () => {
+    const dir = makeTempDir();
+    const notePath = path.join(dir, "notes.md");
+    fs.writeFileSync(notePath, "# Initial\n");
+
+    const state = WorkspaceState.open(dir);
+    state.openFile("notes.md");
+
+    const watcher = createWatcher(state);
+    await watcher.start();
+
+    const conflicts: OpenFileBuffer[] = [];
+    watcher.on("file:external-conflict", (buf) => conflicts.push(buf));
+
+    const reloadedPromise = waitForEvent(watcher, "file:reloaded");
+    fs.writeFileSync(notePath, "# Updated externally\nSecond line\n");
+
+    const reloaded = await reloadedPromise;
+    expect(reloaded).toEqual({
+      path: "notes.md",
+      content: "# Updated externally\nSecond line\n",
+      contentHash: hashContent("# Updated externally\nSecond line\n"),
+      diskHash: hashContent("# Updated externally\nSecond line\n"),
+      isDirty: false,
+      hasExternalConflict: false,
+    });
+    expect(state.activeFile).toEqual(reloaded);
+    expect(conflicts).toEqual([]);
+  });
+
+  it("preserves local edits and emits file:external-conflict on external edit to a dirty open file", async () => {
+    const dir = makeTempDir();
+    const notePath = path.join(dir, "notes.md");
+    fs.writeFileSync(notePath, "Original\n");
+
+    const state = WorkspaceState.open(dir);
+    state.openFile("notes.md");
+    state.updateBuffer("notes.md", "Unsaved local edits\n");
+
+    const watcher = createWatcher(state);
+    await watcher.start();
+
+    const reloaded: OpenFileBuffer[] = [];
+    watcher.on("file:reloaded", (buf) => reloaded.push(buf));
+
+    const conflictPromise = waitForEvent(watcher, "file:external-conflict");
+    fs.writeFileSync(notePath, "External edit on disk\n");
+
+    const conflicted = await conflictPromise;
+    expect(conflicted.path).toBe("notes.md");
+    expect(conflicted.content).toBe("Unsaved local edits\n");
+    expect(conflicted.contentHash).toBe(hashContent("Unsaved local edits\n"));
+    expect(conflicted.diskHash).toBe(hashContent("Original\n"));
+    expect(conflicted.isDirty).toBe(true);
+    expect(conflicted.hasExternalConflict).toBe(true);
+    expect(state.activeFile).toEqual(conflicted);
+    expect(reloaded).toEqual([]);
+  });
+
+  it("does not emit file:reloaded, file:external-conflict, or tree updates on Saphren's own saveActiveFile()", async () => {
+    const dir = makeTempDir();
+    fs.writeFileSync(path.join(dir, "notes.md"), "v1\n");
+
+    const state = WorkspaceState.open(dir);
+    state.openFile("notes.md");
+
+    const watcher = createWatcher(state);
+    await watcher.start();
+
+    const events: string[] = [];
+    watcher.on("file:reloaded", () => events.push("file:reloaded"));
+    watcher.on("file:external-conflict", () => events.push("file:external-conflict"));
+    watcher.on("workspace:tree-updated", () => events.push("workspace:tree-updated"));
+
+    state.updateBuffer("notes.md", "v2 saved by Saphren\n");
+    const saved = state.saveActiveFile();
+    expect(saved.status).toBe("saved");
+
+    await delay(300);
+    expect(events).toEqual([]);
+    expect(state.activeFile?.content).toBe("v2 saved by Saphren\n");
+    expect(state.activeFile?.isDirty).toBe(false);
+    expect(state.activeFile?.hasExternalConflict).toBe(false);
+  });
+
+  it("emits debounced workspace:tree-updated on adding or deleting .md files and ignores .txt, temp, .git, and node_modules files", async () => {
+    const dir = makeTempDir();
+    fs.writeFileSync(path.join(dir, "notes.md"), "# Notes\n");
+    fs.mkdirSync(path.join(dir, ".git"), { recursive: true });
+    fs.mkdirSync(path.join(dir, "node_modules/pkg"), { recursive: true });
+
+    const state = WorkspaceState.open(dir);
+    const watcher = createWatcher(state, 50);
+    await watcher.start();
+
+    const treeEvents: WorkspaceTreeUpdatedEvent[] = [];
+    watcher.on("workspace:tree-updated", (event) => treeEvents.push(event));
+
+    // Ignored files must emit nothing.
+    fs.writeFileSync(path.join(dir, "scratch.txt"), "plain text");
+    fs.writeFileSync(path.join(dir, "notes.md.tmp"), "temp content");
+    fs.writeFileSync(path.join(dir, ".notes.md.swp"), "vim swap");
+    fs.writeFileSync(path.join(dir, ".saphren-tmp-999-0"), "atomic temp");
+    fs.writeFileSync(path.join(dir, ".git/README.md"), "git internal");
+    fs.writeFileSync(path.join(dir, "node_modules/pkg/README.md"), "dep readme");
+    fs.unlinkSync(path.join(dir, "scratch.txt"));
+    fs.unlinkSync(path.join(dir, "notes.md.tmp"));
+
+    await delay(250);
+    expect(treeEvents).toEqual([]);
+
+    // Adding a burst of .md files coalesces into a debounced workspace:tree-updated event.
+    const addedPromise = waitForEvent(watcher, "workspace:tree-updated");
+    fs.writeFileSync(path.join(dir, "alpha.md"), "# Alpha\n");
+    fs.writeFileSync(path.join(dir, "beta.md"), "# Beta\n");
+
+    const addedEvent = await addedPromise;
+    expect(addedEvent.files).toContain("alpha.md");
+    expect(addedEvent.files).toContain("beta.md");
+    expect(addedEvent.files).toContain("notes.md");
+
+    // Wait briefly to confirm burst coalesced cleanly, then delete a .md file.
+    await delay(120);
+    const countBeforeDelete = treeEvents.length;
+
+    const deletedPromise = waitForEvent(watcher, "workspace:tree-updated");
+    fs.unlinkSync(path.join(dir, "alpha.md"));
+
+    const deletedEvent = await deletedPromise;
+    expect(treeEvents.length).toBeGreaterThan(countBeforeDelete);
+    expect(deletedEvent.files).not.toContain("alpha.md");
+    expect(deletedEvent.files).toContain("beta.md");
+    expect(deletedEvent.files).toContain("notes.md");
+  });
+
+  it("clears openFile without conflict when a clean active file is deleted externally", async () => {
+    const dir = makeTempDir();
+    const notePath = path.join(dir, "notes.md");
+    fs.writeFileSync(notePath, "# Clean\n");
+
+    const state = WorkspaceState.open(dir);
+    state.openFile("notes.md");
+
+    const watcher = createWatcher(state);
+    await watcher.start();
+
+    const conflicts: OpenFileBuffer[] = [];
+    const reloads: OpenFileBuffer[] = [];
+    watcher.on("file:external-conflict", (buf) => conflicts.push(buf));
+    watcher.on("file:reloaded", (buf) => reloads.push(buf));
+
+    const treePromise = waitForEvent(watcher, "workspace:tree-updated");
+    fs.unlinkSync(notePath);
+
+    const treeEvent = await treePromise;
+    await waitUntil(() => state.activeFile === null);
+
+    expect(state.activeFile).toBeNull();
+    expect(treeEvent.files).toEqual([]);
+    expect(conflicts).toEqual([]);
+    expect(reloads).toEqual([]);
+  });
+
+  it("emits file:external-conflict and workspace:tree-updated when a dirty active file is deleted externally", async () => {
+    const dir = makeTempDir();
+    const notePath = path.join(dir, "notes.md");
+    fs.writeFileSync(notePath, "# Original\n");
+
+    const state = WorkspaceState.open(dir);
+    state.openFile("notes.md");
+    state.updateBuffer("notes.md", "# Unsaved local work\n");
+
+    const watcher = createWatcher(state);
+    await watcher.start();
+
+    const conflictPromise = waitForEvent(watcher, "file:external-conflict");
+    const treePromise = waitForEvent(watcher, "workspace:tree-updated");
+    fs.unlinkSync(notePath);
+
+    const [conflicted, treeEvent] = await Promise.all([conflictPromise, treePromise]);
+    expect(conflicted.path).toBe("notes.md");
+    expect(conflicted.content).toBe("# Unsaved local work\n");
+    expect(conflicted.isDirty).toBe(true);
+    expect(conflicted.hasExternalConflict).toBe(true);
+    expect(state.activeFile).toEqual(conflicted);
+    expect(treeEvent.files).toEqual([]);
+  });
+
+  it("ignores change events on non-active .md files", async () => {
+    const dir = makeTempDir();
+    fs.writeFileSync(path.join(dir, "active.md"), "Active\n");
+    const otherPath = path.join(dir, "other.md");
+    fs.writeFileSync(otherPath, "Other\n");
+
+    const state = WorkspaceState.open(dir);
+    state.openFile("active.md");
+
+    const watcher = createWatcher(state);
+    await watcher.start();
+
+    const events: string[] = [];
+    watcher.on("file:reloaded", () => events.push("reloaded"));
+    watcher.on("file:external-conflict", () => events.push("conflict"));
+    watcher.on("workspace:tree-updated", () => events.push("tree"));
+
+    fs.writeFileSync(otherPath, "Other modified externally\n");
+
+    await delay(250);
+    expect(events).toEqual([]);
+    expect(state.activeFile?.content).toBe("Active\n");
+  });
+
+  it("supports idempotent start/stop, restarting, and emits nothing after stop()", async () => {
+    const dir = makeTempDir();
+    const notePath = path.join(dir, "notes.md");
+    fs.writeFileSync(notePath, "v1\n");
+
+    const state = WorkspaceState.open(dir);
+    state.openFile("notes.md");
+
+    const watcher = createWatcher(state);
+    await Promise.all([watcher.start(), watcher.start()]);
+    expect(watcher.isRunning).toBe(true);
+
+    await Promise.all([watcher.stop(), watcher.stop()]);
+    expect(watcher.isRunning).toBe(false);
+
+    const eventsAfterStop: string[] = [];
+    watcher.on("file:reloaded", () => eventsAfterStop.push("reloaded"));
+    watcher.on("workspace:tree-updated", () => eventsAfterStop.push("tree"));
+
+    fs.writeFileSync(notePath, "v2 while stopped\n");
+    fs.writeFileSync(path.join(dir, "added-while-stopped.md"), "# New\n");
+    await delay(250);
+    expect(eventsAfterStop).toEqual([]);
+
+    // Restarting picks up subsequent changes cleanly.
+    await watcher.start();
+    expect(watcher.isRunning).toBe(true);
+
+    const reloadedPromise = waitForEvent(watcher, "file:reloaded");
+    fs.writeFileSync(notePath, "v3 after restart\n");
+    const reloaded = await reloadedPromise;
+    expect(reloaded.content).toBe("v3 after restart\n");
+  });
+
+  it("ignores symlinks escaping the workspace root", async () => {
+    const dir = makeTempDir();
+    const outsideDir = makeTempDir("saphren-outside-");
+    const outsideFile = path.join(outsideDir, "secret.md");
+    fs.writeFileSync(outsideFile, "outside v1\n");
+    fs.symlinkSync(outsideFile, path.join(dir, "escape.md"));
+
+    const state = WorkspaceState.open(dir);
+    const watcher = createWatcher(state);
+    await watcher.start();
+
+    const events: string[] = [];
+    watcher.on("workspace:tree-updated", () => events.push("tree"));
+    watcher.on("file:reloaded", () => events.push("reloaded"));
+    watcher.on("file:external-conflict", () => events.push("conflict"));
+
+    fs.writeFileSync(outsideFile, "outside v2\n");
+    await delay(250);
+    expect(events).toEqual([]);
+  });
+});
