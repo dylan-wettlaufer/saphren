@@ -90,7 +90,7 @@ function createWindow(): BrowserWindow {
     minWidth: 720,
     minHeight: 480,
     show: false,
-    backgroundColor: "#0a0a0a",
+    backgroundColor: "#1C1C1C",
     title: "Saphren",
     webPreferences: {
       preload: join(__dirname, "../preload/index.js"),
