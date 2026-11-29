@@ -1,0 +1,406 @@
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { hashContent } from "@core/index";
+import {
+  IPC_CHANNELS,
+  type IpcEventChannel,
+  type IpcEventPayloadMap,
+  type McpStatus,
+  type OpenFileBuffer,
+  type PendingChange,
+  type TreeUpdatedEvent,
+} from "@shared/ipc";
+import { AppController } from "./app-controller";
+
+interface EmittedEvent<K extends IpcEventChannel = IpcEventChannel> {
+  channel: K;
+  payload: IpcEventPayloadMap[K];
+}
+
+interface ConnectedClient {
+  client: Client;
+  transport: StreamableHTTPClientTransport;
+}
+
+function makeTempDir(prefix = "saphren-main-test-"): string {
+  return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+}
+
+function writeFile(root: string, relPath: string, content: string): void {
+  const fullPath = path.join(root, relPath);
+  fs.mkdirSync(path.dirname(fullPath), { recursive: true });
+  fs.writeFileSync(fullPath, content, "utf8");
+}
+
+function parseToolJson<T>(result: Awaited<ReturnType<Client["callTool"]>>): T {
+  expect(result.isError).not.toBe(true);
+  const content = result.content as Array<{ type: string; text?: string }>;
+  expect(content.length).toBeGreaterThan(0);
+  return JSON.parse(content[0]!.text!) as T;
+}
+
+async function connectMcpClient(status: McpStatus): Promise<ConnectedClient> {
+  if (!status.url || !status.token) {
+    throw new Error("MCP server must be running with a URL and Bearer token");
+  }
+  const transport = new StreamableHTTPClientTransport(new URL(status.url), {
+    requestInit: {
+      headers: {
+        Authorization: `Bearer ${status.token}`,
+      },
+    },
+  });
+  const client = new Client({ name: "saphren-main-test-client", version: "0.1.0" });
+  await client.connect(transport);
+  return { client, transport };
+}
+
+async function waitFor<T>(
+  predicate: () => T | undefined,
+  timeoutMs = 3000,
+): Promise<T> {
+  const deadline = Date.now() + timeoutMs;
+  while (true) {
+    const value = predicate();
+    if (value !== undefined) {
+      return value;
+    }
+    if (Date.now() >= deadline) {
+      throw new Error(`Timed out after ${timeoutMs}ms waiting for expected event`);
+    }
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+}
+
+describe("AppController", () => {
+  const controllers: AppController[] = [];
+  const clients: ConnectedClient[] = [];
+  const tempDirs: string[] = [];
+
+  afterEach(async () => {
+    while (clients.length > 0) {
+      const conn = clients.pop()!;
+      await conn.client.close().catch(() => {});
+    }
+    while (controllers.length > 0) {
+      const controller = controllers.pop()!;
+      await controller.dispose().catch(() => {});
+    }
+    while (tempDirs.length > 0) {
+      const dir = tempDirs.pop()!;
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  function createWorkspaceDir(files: Record<string, string>): string {
+    const dir = makeTempDir();
+    tempDirs.push(dir);
+    for (const [relPath, content] of Object.entries(files)) {
+      writeFile(dir, relPath, content);
+    }
+    return dir;
+  }
+
+  function createController(options?: {
+    pickFolder?: () => Promise<string | null>;
+  }): { controller: AppController; events: EmittedEvent[] } {
+    const events: EmittedEvent[] = [];
+    const controller = new AppController({
+      pickFolder: options?.pickFolder,
+      emit: (channel, payload) => {
+        events.push({ channel, payload });
+      },
+      watcherOptions: { treeDebounceMs: 30 },
+      mcpOptions: { port: 0 },
+    });
+    controllers.push(controller);
+    return { controller, events };
+  }
+
+  it("keeps MCP stopped by default and generates a fresh Bearer token on each start", async () => {
+    const { controller, events } = createController();
+
+    expect(controller.getMcpStatus()).toEqual({
+      running: false,
+      url: null,
+      port: null,
+      token: null,
+    });
+    expect(controller.getMcpServer()).toBeNull();
+
+    const firstStart = await controller.startMcp();
+    expect(firstStart.running).toBe(true);
+    expect(firstStart.url).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/mcp$/);
+    expect(firstStart.port).toBeGreaterThan(0);
+    expect(firstStart.token).toMatch(/^[a-f0-9]{64}$/);
+
+    const stopped = await controller.stopMcp();
+    expect(stopped).toEqual({
+      running: false,
+      url: null,
+      port: null,
+      token: null,
+    });
+
+    const secondStart = await controller.startMcp();
+    expect(secondStart.running).toBe(true);
+    expect(secondStart.token).toMatch(/^[a-f0-9]{64}$/);
+    expect(secondStart.token).not.toBe(firstStart.token);
+
+    const statusEvents = events.filter((e) => e.channel === IPC_CHANNELS.EVENT_MCP_STATUS_CHANGED);
+    expect(statusEvents.map((e) => (e.payload as McpStatus).running)).toEqual([true, false, true]);
+  });
+
+  it("switches workspaces by stopping the previous watcher and pointing getWorkspaceState() at the new folder", async () => {
+    const folderA = createWorkspaceDir({ "alpha.md": "# Alpha\n" });
+    const folderB = createWorkspaceDir({ "beta.md": "# Beta\n", "nested/gamma.md": "# Gamma\n" });
+
+    const pickFolder = vi
+      .fn<() => Promise<string | null>>()
+      .mockResolvedValueOnce(folderA)
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce(folderB);
+
+    const { controller, events } = createController({ pickFolder });
+
+    const snapA = await controller.openFolder();
+    expect(snapA).toEqual({
+      root: fs.realpathSync(folderA),
+      files: ["alpha.md"],
+    });
+
+    const watcherA = controller.getWatcher();
+    expect(watcherA).not.toBeNull();
+    expect(watcherA!.isRunning).toBe(true);
+    expect(controller.getWorkspaceState()?.root).toBe(fs.realpathSync(folderA));
+
+    // Queue a proposal in folderA to verify switching resets proposals:updated to empty.
+    controller.getWorkspaceState()!.proposeEdit("alpha.md", "# Alpha v2\n", "Update alpha");
+    expect(controller.listProposals()).toHaveLength(1);
+
+    // Cancelling the dialog leaves the active workspace and watcher untouched.
+    const cancelled = await controller.openFolder();
+    expect(cancelled).toBeNull();
+    expect(controller.getWatcher()).toBe(watcherA);
+    expect(watcherA!.isRunning).toBe(true);
+    expect(controller.getWorkspaceState()?.root).toBe(fs.realpathSync(folderA));
+
+    // Start MCP before switching so we also verify MCP dynamically sees the new workspace.
+    const mcpStatus = await controller.startMcp();
+    const conn = await connectMcpClient(mcpStatus);
+    clients.push(conn);
+
+    const beforeSwitch = parseToolJson<{ files: string[] }>(
+      await conn.client.callTool({ name: "list_files", arguments: {} }),
+    );
+    expect(beforeSwitch.files).toEqual(["alpha.md"]);
+
+    events.length = 0;
+
+    // Switch to folderB.
+    const snapB = await controller.openFolder();
+    expect(snapB).toEqual({
+      root: fs.realpathSync(folderB),
+      files: ["beta.md", "nested/gamma.md"],
+    });
+
+    const watcherB = controller.getWatcher();
+    expect(watcherA!.isRunning).toBe(false);
+    expect(watcherB).not.toBeNull();
+    expect(watcherB).not.toBe(watcherA);
+    expect(watcherB!.isRunning).toBe(true);
+    expect(controller.getWorkspaceState()?.root).toBe(fs.realpathSync(folderB));
+    expect(controller.listProposals()).toEqual([]);
+
+    expect(events).toEqual([
+      {
+        channel: IPC_CHANNELS.EVENT_TREE_UPDATED,
+        payload: { files: ["beta.md", "nested/gamma.md"] } satisfies TreeUpdatedEvent,
+      },
+      {
+        channel: IPC_CHANNELS.EVENT_PROPOSALS_UPDATED,
+        payload: [],
+      },
+    ]);
+
+    // Existing MCP session picks up folderB automatically via getWorkspaceState().
+    const afterSwitch = parseToolJson<{ files: string[] }>(
+      await conn.client.callTool({ name: "list_files", arguments: {} }),
+    );
+    expect(afterSwitch.files).toEqual(["beta.md", "nested/gamma.md"]);
+  });
+
+  it("pushes proposals:updated with diffLines and baseHash on incoming MCP propose_edit and on accept/reject", async () => {
+    const workspaceDir = createWorkspaceDir({
+      "notes.md": "# Notes\nLine 1\n",
+      "todo.md": "- [ ] Item\n",
+    });
+
+    const { controller, events } = createController();
+    await controller.openWorkspace(workspaceDir);
+
+    const mcpStatus = await controller.startMcp();
+    const conn = await connectMcpClient(mcpStatus);
+    clients.push(conn);
+
+    events.length = 0;
+
+    const proposedText = "# Notes\nLine 1\nLine 2\n";
+    const proposeRes = parseToolJson<{
+      id: string;
+      path: string;
+      baseHash: string;
+      status: string;
+    }>(
+      await conn.client.callTool({
+        name: "propose_edit",
+        arguments: {
+          path: "notes.md",
+          newContent: proposedText,
+          reason: "Add line 2",
+        },
+      }),
+    );
+
+    expect(proposeRes.status).toBe("pending_review");
+    expect(proposeRes.baseHash).toBe(hashContent("# Notes\nLine 1\n"));
+
+    // Disk must remain untouched until explicit user acceptance.
+    expect(fs.readFileSync(path.join(workspaceDir, "notes.md"), "utf8")).toBe("# Notes\nLine 1\n");
+
+    const proposalEvents = events.filter(
+      (e) => e.channel === IPC_CHANNELS.EVENT_PROPOSALS_UPDATED,
+    );
+    expect(proposalEvents).toHaveLength(1);
+
+    const pushedProposals = proposalEvents[0]!.payload as readonly PendingChange[];
+    expect(pushedProposals).toHaveLength(1);
+    expect(pushedProposals[0]).toMatchObject({
+      id: proposeRes.id,
+      path: "notes.md",
+      baseHash: hashContent("# Notes\nLine 1\n"),
+      proposedContent: proposedText,
+      reason: "Add line 2",
+    });
+    expect(pushedProposals[0]!.diffLines).toEqual([
+      { type: "context", value: "# Notes" },
+      { type: "context", value: "Line 1" },
+      { type: "added", value: "Line 2" },
+    ]);
+
+    // Accept the proposal and verify disk + pushed empty list.
+    const acceptResult = controller.acceptProposal(proposeRes.id);
+    expect(acceptResult.status).toBe("accepted");
+    expect(fs.readFileSync(path.join(workspaceDir, "notes.md"), "utf8")).toBe(proposedText);
+
+    const afterAccept = events.filter((e) => e.channel === IPC_CHANNELS.EVENT_PROPOSALS_UPDATED);
+    expect(afterAccept).toHaveLength(2);
+    expect(afterAccept[1]!.payload).toEqual([]);
+
+    // Propose another edit and reject it; verify pushed empty list and disk untouched.
+    const rejectRes = parseToolJson<{ id: string }>(
+      await conn.client.callTool({
+        name: "propose_edit",
+        arguments: {
+          path: "todo.md",
+          newContent: "- [x] Item\n",
+          reason: "Mark done",
+        },
+      }),
+    );
+    controller.rejectProposal(rejectRes.id);
+    expect(fs.readFileSync(path.join(workspaceDir, "todo.md"), "utf8")).toBe("- [ ] Item\n");
+
+    const afterReject = events.filter((e) => e.channel === IPC_CHANNELS.EVENT_PROPOSALS_UPDATED);
+    expect(afterReject.at(-1)!.payload).toEqual([]);
+  });
+
+  it("manages active file editing and forwards watcher reload and external-conflict events", async () => {
+    const workspaceDir = createWorkspaceDir({ "doc.md": "Initial\n" });
+    const { controller, events } = createController();
+    await controller.openWorkspace(workspaceDir);
+
+    const opened = controller.openFile("doc.md");
+    expect(opened.content).toBe("Initial\n");
+    expect(opened.isDirty).toBe(false);
+
+    // Clean open file edited externally emits file:reloaded.
+    writeFile(workspaceDir, "doc.md", "External v1\n");
+    const reloaded = await waitFor(
+      () =>
+        events.find((e) => e.channel === IPC_CHANNELS.EVENT_FILE_RELOADED)?.payload as
+          | OpenFileBuffer
+          | undefined,
+    );
+    expect(reloaded.content).toBe("External v1\n");
+    expect(reloaded.isDirty).toBe(false);
+
+    // Dirty open file edited externally emits file:external-conflict.
+    const dirty = controller.updateBuffer("Local edit\n");
+    expect(dirty.isDirty).toBe(true);
+
+    writeFile(workspaceDir, "doc.md", "External v2\n");
+    const conflict = await waitFor(
+      () =>
+        events.find((e) => e.channel === IPC_CHANNELS.EVENT_EXTERNAL_CONFLICT)?.payload as
+          | OpenFileBuffer
+          | undefined,
+    );
+    expect(conflict.hasExternalConflict).toBe(true);
+    expect(conflict.content).toBe("Local edit\n");
+
+    // Reload from disk clears the conflict and restores disk content.
+    const restored = controller.reloadFileFromDisk();
+    expect(restored.content).toBe("External v2\n");
+    expect(restored.isDirty).toBe(false);
+    expect(restored.hasExternalConflict).toBe(false);
+  });
+
+  it("stops both the watcher and the MCP server cleanly on dispose()", async () => {
+    const workspaceDir = createWorkspaceDir({ "notes.md": "# Hello\n" });
+    const { controller } = createController();
+
+    await controller.openWorkspace(workspaceDir);
+    const mcpStatus = await controller.startMcp();
+    const watcher = controller.getWatcher();
+    const server = controller.getMcpServer();
+
+    expect(watcher?.isRunning).toBe(true);
+    expect(mcpStatus.running).toBe(true);
+    expect(server?.getStatus().running).toBe(true);
+
+    const mcpUrl = mcpStatus.url!;
+    const mcpToken = mcpStatus.token!;
+
+    await controller.dispose();
+    // Repeated dispose() calls must be safe and idempotent.
+    await controller.dispose();
+
+    expect(watcher?.isRunning).toBe(false);
+    expect(server?.getStatus().running).toBe(false);
+    expect(controller.getWatcher()).toBeNull();
+    expect(controller.getMcpServer()).toBeNull();
+    expect(controller.getWorkspaceState()).toBeNull();
+    expect(controller.getMcpStatus()).toEqual({
+      running: false,
+      url: null,
+      port: null,
+      token: null,
+    });
+
+    await expect(
+      fetch(mcpUrl, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${mcpToken}`,
+        },
+        body: "{}",
+      }),
+    ).rejects.toThrow();
+  });
+});
