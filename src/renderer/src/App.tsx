@@ -5,6 +5,7 @@ import {
   StaleProposalConflictBanner,
 } from "./components/ConflictBanner";
 import { DiffView } from "./components/DiffView";
+import { EmptyWorkspace } from "./components/EmptyWorkspace";
 import { MarkdownEditor } from "./components/MarkdownEditor";
 import { ProposalBanner } from "./components/ProposalBanner";
 import { Sidebar } from "./components/Sidebar";
@@ -25,12 +26,14 @@ export default function App() {
     proposalViewMode,
     unsavedSwitchGuard,
     proposalBusy,
+    openFolder,
     saveFile,
     acceptProposal,
     rejectProposal,
   } = workspace;
 
-  // Global keyboard shortcuts: Cmd/Ctrl+S to save; Cmd/Ctrl+Enter & Cmd/Ctrl+Backspace in diff view.
+  // Global keyboard shortcuts: Cmd/Ctrl+O to open folder, Cmd/Ctrl+S to save,
+  // and Cmd/Ctrl+Enter & Cmd/Ctrl+Backspace in diff view.
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
       if (unsavedSwitchGuard) {
@@ -42,6 +45,12 @@ export default function App() {
       }
 
       const key = event.key.toLowerCase();
+      if (key === "o") {
+        event.preventDefault();
+        void openFolder();
+        return;
+      }
+
       if (key === "s" && openFile) {
         event.preventDefault();
         void saveFile();
@@ -78,6 +87,7 @@ export default function App() {
     proposalViewMode,
     unsavedSwitchGuard,
     proposalBusy,
+    openFolder,
     saveFile,
     acceptProposal,
     rejectProposal,
@@ -181,45 +191,28 @@ export default function App() {
               <MarkdownEditor
                 filePath={workspace.openFile.path}
                 content={workspace.openFile.content}
+                reloadVersion={workspace.reloadVersion}
                 onChange={workspace.updateContent}
+                onSave={() => void workspace.saveFile()}
                 onCursorChange={setCursor}
               />
             )
+          ) : !workspace.workspaceRoot ? (
+            <EmptyWorkspace onOpenFolder={() => void workspace.openFolder()} />
           ) : (
             <div className="flex min-h-0 grow flex-col items-center justify-center px-8 text-center">
-              {!workspace.workspaceRoot ? (
-                <>
-                  <h1 className="text-base font-medium tracking-tight text-text-primary">
-                    Saphren
-                  </h1>
-                  <p className="mt-1.5 max-w-sm text-xs/5 text-text-muted">
-                    A calm local-first Markdown workspace where agents propose edits and you
-                    decide.
-                  </p>
-                  <button
-                    type="button"
-                    onClick={() => void workspace.openFolder()}
-                    className="mt-4 rounded-[5px] bg-accent px-3.5 py-1.5 text-xs/4 font-medium text-accent-ink transition-colors duration-150 hover:bg-accent-hover"
-                  >
-                    Open folder
-                  </button>
-                </>
-              ) : (
-                <>
-                  <p className="text-sm text-text-secondary">
-                    Select a file from the sidebar to start editing.
-                  </p>
-                  {workspace.proposals.length > 0 && (
-                    <button
-                      type="button"
-                      onClick={() => void workspace.jumpToNextPending()}
-                      className="mt-3 flex items-center gap-1.5 rounded-[5px] border border-border-control px-3 py-1.5 text-xs/4 text-text-body transition-colors duration-150 hover:border-border-control-hover hover:bg-surface-hover"
-                    >
-                      <span className="size-1.5 rounded-full bg-accent" />
-                      <span>Review {workspace.proposals.length} pending</span>
-                    </button>
-                  )}
-                </>
+              <p className="text-sm text-text-secondary">
+                Select a file from the sidebar to start editing.
+              </p>
+              {workspace.proposals.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => void workspace.jumpToNextPending()}
+                  className="mt-3 flex items-center gap-1.5 rounded-[5px] border border-border-control px-3 py-1.5 text-xs/4 text-text-body transition-colors duration-150 hover:border-border-control-hover hover:bg-surface-hover"
+                >
+                  <span className="size-1.5 rounded-full bg-accent" />
+                  <span>Review {workspace.proposals.length} pending</span>
+                </button>
               )}
             </div>
           )}

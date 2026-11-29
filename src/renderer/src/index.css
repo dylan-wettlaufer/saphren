@@ -1,8 +1,10 @@
 @import "tailwindcss";
 
 @theme {
-  --font-sans: "Inter", -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
-  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  --font-sans: "Inter Variable", "Inter", -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
+  --font-mono:
+    "JetBrains Mono Variable", "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco,
+    Consolas, monospace;
 
   /* Surfaces */
   --color-surface: #1c1c1c;
@@ -26,6 +28,7 @@
   --color-text-secondary: #a6a6a6;
   --color-text-muted: #828282;
   --color-text-faint: #5a5a5a;
+  --color-syntax-marker: #5c6068;
 
   /* Pending proposal accent (#609bfa) */
   --color-accent: #609bfa;
@@ -72,6 +75,7 @@
     color: var(--color-text-primary);
     font-family: var(--font-sans);
     font-synthesis: none;
+    color-scheme: dark;
   }
 
   * {

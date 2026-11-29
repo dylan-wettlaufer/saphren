@@ -42,6 +42,7 @@ export interface UseWorkspaceResult {
   workspaceRoot: string | null;
   files: readonly string[];
   openFile: OpenFileBuffer | null;
+  reloadVersion: number;
   proposals: readonly PendingChange[];
   proposalsByPath: ReadonlyMap<string, PendingChange>;
   activeProposal: PendingChange | null;
@@ -83,6 +84,7 @@ export function useWorkspace(): UseWorkspaceResult {
   const [workspaceRoot, setWorkspaceRoot] = useState<string | null>(null);
   const [files, setFiles] = useState<readonly string[]>([]);
   const [openFile, setOpenFile] = useState<OpenFileBuffer | null>(null);
+  const [reloadVersion, setReloadVersion] = useState(0);
   const [proposals, setProposals] = useState<readonly PendingChange[]>([]);
   const [proposalViewMode, setProposalViewMode] = useState<ProposalViewMode>("diff");
   const [staleConflicts, setStaleConflicts] = useState<Map<string, StaleProposalConflict>>(
@@ -174,6 +176,7 @@ export function useWorkspace(): UseWorkspaceResult {
     const unsubReloaded = api.onFileReloaded((buffer) => {
       bufferSyncSeqRef.current += 1;
       setOpenFile(buffer);
+      setReloadVersion((v) => v + 1);
       setExternalConflict(null);
     });
 
@@ -242,6 +245,7 @@ export function useWorkspace(): UseWorkspaceResult {
       setWorkspaceRoot(snapshot.root);
       setFiles(snapshot.files);
       setOpenFile(null);
+      setReloadVersion((v) => v + 1);
       setExternalConflict(null);
       setStaleConflicts(new Map());
       setAcceptAllNotice(null);
@@ -361,12 +365,13 @@ export function useWorkspace(): UseWorkspaceResult {
       const buffer = await api.file.reloadFromDisk();
       bufferSyncSeqRef.current += 1;
       setOpenFile(buffer);
+      setReloadVersion((v) => v + 1);
       setExternalConflict(null);
     } catch (err) {
       if (isNotFoundError(err)) {
         setExternalConflict({ path: current.path, deletedOnDisk: true });
         setErrorMessage(
-          "This file was deleted on disk. Choose Keep my edits to recreate it, or Close & discard.",
+          "This file was deleted on disk. Choose Keep local edits to recreate it, or Close & discard.",
         );
         return;
       }
@@ -430,6 +435,7 @@ export function useWorkspace(): UseWorkspaceResult {
         if (result.openFile) {
           bufferSyncSeqRef.current += 1;
           setOpenFile(result.openFile);
+          setReloadVersion((v) => v + 1);
           setExternalConflict(null);
         }
         setStaleConflicts((prev) => {
@@ -512,6 +518,7 @@ export function useWorkspace(): UseWorkspaceResult {
         if (accepted.openFile) {
           bufferSyncSeqRef.current += 1;
           setOpenFile(accepted.openFile);
+          setReloadVersion((v) => v + 1);
           setExternalConflict(null);
         }
       }
@@ -537,8 +544,6 @@ export function useWorkspace(): UseWorkspaceResult {
           conflictedPaths,
         });
 
-        // If the current file isn't already one of the conflicted files (and isn't dirty),
-        // jump straight to the first conflicted proposal so the user can resolve it.
         const current = openFileRef.current;
         const firstConflictedPath = conflictedPaths[0];
         if (
@@ -606,6 +611,7 @@ export function useWorkspace(): UseWorkspaceResult {
     workspaceRoot,
     files,
     openFile,
+    reloadVersion,
     proposals,
     proposalsByPath,
     activeProposal,
