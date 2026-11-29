@@ -1,0 +1,169 @@
+import type { AcceptAllNotice, ExternalConflictState, StaleProposalConflict } from "../types";
+
+interface ExternalConflictBannerProps {
+  conflict: ExternalConflictState;
+  onReloadFromDisk: () => void;
+  onKeepLocal: () => void;
+  onCloseAndDiscard: () => void;
+}
+
+export function ExternalConflictBanner({
+  conflict,
+  onReloadFromDisk,
+  onKeepLocal,
+  onCloseAndDiscard,
+}: ExternalConflictBannerProps) {
+  return (
+    <div
+      role="alert"
+      className="flex shrink-0 flex-wrap items-center gap-3 border-b border-border bg-conflict-bg py-2.5 pr-4 pl-4 sm:pr-5 sm:pl-6"
+    >
+      <div className="h-5 w-0.5 shrink-0 rounded-[1px] bg-conflict" />
+
+      <div className="min-w-0 grow">
+        <div className="text-[13px]/4 font-medium text-conflict-title">
+          {conflict.deletedOnDisk ? "File deleted on disk" : "External file conflict"}
+        </div>
+        <p className="mt-0.5 text-xs/4 text-conflict-text">
+          {conflict.deletedOnDisk
+            ? "This file was deleted outside Saphren while you have unsaved edits."
+            : "This file changed on disk while you have unsaved local edits."}
+        </p>
+      </div>
+
+      <div className="flex shrink-0 flex-wrap items-center gap-2">
+        {conflict.deletedOnDisk ? (
+          <button
+            type="button"
+            onClick={onCloseAndDiscard}
+            className="h-7 rounded-[5px] border border-border-control bg-surface/60 px-2.5 text-xs/4 font-medium text-text-body transition-colors duration-150 hover:border-border-control-hover hover:bg-surface-sidebar hover:text-text-primary"
+          >
+            Close &amp; discard
+          </button>
+        ) : (
+          <button
+            type="button"
+            onClick={onReloadFromDisk}
+            className="h-7 rounded-[5px] border border-border-control bg-surface/60 px-2.5 text-xs/4 font-medium text-text-body transition-colors duration-150 hover:border-border-control-hover hover:bg-surface-sidebar hover:text-text-primary"
+          >
+            Reload from disk
+          </button>
+        )}
+        <button
+          type="button"
+          onClick={onKeepLocal}
+          className="h-7 rounded-[5px] bg-conflict px-2.5 text-xs/4 font-medium text-accent-ink transition-colors duration-150 hover:bg-conflict-hover"
+        >
+          {conflict.deletedOnDisk ? "Recreate with local edits" : "Keep local edits"}
+        </button>
+      </div>
+    </div>
+  );
+}
+
+interface StaleProposalConflictBannerProps {
+  conflict: StaleProposalConflict;
+  busy: boolean;
+  onKeepMyEdits: () => void;
+  onOverwriteWithProposal: () => void;
+}
+
+export function StaleProposalConflictBanner({
+  conflict,
+  busy,
+  onKeepMyEdits,
+  onOverwriteWithProposal,
+}: StaleProposalConflictBannerProps) {
+  const deletedOnDisk = conflict.currentHash === null;
+
+  return (
+    <div
+      role="alert"
+      className="flex shrink-0 flex-wrap items-center gap-3 border-b border-border bg-conflict-bg py-2.5 pr-4 pl-4 sm:pr-5 sm:pl-6"
+    >
+      <div className="h-5 w-0.5 shrink-0 rounded-[1px] bg-conflict" />
+
+      <div className="min-w-0 grow">
+        <div className="text-[13px]/4 font-medium text-conflict-title">
+          Proposal conflict — file changed since proposal was created
+        </div>
+        <p className="mt-0.5 text-xs/4 text-conflict-text">
+          {deletedOnDisk
+            ? "The file was removed on disk after this proposal was staged."
+            : "Your current content no longer matches the proposal base hash. Choose whether to keep your edits or overwrite with the proposal."}
+        </p>
+      </div>
+
+      <div className="flex shrink-0 flex-wrap items-center gap-2">
+        <button
+          type="button"
+          onClick={onKeepMyEdits}
+          disabled={busy}
+          className="h-7 rounded-[5px] border border-border-control bg-surface/60 px-2.5 text-xs/4 font-medium text-text-body transition-colors duration-150 hover:border-border-control-hover hover:bg-surface-sidebar hover:text-text-primary disabled:cursor-not-allowed disabled:opacity-50"
+        >
+          Keep my edits
+        </button>
+        <button
+          type="button"
+          onClick={onOverwriteWithProposal}
+          disabled={busy}
+          className="h-7 rounded-[5px] bg-conflict px-2.5 text-xs/4 font-medium text-accent-ink transition-colors duration-150 hover:bg-conflict-hover disabled:cursor-not-allowed disabled:opacity-50"
+        >
+          Overwrite with proposal
+        </button>
+      </div>
+    </div>
+  );
+}
+
+interface AcceptAllNoticeBannerProps {
+  notice: AcceptAllNotice;
+  onSelectFile: (relPath: string) => void;
+  onDismiss: () => void;
+}
+
+export function AcceptAllNoticeBanner({
+  notice,
+  onSelectFile,
+  onDismiss,
+}: AcceptAllNoticeBannerProps) {
+  const acceptedText =
+    notice.acceptedCount > 0
+      ? `Accepted ${notice.acceptedCount} ${notice.acceptedCount === 1 ? "proposal" : "proposals"} · `
+      : "";
+  const conflictedCount = notice.conflictedPaths.length;
+
+  return (
+    <div
+      role="status"
+      className="flex shrink-0 flex-wrap items-center gap-2 border-b border-border bg-surface-elevated py-2 pr-4 pl-4 text-xs/4 text-text-body sm:pl-6"
+    >
+      <span className="size-1.5 shrink-0 rounded-full bg-conflict" />
+      <span>
+        {acceptedText}
+        {conflictedCount} conflicted {conflictedCount === 1 ? "file requires" : "files require"}{" "}
+        review:
+      </span>
+      <div className="flex flex-wrap items-center gap-1.5">
+        {notice.conflictedPaths.map((relPath) => (
+          <button
+            key={relPath}
+            type="button"
+            onClick={() => onSelectFile(relPath)}
+            className="rounded border border-border-control bg-surface px-1.5 py-0.5 font-mono text-[11px] text-text-primary transition-colors duration-150 hover:border-conflict"
+          >
+            {relPath}
+          </button>
+        ))}
+      </div>
+      <button
+        type="button"
+        onClick={onDismiss}
+        aria-label="Dismiss notice"
+        className="ml-auto rounded px-1.5 py-0.5 text-text-muted transition-colors duration-150 hover:bg-surface-sidebar-hover hover:text-text-primary"
+      >
+        ×
+      </button>
+    </div>
+  );
+}
