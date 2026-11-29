@@ -1,1 +1,63 @@
 @import "tailwindcss";
+
+@theme {
+  --color-canvas: #1c1c1c;
+  --color-sidebar: #282828;
+  --color-row-active: #363636;
+  --color-row-hover: #303030;
+
+  --color-border-subtle: #323232;
+  --color-border-sidebar: #363636;
+  --color-border-control: #3a3a3a;
+
+  --color-text-primary: #e4e5e7;
+  --color-text-body: #c9cbcf;
+  --color-text-secondary: #a6a6a6;
+  --color-text-muted: #828282;
+  --color-text-faint: #5a5a5a;
+
+  --color-accent-blue: #609bfa;
+  --color-status-green: #4cc38a;
+  --color-status-red: #ef6b6b;
+  --color-status-amber: #e0a854;
+
+  --font-sans: "Inter Variable", "Inter", system-ui, -apple-system, sans-serif;
+  --font-mono: "JetBrains Mono Variable", "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  width: 100%;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  background-color: var(--color-canvas);
+  color: var(--color-text-primary);
+  font-family: var(--font-sans);
+  color-scheme: dark;
+}
+
+* {
+  scrollbar-width: thin;
+  scrollbar-color: #3a3a3a transparent;
+}
+
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background-color: #363636;
+  border-radius: 4px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background-color: #484848;
+}
