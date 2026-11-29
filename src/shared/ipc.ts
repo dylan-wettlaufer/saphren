@@ -128,6 +128,7 @@ export interface McpStatus {
   readonly url: string | null;
   readonly port: number | null;
   readonly token: string | null;
+  readonly connectedClients: number;
 }
 
 /** Payload pushed on `workspace:tree-updated`. */

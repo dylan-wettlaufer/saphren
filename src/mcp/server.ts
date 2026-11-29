@@ -28,6 +28,8 @@ export interface SaphrenMcpServerOptions {
   getWorkspaceState: WorkspaceStateGetter;
   /** Optional callback notified whenever an agent queues a new edit proposal. */
   onProposalCreated?: (proposal: PendingChange) => void;
+  /** Optional callback notified whenever the number of active MCP client sessions changes. */
+  onClientsChanged?: (connectedClients: number) => void;
   /**
    * TCP port to bind on `127.0.0.1`.
    *
@@ -46,6 +48,7 @@ export interface McpServerStatus {
   readonly url: string | null;
   readonly port: number | null;
   readonly token: string;
+  readonly connectedClients: number;
 }
 
 interface ActiveSession {
@@ -205,6 +208,7 @@ function listenOnce(server: Server, port: number): Promise<number> {
 export class SaphrenMcpServer {
   private readonly getWorkspaceState: WorkspaceStateGetter;
   private readonly onProposalCreated?: (proposal: PendingChange) => void;
+  private readonly onClientsChanged?: (connectedClients: number) => void;
   private readonly configuredPort?: number;
   private readonly token: string;
 
@@ -226,11 +230,12 @@ export class SaphrenMcpServer {
 
     this.getWorkspaceState = options.getWorkspaceState;
     this.onProposalCreated = options.onProposalCreated;
+    this.onClientsChanged = options.onClientsChanged;
     this.configuredPort = options.port;
     this.token = options.token ?? randomBytes(32).toString("hex");
   }
 
-  /** Returns the current running status, bound URL/port, and Bearer token. */
+  /** Returns the current running status, bound URL/port, Bearer token, and active client count. */
   getStatus(): McpServerStatus {
     const running = this.httpServer !== null && this.boundPort !== null;
     return {
@@ -238,6 +243,7 @@ export class SaphrenMcpServer {
       url: running ? `http://${DEFAULT_BIND_HOST}:${this.boundPort}${MCP_PATH}` : null,
       port: running ? this.boundPort : null,
       token: this.token,
+      connectedClients: running ? this.sessions.size : 0,
     };
   }
 
@@ -415,8 +421,8 @@ export class SaphrenMcpServer {
 
     const cleanupSession = (id: string | undefined): void => {
       const key = id ?? registeredSessionId;
-      if (key !== undefined) {
-        this.sessions.delete(key);
+      if (key !== undefined && this.sessions.delete(key)) {
+        this.onClientsChanged?.(this.sessions.size);
       }
     };
 
@@ -425,6 +431,7 @@ export class SaphrenMcpServer {
       onsessioninitialized: (id) => {
         registeredSessionId = id;
         this.sessions.set(id, { server: mcpServer, transport });
+        this.onClientsChanged?.(this.sessions.size);
       },
       onsessionclosed: (id) => {
         cleanupSession(id);

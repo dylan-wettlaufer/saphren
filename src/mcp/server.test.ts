@@ -212,6 +212,7 @@ describe("SaphrenMcpServer", () => {
         url: null,
         port: null,
         token: "custom-secret-token",
+        connectedClients: 0,
       });
 
       // Restart cleanly after stop
