@@ -1,93 +1,31 @@
 import { useEffect, useMemo, useRef } from "react";
 import { defaultKeymap, history, historyKeymap, indentWithTab } from "@codemirror/commands";
-import { markdown } from "@codemirror/lang-markdown";
-import { HighlightStyle, syntaxHighlighting } from "@codemirror/language";
-import { Annotation, EditorState } from "@codemirror/state";
+import { markdown, markdownLanguage } from "@codemirror/lang-markdown";
+import { syntaxHighlighting } from "@codemirror/language";
+import { languages } from "@codemirror/language-data";
+import { Annotation, Compartment, EditorState, type Extension } from "@codemirror/state";
 import { drawSelection, EditorView, keymap, lineNumbers } from "@codemirror/view";
-import { tags } from "@lezer/highlight";
-import type { CursorPosition } from "../types";
+import { markdownEditingKeymap } from "../editor/commands";
+import { createLivePreviewExtension } from "../editor/live-preview";
+import {
+  livePreviewEditorTheme,
+  saphrenHighlightStyle,
+  sourceEditorTheme,
+} from "../editor/theme";
+import type { CursorPosition, EditorMode } from "../types";
 
 interface MarkdownEditorProps {
   readonly filePath: string;
   readonly content: string;
   readonly reloadVersion: number;
+  readonly mode: EditorMode;
   readonly onChange: (content: string) => void;
   readonly onSave: () => void;
   readonly onCursorChange: (cursor: CursorPosition) => void;
+  readonly onOpenExternalLink: (url: string) => void;
 }
 
 const externalSyncAnnotation = Annotation.define<boolean>();
-
-const saphrenEditorTheme = EditorView.theme(
-  {
-    "&": {
-      backgroundColor: "transparent",
-      color: "var(--color-text-body)",
-      fontFamily: "var(--font-mono)",
-      fontSize: "14px",
-      lineHeight: "24px",
-    },
-    "&.cm-focused": {
-      outline: "none",
-    },
-    ".cm-scroller": {
-      fontFamily: "var(--font-mono)",
-      overflow: "visible",
-    },
-    ".cm-content": {
-      padding: "0",
-      caretColor: "var(--color-accent)",
-      minHeight: "360px",
-    },
-    ".cm-line": {
-      padding: "0",
-      lineHeight: "24px",
-    },
-    ".cm-gutters": {
-      backgroundColor: "transparent",
-      borderRight: "none",
-      color: "var(--color-text-faint)",
-      paddingRight: "24px",
-      userSelect: "none",
-    },
-    ".cm-lineNumbers .cm-gutterElement": {
-      minWidth: "40px",
-      padding: "0",
-      textAlign: "right",
-      fontSize: "12px",
-      lineHeight: "24px",
-      color: "var(--color-text-faint)",
-    },
-    ".cm-cursor, .cm-dropCursor": {
-      borderLeftColor: "var(--color-accent)",
-      borderLeftWidth: "1.5px",
-    },
-    "&.cm-focused > .cm-scroller > .cm-selectionLayer .cm-selectionBackground, .cm-selectionBackground, .cm-content ::selection":
-      {
-        backgroundColor: "var(--color-accent-selection)",
-      },
-    ".cm-activeLine, .cm-activeLineGutter": {
-      backgroundColor: "transparent",
-    },
-  },
-  { dark: true },
-);
-
-const saphrenHighlightStyle = HighlightStyle.define([
-  { tag: tags.heading, color: "var(--color-text-primary)", fontWeight: "500" },
-  { tag: tags.strong, color: "var(--color-text-primary)", fontWeight: "500" },
-  { tag: tags.emphasis, fontStyle: "italic" },
-  { tag: tags.strikethrough, textDecoration: "line-through", color: "var(--color-text-muted)" },
-  { tag: tags.quote, fontStyle: "italic", color: "var(--color-text-reason)" },
-  { tag: tags.monospace, color: "var(--color-text-secondary)" },
-  { tag: [tags.link, tags.url], color: "var(--color-accent)" },
-  {
-    tag: [tags.processingInstruction, tags.meta, tags.contentSeparator],
-    color: "var(--color-syntax-marker)",
-    fontWeight: "400",
-    fontStyle: "normal",
-  },
-]);
 
 function getCursorPosition(state: EditorState): CursorPosition {
   const head = state.selection.main.head;
@@ -98,21 +36,34 @@ function getCursorPosition(state: EditorState): CursorPosition {
   };
 }
 
+function buildModeExtensions(mode: EditorMode, onOpenLink: (url: string) => void): Extension {
+  if (mode === "live-preview") {
+    return [livePreviewEditorTheme, createLivePreviewExtension({ onOpenLink })];
+  }
+  return [lineNumbers(), sourceEditorTheme];
+}
+
 export function MarkdownEditor({
   filePath,
   content,
   reloadVersion,
+  mode,
   onChange,
   onSave,
   onCursorChange,
+  onOpenExternalLink,
 }: MarkdownEditorProps) {
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const editorHostRef = useRef<HTMLDivElement | null>(null);
   const viewRef = useRef<EditorView | null>(null);
   const loadedRef = useRef<{ filePath: string; reloadVersion: number } | null>(null);
+  const modeCompartmentRef = useRef<Compartment>(new Compartment());
 
   const contentRef = useRef(content);
   contentRef.current = content;
+
+  const modeRef = useRef(mode);
+  modeRef.current = mode;
 
   const onChangeRef = useRef(onChange);
   onChangeRef.current = onChange;
@@ -123,15 +74,16 @@ export function MarkdownEditor({
   const onCursorChangeRef = useRef(onCursorChange);
   onCursorChangeRef.current = onCursorChange;
 
-  const extensions = useMemo(
+  const onOpenExternalLinkRef = useRef(onOpenExternalLink);
+  onOpenExternalLinkRef.current = onOpenExternalLink;
+
+  const baseExtensions = useMemo(
     () => [
-      lineNumbers(),
       history(),
       drawSelection(),
-      markdown(),
+      markdown({ base: markdownLanguage, codeLanguages: languages }),
       syntaxHighlighting(saphrenHighlightStyle),
       EditorView.lineWrapping,
-      saphrenEditorTheme,
       keymap.of([
         {
           key: "Mod-s",
@@ -140,6 +92,7 @@ export function MarkdownEditor({
             return true;
           },
         },
+        ...markdownEditingKeymap,
         indentWithTab,
         ...defaultKeymap,
         ...historyKeymap,
@@ -161,16 +114,27 @@ export function MarkdownEditor({
     [],
   );
 
+  const createState = useMemo(
+    () => (doc: string) =>
+      EditorState.create({
+        doc,
+        extensions: [
+          ...baseExtensions,
+          modeCompartmentRef.current.of(
+            buildModeExtensions(modeRef.current, (url) => onOpenExternalLinkRef.current(url)),
+          ),
+        ],
+      }),
+    [baseExtensions],
+  );
+
   useEffect(() => {
     const host = editorHostRef.current;
     if (!host) {
       return;
     }
 
-    const state = EditorState.create({
-      doc: contentRef.current,
-      extensions,
-    });
+    const state = createState(contentRef.current);
     const view = new EditorView({
       state,
       parent: host,
@@ -186,9 +150,22 @@ export function MarkdownEditor({
       viewRef.current = null;
       loadedRef.current = null;
     };
-    // Mount once; file switches and external reloads are synced in the effect below.
+    // Mount once; file switches, external reloads, and mode switches are synced in effects below.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [extensions]);
+  }, [createState]);
+
+  useEffect(() => {
+    const view = viewRef.current;
+    if (!view) {
+      return;
+    }
+    // Reconfigure via Compartment so toggling Live Preview <-> Source keeps undo history and cursor.
+    view.dispatch({
+      effects: modeCompartmentRef.current.reconfigure(
+        buildModeExtensions(mode, (url) => onOpenExternalLinkRef.current(url)),
+      ),
+    });
+  }, [mode]);
 
   useEffect(() => {
     const view = viewRef.current;
@@ -199,10 +176,7 @@ export function MarkdownEditor({
 
     if (loaded.filePath !== filePath) {
       // Switching files creates a fresh EditorState so undo history does not leak across files.
-      const nextState = EditorState.create({
-        doc: contentRef.current,
-        extensions,
-      });
+      const nextState = createState(contentRef.current);
       view.setState(nextState);
       loadedRef.current = { filePath, reloadVersion };
       if (scrollContainerRef.current) {
@@ -227,7 +201,7 @@ export function MarkdownEditor({
         });
       }
     }
-  }, [filePath, reloadVersion, extensions]);
+  }, [filePath, reloadVersion, createState]);
 
   const handleCanvasMouseDown = (event: React.MouseEvent<HTMLDivElement>) => {
     const view = viewRef.current;
@@ -246,7 +220,13 @@ export function MarkdownEditor({
       onMouseDown={handleCanvasMouseDown}
       className="min-h-0 flex-1 overflow-y-auto bg-surface"
     >
-      <div className="mx-auto w-full max-w-[880px] px-4 pt-8 pb-24 sm:px-12 sm:pt-12">
+      <div
+        className={
+          mode === "live-preview"
+            ? "mx-auto w-full max-w-[700px] px-5 pt-8 pb-24 sm:px-12 sm:pt-12"
+            : "mx-auto w-full max-w-[880px] px-4 pt-8 pb-24 sm:px-12 sm:pt-12"
+        }
+      >
         <div ref={editorHostRef} />
       </div>
     </div>
