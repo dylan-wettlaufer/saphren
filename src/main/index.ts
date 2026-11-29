@@ -1,5 +1,5 @@
 import { join } from "node:path";
-import { app, BrowserWindow, dialog, ipcMain } from "electron";
+import { app, BrowserWindow, dialog, ipcMain, shell } from "electron";
 import {
   IPC_CHANNELS,
   type AcceptProposalOptions,
@@ -10,6 +10,7 @@ import {
   type SaveActiveFileOptions,
 } from "@shared/ipc";
 import { AppController } from "./app-controller";
+import { parseSafeExternalUrl } from "./external-url";
 
 function broadcastEvent<K extends IpcEventChannel>(
   channel: K,
@@ -81,6 +82,18 @@ function registerIpcHandlers(): void {
   ipcMain.handle(IPC_CHANNELS.MCP_START, () => controller.startMcp());
   ipcMain.handle(IPC_CHANNELS.MCP_STOP, () => controller.stopMcp());
   ipcMain.handle(IPC_CHANNELS.MCP_GET_STATUS, () => controller.getMcpStatus());
+
+  ipcMain.handle(IPC_CHANNELS.SHELL_OPEN_EXTERNAL, async (_event, rawUrl: unknown) => {
+    if (typeof rawUrl !== "string") {
+      return false;
+    }
+    const safeUrl = parseSafeExternalUrl(rawUrl);
+    if (!safeUrl) {
+      return false;
+    }
+    await shell.openExternal(safeUrl);
+    return true;
+  });
 }
 
 function createWindow(): BrowserWindow {
