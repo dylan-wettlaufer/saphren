@@ -70,6 +70,7 @@ const STOPPED_MCP_STATUS: McpStatus = {
   url: null,
   port: null,
   token: null,
+  connectedClients: 0,
 };
 
 /**
@@ -328,6 +329,7 @@ export class AppController {
       url: status.url,
       port: status.port,
       token: status.token,
+      connectedClients: status.connectedClients,
     };
   }
 
@@ -400,6 +402,11 @@ export class AppController {
       onProposalCreated: () => {
         this.pushProposalsUpdated();
       },
+      onClientsChanged: () => {
+        if (this.mcpServer === server && !this.disposed) {
+          this.emit(IPC_CHANNELS.EVENT_MCP_STATUS_CHANGED, this.getMcpStatus());
+        }
+      },
       port: this.mcpOptions?.port,
       token: this.mcpOptions?.token,
     });
@@ -417,6 +424,7 @@ export class AppController {
       url: rawStatus.url,
       port: rawStatus.port,
       token: rawStatus.running ? rawStatus.token : null,
+      connectedClients: rawStatus.connectedClients,
     };
 
     this.emit(IPC_CHANNELS.EVENT_MCP_STATUS_CHANGED, status);

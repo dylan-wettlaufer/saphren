@@ -1,0 +1,46 @@
+/** Node in the nested workspace file tree built from flat relative Markdown paths. */
+export type FileTreeNode =
+  | {
+      readonly kind: "folder";
+      readonly name: string;
+      readonly path: string;
+      readonly children: readonly FileTreeNode[];
+    }
+  | {
+      readonly kind: "file";
+      readonly name: string;
+      readonly path: string;
+    };
+
+/** Conflict state recorded after `proposals.accept` or `acceptAll` returns `status: "conflict"`. */
+export interface StaleProposalConflict {
+  readonly proposalId: string;
+  readonly path: string;
+  readonly currentHash: string | null;
+}
+
+/** External disk conflict details for the currently open file buffer. */
+export interface ExternalConflictState {
+  readonly path: string;
+  readonly deletedOnDisk: boolean;
+}
+
+/** Pending navigation target paused while the user confirms unsaved edits. */
+export interface UnsavedSwitchGuard {
+  readonly targetPath: string;
+}
+
+/** Summary notice shown when `Accept all` leaves one or more proposals conflicted. */
+export interface AcceptAllNotice {
+  readonly acceptedCount: number;
+  readonly conflictedPaths: readonly string[];
+}
+
+/** Active presentation mode when the open file has a pending proposal. */
+export type ProposalViewMode = "diff" | "edit";
+
+/** Cursor line/column (1-based) reported by the plain-text Markdown editor. */
+export interface CursorPosition {
+  readonly line: number;
+  readonly column: number;
+}

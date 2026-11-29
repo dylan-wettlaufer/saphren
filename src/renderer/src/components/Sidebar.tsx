@@ -1,119 +1,98 @@
 import { useEffect, useMemo, useState } from "react";
-import { buildFileTree, getWorkspaceName, type FileTreeNode } from "@renderer/lib/file-tree";
+import type { PendingChange } from "@shared/ipc";
+import type { FileTreeNode, StaleProposalConflict } from "../types";
+import {
+  buildFileTree,
+  formatWorkspaceRoot,
+  getAncestorFolderPaths,
+} from "../utils/file-tree";
 
 interface SidebarProps {
-  readonly workspaceRoot: string;
-  readonly files: readonly string[];
-  readonly activeFilePath: string | null;
-  readonly onSelectFile: (relPath: string) => void;
-  readonly onOpenFolder: () => void;
+  workspaceRoot: string | null;
+  files: readonly string[];
+  activePath: string | null;
+  proposalsByPath: ReadonlyMap<string, PendingChange>;
+  staleConflicts: ReadonlyMap<string, StaleProposalConflict>;
+  onSelectFile: (relPath: string) => void;
+  onOpenFolder: () => void;
 }
 
-interface TreeNodesProps {
-  readonly nodes: readonly FileTreeNode[];
-  readonly depth: number;
-  readonly expandedFolders: ReadonlySet<string>;
-  readonly activeFilePath: string | null;
-  readonly onToggleFolder: (folderPath: string) => void;
-  readonly onSelectFile: (relPath: string) => void;
-}
-
-function TreeNodes({
-  nodes,
-  depth,
-  expandedFolders,
-  activeFilePath,
-  onToggleFolder,
-  onSelectFile,
-}: TreeNodesProps) {
-  return (
-    <>
-      {nodes.map((node) => {
-        if (node.kind === "folder") {
-          const isExpanded = expandedFolders.has(node.path);
-          return (
-            <div key={node.path} className="flex flex-col gap-[1px]">
-              <button
-                type="button"
-                onClick={() => onToggleFolder(node.path)}
-                style={{ paddingLeft: `${8 + depth * 12}px` }}
-                className="flex h-7 w-full shrink-0 cursor-pointer items-center gap-1.5 rounded-[5px] pr-2 text-left text-[13px] leading-4 text-text-secondary transition-colors hover:bg-row-hover hover:text-text-primary focus:outline-none"
-                aria-expanded={isExpanded}
-              >
-                <span className="flex w-3 shrink-0 items-center justify-center">
-                  <svg
-                    width="10"
-                    height="10"
-                    viewBox="0 0 16 16"
-                    fill="none"
-                    stroke="currentColor"
-                    strokeWidth="1.8"
-                    className="text-text-muted"
-                    aria-hidden="true"
-                  >
-                    {isExpanded ? <path d="M4 6l4 4 4-4" /> : <path d="M6 4l4 4-4 4" />}
-                  </svg>
-                </span>
-                <span className="min-w-0 flex-1 truncate">{node.name}</span>
-                <span className="w-4 shrink-0" aria-hidden="true" />
-              </button>
-
-              {isExpanded && node.children.length > 0 && (
-                <TreeNodes
-                  nodes={node.children}
-                  depth={depth + 1}
-                  expandedFolders={expandedFolders}
-                  activeFilePath={activeFilePath}
-                  onToggleFolder={onToggleFolder}
-                  onSelectFile={onSelectFile}
-                />
-              )}
-            </div>
-          );
-        }
-
-        const isActive = activeFilePath === node.path;
-        return (
-          <button
-            key={node.path}
-            type="button"
-            onClick={() => onSelectFile(node.path)}
-            style={{ paddingLeft: `${26 + depth * 12}px` }}
-            title={node.path}
-            className={`flex h-7 w-full shrink-0 cursor-pointer items-center gap-1.5 rounded-[5px] pr-2 text-left text-[13px] leading-4 transition-colors focus:outline-none ${
-              isActive
-                ? "bg-row-active font-medium text-text-primary"
-                : "text-text-secondary hover:bg-row-hover hover:text-text-primary"
-            }`}
-          >
-            <span className="min-w-0 flex-1 truncate">{node.name}</span>
-            {/* Reserved 16px trailing slot for blue proposal dots (PR 7b). */}
-            <span className="flex w-4 shrink-0 items-center justify-center" aria-hidden="true" />
-          </button>
-        );
-      })}
-    </>
-  );
+function collectAllFolderPaths(nodes: readonly FileTreeNode[], out: Set<string>): void {
+  for (const node of nodes) {
+    if (node.kind === "folder") {
+      out.add(node.path);
+      collectAllFolderPaths(node.children, out);
+    }
+  }
 }
 
 export function Sidebar({
   workspaceRoot,
   files,
-  activeFilePath,
+  activePath,
+  proposalsByPath,
+  staleConflicts,
   onSelectFile,
   onOpenFolder,
 }: SidebarProps) {
-  const [expandedFolders, setExpandedFolders] = useState<ReadonlySet<string>>(() => new Set());
+  const tree = useMemo(() => buildFileTree(files), [files]);
+  const [expandedFolders, setExpandedFolders] = useState<Set<string>>(() => new Set());
 
+  // Expand all folders when switching workspaces.
   useEffect(() => {
-    setExpandedFolders(new Set());
+    const next = new Set<string>();
+    collectAllFolderPaths(tree, next);
+    setExpandedFolders(next);
   }, [workspaceRoot]);
 
-  const tree = useMemo(() => buildFileTree(files), [files]);
-  const workspaceName = useMemo(() => getWorkspaceName(workspaceRoot), [workspaceRoot]);
-  const initial = workspaceName.slice(0, 1).toUpperCase() || "S";
+  // Auto-expand ancestor folders when a file is selected or receives a proposal.
+  useEffect(() => {
+    const ancestorsToOpen = new Set<string>();
+    if (activePath) {
+      for (const ancestor of getAncestorFolderPaths(activePath)) {
+        ancestorsToOpen.add(ancestor);
+      }
+    }
+    for (const proposalPath of proposalsByPath.keys()) {
+      for (const ancestor of getAncestorFolderPaths(proposalPath)) {
+        ancestorsToOpen.add(ancestor);
+      }
+    }
+    if (ancestorsToOpen.size === 0) {
+      return;
+    }
+    setExpandedFolders((prev) => {
+      let changed = false;
+      const next = new Set(prev);
+      for (const folder of ancestorsToOpen) {
+        if (!next.has(folder)) {
+          next.add(folder);
+          changed = true;
+        }
+      }
+      return changed ? next : prev;
+    });
+  }, [activePath, proposalsByPath]);
 
-  const handleToggleFolder = (folderPath: string) => {
+  const foldersWithPending = useMemo(() => {
+    const set = new Set<string>();
+    for (const proposalPath of proposalsByPath.keys()) {
+      for (const ancestor of getAncestorFolderPaths(proposalPath)) {
+        set.add(ancestor);
+      }
+    }
+    return set;
+  }, [proposalsByPath]);
+
+  const conflictedPaths = useMemo(() => {
+    const set = new Set<string>();
+    for (const conflict of staleConflicts.values()) {
+      set.add(conflict.path);
+    }
+    return set;
+  }, [staleConflicts]);
+
+  const toggleFolder = (folderPath: string) => {
     setExpandedFolders((prev) => {
       const next = new Set(prev);
       if (next.has(folderPath)) {
@@ -125,77 +104,134 @@ export function Sidebar({
     });
   };
 
-  return (
-    <aside className="flex w-[248px] shrink-0 select-none flex-col border-r border-border-subtle bg-sidebar">
-      <div className="flex h-10 shrink-0 items-center justify-between border-b border-border-subtle pl-4 pr-3">
-        <span className="text-[12px] font-medium text-text-muted">Files</span>
-        <button
-          type="button"
-          onClick={onOpenFolder}
-          title="Open Folder"
-          aria-label="Open Folder"
-          className="flex h-6 w-6 cursor-pointer items-center justify-center rounded-[4px] text-text-secondary transition-colors hover:bg-row-hover hover:text-text-primary focus:outline-none"
-        >
-          <svg
-            width="14"
-            height="14"
-            viewBox="0 0 16 16"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth="1.3"
-            aria-hidden="true"
-          >
-            <path d="M2 4.5A1.5 1.5 0 0 1 3.5 3H6l1.5 1.5h5A1.5 1.5 0 0 1 14 6v5.5a1.5 1.5 0 0 1-1.5 1.5h-9A1.5 1.5 0 0 1 2 11.5v-7Z" />
-          </svg>
-        </button>
-      </div>
+  const renderNodes = (nodes: readonly FileTreeNode[], depth: number) =>
+    nodes.map((node) => {
+      if (node.kind === "folder") {
+        const isExpanded = expandedFolders.has(node.path);
+        const hasHiddenPending = !isExpanded && foldersWithPending.has(node.path);
+        const paddingLeft = 8 + depth * 12;
 
-      <nav
-        aria-label="Workspace files"
-        className="flex flex-1 flex-col gap-[1px] overflow-y-auto px-2 pb-2 pt-[10px]"
-      >
-        {tree.length === 0 ? (
-          <p className="px-2 py-2 text-[12px] text-text-muted">No Markdown files</p>
+        return (
+          <div key={node.path} className="flex flex-col gap-px">
+            <button
+              type="button"
+              onClick={() => toggleFolder(node.path)}
+              style={{ paddingLeft }}
+              className="flex h-7 shrink-0 items-center gap-1.5 rounded-[5px] pr-2 text-left text-[13px]/4 text-text-secondary transition-colors duration-150 hover:bg-surface-sidebar-hover hover:text-text-primary"
+            >
+              <span className="flex w-3 shrink-0 justify-center text-text-muted">
+                <svg
+                  width="10"
+                  height="10"
+                  viewBox="0 0 16 16"
+                  fill="none"
+                  xmlns="http://www.w3.org/2000/svg"
+                  aria-hidden="true"
+                >
+                  {isExpanded ? (
+                    <path d="M4 6l4 4 4-4" stroke="currentColor" strokeWidth="1.8" />
+                  ) : (
+                    <path d="M6 4l4 4-4 4" stroke="currentColor" strokeWidth="1.8" />
+                  )}
+                </svg>
+              </span>
+              <span className="min-w-0 grow truncate">{node.name}</span>
+              <span className="flex w-4 shrink-0 justify-center">
+                {hasHiddenPending && (
+                  <span
+                    title="Contains pending proposals"
+                    className="size-1.5 rounded-full bg-accent/70"
+                  />
+                )}
+              </span>
+            </button>
+            {isExpanded && renderNodes(node.children, depth + 1)}
+          </div>
+        );
+      }
+
+      const isSelected = activePath === node.path;
+      const hasPending = proposalsByPath.has(node.path);
+      const hasConflict = conflictedPaths.has(node.path);
+      const paddingLeft = 26 + depth * 12;
+
+      return (
+        <button
+          key={node.path}
+          type="button"
+          onClick={() => onSelectFile(node.path)}
+          style={{ paddingLeft }}
+          className={
+            isSelected
+              ? "flex h-7 shrink-0 items-center gap-1.5 rounded-[5px] bg-surface-selected pr-2 text-left text-[13px]/4 font-medium text-text-primary"
+              : "flex h-7 shrink-0 items-center gap-1.5 rounded-[5px] pr-2 text-left text-[13px]/4 text-text-secondary transition-colors duration-150 hover:bg-surface-sidebar-hover hover:text-text-primary"
+          }
+        >
+          <span className="min-w-0 grow truncate">{node.name}</span>
+          <span className="flex shrink-0 items-center justify-end gap-1">
+            {hasConflict && (
+              <span
+                title="Proposal conflict"
+                className="size-1.5 shrink-0 rounded-full bg-conflict"
+              />
+            )}
+            {hasPending && (
+              <span
+                title={hasConflict ? "Pending proposal (conflict)" : "Pending proposal"}
+                className="size-1.5 shrink-0 rounded-full bg-accent"
+              />
+            )}
+          </span>
+        </button>
+      );
+    });
+
+  const workspaceMeta = workspaceRoot ? formatWorkspaceRoot(workspaceRoot) : null;
+
+  return (
+    <aside className="flex w-62 shrink-0 flex-col border-r border-border bg-surface-sidebar select-none max-sm:absolute max-sm:inset-y-10 max-sm:left-0 max-sm:z-20 max-sm:shadow-xl">
+      <div className="flex min-h-0 grow flex-col gap-px overflow-y-auto px-2 pt-2.5 pb-2">
+        {!workspaceRoot ? (
+          <div className="flex grow flex-col items-center justify-center px-4 text-center">
+            <p className="text-xs/5 text-text-muted">No folder open.</p>
+          </div>
+        ) : tree.length === 0 ? (
+          <div className="px-3 py-6 text-xs/5 text-text-muted">
+            No <code className="font-mono text-text-secondary">.md</code> files found in this
+            folder.
+          </div>
         ) : (
-          <TreeNodes
-            nodes={tree}
-            depth={0}
-            expandedFolders={expandedFolders}
-            activeFilePath={activeFilePath}
-            onToggleFolder={handleToggleFolder}
-            onSelectFile={onSelectFile}
-          />
+          renderNodes(tree, 0)
         )}
-      </nav>
+      </div>
 
       <button
         type="button"
         onClick={onOpenFolder}
-        title={`Switch workspace (${workspaceRoot})`}
-        className="flex shrink-0 cursor-pointer items-center gap-2.5 border-t border-border-sidebar px-4 py-3 text-left transition-colors hover:bg-row-hover focus:outline-none"
+        title={workspaceRoot ? `Switch workspace (${workspaceRoot})` : "Open workspace folder"}
+        className="flex items-center gap-2.5 border-t border-border-subtle px-4 py-3 text-left transition-colors duration-150 hover:bg-surface-sidebar-hover"
       >
-        <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-[5px] border border-border-control text-[11px] font-semibold leading-3 text-text-primary">
-          {initial}
-        </span>
-        <span className="flex min-w-0 flex-1 flex-col gap-[1px]">
-          <span className="truncate text-[13px] font-medium leading-4 text-text-primary">
-            {workspaceName}
+        <div className="flex size-6 shrink-0 items-center justify-center rounded-[5px] border border-border-control text-[11px]/3 font-medium text-text-primary">
+          {workspaceMeta ? workspaceMeta.name.charAt(0).toUpperCase() : "S"}
+        </div>
+        <div className="flex min-w-0 grow flex-col gap-px">
+          <span className="truncate text-[13px]/4 font-medium text-text-primary">
+            {workspaceMeta ? workspaceMeta.name : "Open workspace"}
           </span>
-          <span className="truncate font-mono text-[11px] leading-[14px] text-text-muted">
-            {workspaceRoot}
+          <span className="truncate font-mono text-[11px]/3.5 text-text-muted">
+            {workspaceMeta ? workspaceMeta.displayPath : "Choose local folder"}
           </span>
-        </span>
+        </div>
         <svg
           width="14"
           height="14"
           viewBox="0 0 16 16"
           fill="none"
-          stroke="currentColor"
-          strokeWidth="1.5"
+          xmlns="http://www.w3.org/2000/svg"
           className="shrink-0 text-text-muted"
           aria-hidden="true"
         >
-          <path d="M5 6l3-3 3 3M5 10l3 3 3-3" />
+          <path d="M5 6l3-3 3 3M5 10l3 3 3-3" stroke="currentColor" strokeWidth="1.5" />
         </svg>
       </button>
     </aside>

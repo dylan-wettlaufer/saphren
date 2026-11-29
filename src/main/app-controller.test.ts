@@ -129,6 +129,7 @@ describe("AppController", () => {
       url: null,
       port: null,
       token: null,
+      connectedClients: 0,
     });
     expect(controller.getMcpServer()).toBeNull();
 
@@ -137,6 +138,7 @@ describe("AppController", () => {
     expect(firstStart.url).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/mcp$/);
     expect(firstStart.port).toBeGreaterThan(0);
     expect(firstStart.token).toMatch(/^[a-f0-9]{64}$/);
+    expect(firstStart.connectedClients).toBe(0);
 
     const stopped = await controller.stopMcp();
     expect(stopped).toEqual({
@@ -144,6 +146,7 @@ describe("AppController", () => {
       url: null,
       port: null,
       token: null,
+      connectedClients: 0,
     });
 
     const secondStart = await controller.startMcp();
@@ -191,8 +194,15 @@ describe("AppController", () => {
 
     // Start MCP before switching so we also verify MCP dynamically sees the new workspace.
     const mcpStatus = await controller.startMcp();
+    expect(mcpStatus.connectedClients).toBe(0);
     const conn = await connectMcpClient(mcpStatus);
     clients.push(conn);
+    expect(controller.getMcpStatus().connectedClients).toBe(1);
+
+    const statusUpdates = events
+      .filter((e) => e.channel === IPC_CHANNELS.EVENT_MCP_STATUS_CHANGED)
+      .map((e) => (e.payload as McpStatus).connectedClients);
+    expect(statusUpdates).toContain(1);
 
     const beforeSwitch = parseToolJson<{ files: string[] }>(
       await conn.client.callTool({ name: "list_files", arguments: {} }),
@@ -244,8 +254,15 @@ describe("AppController", () => {
     await controller.openWorkspace(workspaceDir);
 
     const mcpStatus = await controller.startMcp();
+    expect(mcpStatus.connectedClients).toBe(0);
     const conn = await connectMcpClient(mcpStatus);
     clients.push(conn);
+    expect(controller.getMcpStatus().connectedClients).toBe(1);
+
+    const statusUpdates = events
+      .filter((e) => e.channel === IPC_CHANNELS.EVENT_MCP_STATUS_CHANGED)
+      .map((e) => (e.payload as McpStatus).connectedClients);
+    expect(statusUpdates).toContain(1);
 
     events.length = 0;
 
@@ -390,6 +407,7 @@ describe("AppController", () => {
       url: null,
       port: null,
       token: null,
+      connectedClients: 0,
     });
 
     await expect(

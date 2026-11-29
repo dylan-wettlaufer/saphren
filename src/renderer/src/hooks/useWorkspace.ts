@@ -1,296 +1,140 @@
-import { useCallback, useEffect, useRef, useState } from "react";
-import type { McpStatus, OpenFileBuffer } from "@shared/ipc";
-
-const BUFFER_SYNC_DEBOUNCE_MS = 100;
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import type {
+  AppInfo,
+  McpStatus,
+  OpenFileBuffer,
+  PendingChange,
+} from "@shared/ipc";
+import type {
+  AcceptAllNotice,
+  ExternalConflictState,
+  ProposalViewMode,
+  StaleProposalConflict,
+  UnsavedSwitchGuard,
+} from "../types";
 
 const INITIAL_MCP_STATUS: McpStatus = {
   running: false,
   url: null,
   port: null,
   token: null,
+  connectedClients: 0,
 };
 
-export type PendingNavigation =
-  | { readonly kind: "file"; readonly path: string }
-  | { readonly kind: "workspace" };
-
-export interface WorkspaceControllerState {
-  readonly workspaceRoot: string | null;
-  readonly files: readonly string[];
-  readonly openFile: OpenFileBuffer | null;
-  readonly reloadVersion: number;
-  readonly mcpStatus: McpStatus;
-  readonly pendingNavigation: PendingNavigation | null;
-  readonly notice: string | null;
-  readonly isSaving: boolean;
-  readonly openFolder: () => Promise<void>;
-  readonly selectFile: (relPath: string) => Promise<void>;
-  readonly updateEditorContent: (content: string) => void;
-  readonly saveActiveFile: () => Promise<boolean>;
-  readonly confirmSaveAndSwitch: () => Promise<void>;
-  readonly confirmDiscardAndSwitch: () => Promise<void>;
-  readonly cancelPendingNavigation: () => void;
-  readonly clearNotice: () => void;
-}
-
-function getErrorMessage(error: unknown, fallback: string): string {
-  if (error instanceof Error && error.message.trim().length > 0) {
-    return error.message;
+function getErrorMessage(err: unknown): string {
+  if (err instanceof Error) {
+    // Strip Electron's `Error invoking remote method '...': ` prefix when present.
+    return err.message.replace(/^Error invoking remote method '[^']+':\s*(?:Error:\s*)?/i, "");
   }
-  return fallback;
+  return String(err);
 }
 
-export function useWorkspace(): WorkspaceControllerState {
+function isNotFoundError(err: unknown): boolean {
+  return /not found|NotFound/i.test(getErrorMessage(err));
+}
+
+function isUnsavedChangesError(err: unknown): boolean {
+  return /unsaved changes|UnsavedChanges/i.test(getErrorMessage(err));
+}
+
+export interface UseWorkspaceResult {
+  appInfo: AppInfo | null;
+  workspaceRoot: string | null;
+  files: readonly string[];
+  openFile: OpenFileBuffer | null;
+  reloadVersion: number;
+  proposals: readonly PendingChange[];
+  proposalsByPath: ReadonlyMap<string, PendingChange>;
+  activeProposal: PendingChange | null;
+  proposalViewMode: ProposalViewMode;
+  setProposalViewMode: (mode: ProposalViewMode) => void;
+  staleConflicts: ReadonlyMap<string, StaleProposalConflict>;
+  activeStaleConflict: StaleProposalConflict | null;
+  externalConflict: ExternalConflictState | null;
+  acceptAllNotice: AcceptAllNotice | null;
+  dismissAcceptAllNotice: () => void;
+  unsavedSwitchGuard: UnsavedSwitchGuard | null;
+  cancelUnsavedSwitch: () => void;
+  confirmDiscardAndSwitch: () => Promise<void>;
+  confirmSaveAndSwitch: () => Promise<void>;
+  mcpStatus: McpStatus;
+  mcpBusy: boolean;
+  proposalBusy: boolean;
+  errorMessage: string | null;
+  clearError: () => void;
+  openFolder: () => Promise<void>;
+  selectFile: (relPath: string, options?: { discardDirty?: boolean }) => Promise<void>;
+  updateContent: (content: string) => void;
+  saveFile: (options?: { force?: boolean }) => Promise<boolean>;
+  reloadFileFromDisk: () => Promise<void>;
+  closeFile: (options?: { discardDirty?: boolean }) => Promise<void>;
+  acceptProposal: (id: string, force?: boolean) => Promise<void>;
+  rejectProposal: (id: string) => Promise<void>;
+  acceptAllProposals: () => Promise<void>;
+  jumpToNextPending: () => Promise<void>;
+  toggleMcp: () => Promise<void>;
+}
+
+/**
+ * Owns renderer UI state synchronized with the Electron main process via `window.saphren`.
+ * Keeps all diffing, hashing, and conflict detection strictly in `src/core/`.
+ */
+export function useWorkspace(): UseWorkspaceResult {
+  const [appInfo, setAppInfo] = useState<AppInfo | null>(null);
   const [workspaceRoot, setWorkspaceRoot] = useState<string | null>(null);
   const [files, setFiles] = useState<readonly string[]>([]);
   const [openFile, setOpenFile] = useState<OpenFileBuffer | null>(null);
   const [reloadVersion, setReloadVersion] = useState(0);
+  const [proposals, setProposals] = useState<readonly PendingChange[]>([]);
+  const [proposalViewMode, setProposalViewMode] = useState<ProposalViewMode>("diff");
+  const [staleConflicts, setStaleConflicts] = useState<Map<string, StaleProposalConflict>>(
+    () => new Map(),
+  );
+  const [externalConflict, setExternalConflict] = useState<ExternalConflictState | null>(null);
+  const [acceptAllNotice, setAcceptAllNotice] = useState<AcceptAllNotice | null>(null);
+  const [unsavedSwitchGuard, setUnsavedSwitchGuard] = useState<UnsavedSwitchGuard | null>(null);
   const [mcpStatus, setMcpStatus] = useState<McpStatus>(INITIAL_MCP_STATUS);
-  const [pendingNavigation, setPendingNavigation] = useState<PendingNavigation | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
-  const [isSaving, setIsSaving] = useState(false);
+  const [mcpBusy, setMcpBusy] = useState(false);
+  const [proposalBusy, setProposalBusy] = useState(false);
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
   const openFileRef = useRef<OpenFileBuffer | null>(null);
-  const pendingNavigationRef = useRef<PendingNavigation | null>(null);
-  const pendingBufferRef = useRef<{ path: string; content: string } | null>(null);
-  const debounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const inFlightSyncRef = useRef<Promise<OpenFileBuffer | null> | null>(null);
-  const savingRef = useRef(false);
+  openFileRef.current = openFile;
 
-  const setActiveOpenFile = useCallback((next: OpenFileBuffer | null) => {
-    openFileRef.current = next;
-    setOpenFile(next);
-  }, []);
+  const filesRef = useRef<readonly string[]>([]);
+  filesRef.current = files;
 
-  const setModalNavigation = useCallback((next: PendingNavigation | null) => {
-    pendingNavigationRef.current = next;
-    setPendingNavigation(next);
-  }, []);
+  const proposalsRef = useRef<readonly PendingChange[]>([]);
+  proposalsRef.current = proposals;
 
-  const clearPendingBuffer = useCallback(() => {
-    if (debounceTimerRef.current !== null) {
-      clearTimeout(debounceTimerRef.current);
-      debounceTimerRef.current = null;
+  // Monotonic sequence so out-of-order IPC responses from rapid typing never clobber newer text.
+  const bufferSyncSeqRef = useRef(0);
+  // Track last-seen proposal ID per open file so a newly arrived proposal snaps back to diff mode.
+  const lastSeenProposalIdForActiveRef = useRef<string | null>(null);
+
+  const proposalsByPath = useMemo(() => {
+    const map = new Map<string, PendingChange>();
+    for (const proposal of proposals) {
+      map.set(proposal.path, proposal);
     }
-    pendingBufferRef.current = null;
-  }, []);
+    return map;
+  }, [proposals]);
 
-  const flushPendingBuffer = useCallback(async (): Promise<OpenFileBuffer | null> => {
-    if (debounceTimerRef.current !== null) {
-      clearTimeout(debounceTimerRef.current);
-      debounceTimerRef.current = null;
+  const activeProposal = useMemo(() => {
+    if (!openFile) {
+      return null;
     }
+    return proposalsByPath.get(openFile.path) ?? null;
+  }, [openFile, proposalsByPath]);
 
-    if (inFlightSyncRef.current) {
-      await inFlightSyncRef.current;
+  const activeStaleConflict = useMemo(() => {
+    if (!activeProposal) {
+      return null;
     }
+    return staleConflicts.get(activeProposal.id) ?? null;
+  }, [activeProposal, staleConflicts]);
 
-    const api = window.saphren;
-    if (!api) {
-      return openFileRef.current;
-    }
-
-    // Drain any keystrokes queued while an earlier updateBuffer IPC call was in flight.
-    while (pendingBufferRef.current !== null) {
-      const pending = pendingBufferRef.current;
-      pendingBufferRef.current = null;
-
-      if (openFileRef.current?.path !== pending.path) {
-        continue;
-      }
-
-      const syncTask = api.file
-        .updateBuffer(pending.content)
-        .then((updated) => {
-          if (openFileRef.current?.path === updated.path) {
-            setActiveOpenFile(updated);
-          }
-          return openFileRef.current;
-        })
-        .catch((error: unknown) => {
-          setNotice(getErrorMessage(error, "Failed to sync editor changes."));
-          return openFileRef.current;
-        })
-        .finally(() => {
-          if (inFlightSyncRef.current === syncTask) {
-            inFlightSyncRef.current = null;
-          }
-        });
-
-      inFlightSyncRef.current = syncTask;
-      await syncTask;
-    }
-
-    return openFileRef.current;
-  }, [setActiveOpenFile]);
-
-  const openFileDirectly = useCallback(
-    async (relPath: string, discardDirty: boolean): Promise<void> => {
-      const api = window.saphren;
-      if (!api) {
-        return;
-      }
-
-      clearPendingBuffer();
-      try {
-        const buffer = await api.file.open(
-          relPath,
-          discardDirty ? { discardDirty: true } : undefined,
-        );
-        setNotice(null);
-        setActiveOpenFile(buffer);
-        setReloadVersion((version) => version + 1);
-      } catch (error: unknown) {
-        setNotice(getErrorMessage(error, `Could not open ${relPath}.`));
-      }
-    },
-    [clearPendingBuffer, setActiveOpenFile],
-  );
-
-  const openFolderDirectly = useCallback(async (): Promise<void> => {
-    const api = window.saphren;
-    if (!api) {
-      return;
-    }
-
-    try {
-      const snapshot = await api.workspace.openFolder();
-      if (!snapshot) {
-        return;
-      }
-      clearPendingBuffer();
-      setNotice(null);
-      setWorkspaceRoot(snapshot.root);
-      setFiles(snapshot.files);
-      setActiveOpenFile(null);
-    } catch (error: unknown) {
-      setNotice(getErrorMessage(error, "Could not open folder."));
-    }
-  }, [clearPendingBuffer, setActiveOpenFile]);
-
-  const updateEditorContent = useCallback(
-    (content: string) => {
-      const active = openFileRef.current;
-      if (!active) {
-        return;
-      }
-
-      pendingBufferRef.current = { path: active.path, content };
-      if (debounceTimerRef.current !== null) {
-        clearTimeout(debounceTimerRef.current);
-      }
-      debounceTimerRef.current = setTimeout(() => {
-        debounceTimerRef.current = null;
-        void flushPendingBuffer();
-      }, BUFFER_SYNC_DEBOUNCE_MS);
-    },
-    [flushPendingBuffer],
-  );
-
-  const saveActiveFile = useCallback(async (): Promise<boolean> => {
-    const api = window.saphren;
-    if (!api || !openFileRef.current || savingRef.current) {
-      return false;
-    }
-
-    savingRef.current = true;
-    setIsSaving(true);
-    try {
-      const latest = await flushPendingBuffer();
-      if (!latest) {
-        return false;
-      }
-
-      const result = await api.file.save();
-      if (result.status === "saved") {
-        setActiveOpenFile(result.buffer);
-        setNotice(null);
-        return true;
-      }
-
-      // Preserve the live CodeMirror document; do not bump reloadVersion on conflict.
-      setActiveOpenFile(result.buffer);
-      setNotice("File changed on disk since last load. Save blocked to protect external edits.");
-      return false;
-    } catch (error: unknown) {
-      setNotice(getErrorMessage(error, "Failed to save file."));
-      return false;
-    } finally {
-      savingRef.current = false;
-      setIsSaving(false);
-    }
-  }, [flushPendingBuffer, setActiveOpenFile]);
-
-  const selectFile = useCallback(
-    async (relPath: string): Promise<void> => {
-      if (openFileRef.current?.path === relPath) {
-        return;
-      }
-
-      // Flush pending keystrokes before checking dirty state to avoid the 100ms debounce race.
-      const latest = await flushPendingBuffer();
-      if (latest?.isDirty) {
-        setModalNavigation({ kind: "file", path: relPath });
-        return;
-      }
-
-      await openFileDirectly(relPath, false);
-    },
-    [flushPendingBuffer, openFileDirectly, setModalNavigation],
-  );
-
-  const openFolder = useCallback(async (): Promise<void> => {
-    const latest = await flushPendingBuffer();
-    if (latest?.isDirty) {
-      setModalNavigation({ kind: "workspace" });
-      return;
-    }
-
-    await openFolderDirectly();
-  }, [flushPendingBuffer, openFolderDirectly, setModalNavigation]);
-
-  const confirmSaveAndSwitch = useCallback(async (): Promise<void> => {
-    const target = pendingNavigationRef.current;
-    if (!target) {
-      return;
-    }
-
-    const saved = await saveActiveFile();
-    setModalNavigation(null);
-    if (!saved) {
-      return;
-    }
-
-    if (target.kind === "file") {
-      await openFileDirectly(target.path, false);
-    } else {
-      await openFolderDirectly();
-    }
-  }, [openFileDirectly, openFolderDirectly, saveActiveFile, setModalNavigation]);
-
-  const confirmDiscardAndSwitch = useCallback(async (): Promise<void> => {
-    const target = pendingNavigationRef.current;
-    if (!target) {
-      return;
-    }
-
-    setModalNavigation(null);
-    if (target.kind === "file") {
-      clearPendingBuffer();
-      await openFileDirectly(target.path, true);
-    } else {
-      await openFolderDirectly();
-    }
-  }, [clearPendingBuffer, openFileDirectly, openFolderDirectly, setModalNavigation]);
-
-  const cancelPendingNavigation = useCallback(() => {
-    setModalNavigation(null);
-  }, [setModalNavigation]);
-
-  const clearNotice = useCallback(() => {
-    setNotice(null);
-  }, []);
-
+  // Initial bootstrap + IPC event subscriptions.
   useEffect(() => {
     const api = window.saphren;
     if (!api) {
@@ -298,6 +142,11 @@ export function useWorkspace(): WorkspaceControllerState {
     }
 
     let cancelled = false;
+    void api.getAppInfo().then((info) => {
+      if (!cancelled) {
+        setAppInfo(info);
+      }
+    });
     void api.mcp.getStatus().then((status) => {
       if (!cancelled) {
         setMcpStatus(status);
@@ -306,29 +155,64 @@ export function useWorkspace(): WorkspaceControllerState {
 
     const unsubTree = api.onTreeUpdated((event) => {
       setFiles(event.files);
-      const active = openFileRef.current;
-      // Core closes clean active files deleted on disk without emitting file:reloaded.
-      if (
-        active &&
-        !active.isDirty &&
-        pendingBufferRef.current === null &&
-        !event.files.includes(active.path)
-      ) {
-        setActiveOpenFile(null);
+      const current = openFileRef.current;
+      if (current && !event.files.includes(current.path)) {
+        if (!current.isDirty) {
+          // Core closes clean open files when deleted externally on disk.
+          setOpenFile(null);
+          setExternalConflict(null);
+        } else {
+          setExternalConflict({ path: current.path, deletedOnDisk: true });
+        }
+      } else if (current && event.files.includes(current.path)) {
+        setExternalConflict((prev) =>
+          prev && prev.path === current.path && prev.deletedOnDisk
+            ? { path: current.path, deletedOnDisk: false }
+            : prev,
+        );
       }
     });
 
-    const unsubReload = api.onFileReloaded((buffer) => {
-      clearPendingBuffer();
-      setActiveOpenFile(buffer);
-      setReloadVersion((version) => version + 1);
-      setNotice(null);
+    const unsubReloaded = api.onFileReloaded((buffer) => {
+      bufferSyncSeqRef.current += 1;
+      setOpenFile(buffer);
+      setReloadVersion((v) => v + 1);
+      setExternalConflict(null);
     });
 
-    const unsubConflict = api.onExternalConflict((buffer) => {
-      // Never bump reloadVersion on external conflict so unsaved CodeMirror edits remain intact.
-      setActiveOpenFile(buffer);
-      setNotice("This file changed on disk while you have unsaved edits.");
+    const unsubExternalConflict = api.onExternalConflict((buffer) => {
+      setOpenFile(buffer);
+      const deletedOnDisk = !filesRef.current.includes(buffer.path);
+      setExternalConflict({ path: buffer.path, deletedOnDisk });
+    });
+
+    const unsubProposals = api.onProposalsUpdated((nextProposals) => {
+      setProposals(nextProposals);
+
+      const nextIds = new Set(nextProposals.map((p) => p.id));
+      setStaleConflicts((prev) => {
+        let changed = false;
+        const pruned = new Map<string, StaleProposalConflict>();
+        for (const [id, conflict] of prev) {
+          if (nextIds.has(id)) {
+            pruned.set(id, conflict);
+          } else {
+            changed = true;
+          }
+        }
+        return changed ? pruned : prev;
+      });
+
+      const current = openFileRef.current;
+      if (current) {
+        const nextForActive = nextProposals.find((p) => p.path === current.path) ?? null;
+        if (nextForActive && nextForActive.id !== lastSeenProposalIdForActiveRef.current) {
+          lastSeenProposalIdForActiveRef.current = nextForActive.id;
+          setProposalViewMode("diff");
+        } else if (!nextForActive) {
+          lastSeenProposalIdForActiveRef.current = null;
+        }
+      }
     });
 
     const unsubMcp = api.onMcpStatusChanged((status) => {
@@ -337,57 +221,426 @@ export function useWorkspace(): WorkspaceControllerState {
 
     return () => {
       cancelled = true;
-      clearPendingBuffer();
       unsubTree();
-      unsubReload();
-      unsubConflict();
+      unsubReloaded();
+      unsubExternalConflict();
+      unsubProposals();
       unsubMcp();
     };
-  }, [clearPendingBuffer, setActiveOpenFile]);
+  }, []);
 
-  useEffect(() => {
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.defaultPrevented || pendingNavigationRef.current !== null) {
+  const openFolder = useCallback(async () => {
+    const api = window.saphren;
+    if (!api) {
+      return;
+    }
+    setErrorMessage(null);
+    try {
+      const snapshot = await api.workspace.openFolder();
+      if (!snapshot) {
+        return;
+      }
+      bufferSyncSeqRef.current += 1;
+      lastSeenProposalIdForActiveRef.current = null;
+      setWorkspaceRoot(snapshot.root);
+      setFiles(snapshot.files);
+      setOpenFile(null);
+      setReloadVersion((v) => v + 1);
+      setExternalConflict(null);
+      setStaleConflicts(new Map());
+      setAcceptAllNotice(null);
+      setUnsavedSwitchGuard(null);
+      setProposalViewMode("diff");
+      const currentProposals = await api.proposals.list();
+      setProposals(currentProposals);
+    } catch (err) {
+      setErrorMessage(getErrorMessage(err));
+    }
+  }, []);
+
+  const selectFile = useCallback(
+    async (relPath: string, options?: { discardDirty?: boolean }) => {
+      const api = window.saphren;
+      if (!api) {
+        return;
+      }
+      const current = openFileRef.current;
+      if (current && current.path === relPath) {
+        // Re-clicking the active file with a pending proposal jumps back to diff view.
+        if (proposalsRef.current.some((p) => p.path === relPath)) {
+          setProposalViewMode("diff");
+        }
+        return;
+      }
+      if (current && current.isDirty && !options?.discardDirty) {
+        setUnsavedSwitchGuard({ targetPath: relPath });
         return;
       }
 
-      const mod = event.metaKey || event.ctrlKey;
-      if (!mod || event.altKey || event.shiftKey) {
+      setErrorMessage(null);
+      try {
+        bufferSyncSeqRef.current += 1;
+        const buffer = await api.file.open(relPath, options);
+        setOpenFile(buffer);
+        setUnsavedSwitchGuard(null);
+        setExternalConflict(
+          buffer.hasExternalConflict
+            ? { path: buffer.path, deletedOnDisk: !filesRef.current.includes(buffer.path) }
+            : null,
+        );
+        const pendingForFile = proposalsRef.current.find((p) => p.path === buffer.path) ?? null;
+        lastSeenProposalIdForActiveRef.current = pendingForFile?.id ?? null;
+        setProposalViewMode("diff");
+      } catch (err) {
+        if (isUnsavedChangesError(err)) {
+          setUnsavedSwitchGuard({ targetPath: relPath });
+          return;
+        }
+        setErrorMessage(getErrorMessage(err));
+      }
+    },
+    [],
+  );
+
+  const updateContent = useCallback((content: string) => {
+    const api = window.saphren;
+    const current = openFileRef.current;
+    if (!api || !current) {
+      return;
+    }
+
+    // Update visible text immediately so typing stays lag-free while core recomputes hash/dirty.
+    setOpenFile((prev) => (prev && prev.path === current.path ? { ...prev, content } : prev));
+    const seq = ++bufferSyncSeqRef.current;
+
+    void api.file
+      .updateBuffer(content)
+      .then((updated) => {
+        if (seq !== bufferSyncSeqRef.current) {
+          return;
+        }
+        setOpenFile(updated);
+      })
+      .catch((err) => {
+        if (seq !== bufferSyncSeqRef.current) {
+          return;
+        }
+        setErrorMessage(getErrorMessage(err));
+      });
+  }, []);
+
+  const saveFile = useCallback(async (options?: { force?: boolean }): Promise<boolean> => {
+    const api = window.saphren;
+    if (!api || !openFileRef.current) {
+      return false;
+    }
+    setErrorMessage(null);
+    try {
+      const result = await api.file.save(options);
+      bufferSyncSeqRef.current += 1;
+      setOpenFile(result.buffer);
+      if (result.status === "conflict") {
+        setExternalConflict({
+          path: result.buffer.path,
+          deletedOnDisk: result.diskHash === null,
+        });
+        return false;
+      }
+      setExternalConflict(null);
+      return true;
+    } catch (err) {
+      setErrorMessage(getErrorMessage(err));
+      return false;
+    }
+  }, []);
+
+  const reloadFileFromDisk = useCallback(async () => {
+    const api = window.saphren;
+    const current = openFileRef.current;
+    if (!api || !current) {
+      return;
+    }
+    setErrorMessage(null);
+    try {
+      const buffer = await api.file.reloadFromDisk();
+      bufferSyncSeqRef.current += 1;
+      setOpenFile(buffer);
+      setReloadVersion((v) => v + 1);
+      setExternalConflict(null);
+    } catch (err) {
+      if (isNotFoundError(err)) {
+        setExternalConflict({ path: current.path, deletedOnDisk: true });
+        setErrorMessage(
+          "This file was deleted on disk. Choose Keep local edits to recreate it, or Close & discard.",
+        );
         return;
       }
+      setErrorMessage(getErrorMessage(err));
+    }
+  }, []);
 
-      const key = event.key.toLowerCase();
-      if (key === "s" && openFileRef.current) {
-        event.preventDefault();
-        void saveActiveFile();
-      } else if (key === "o") {
-        event.preventDefault();
-        void openFolder();
+  const closeFile = useCallback(async (options?: { discardDirty?: boolean }) => {
+    const api = window.saphren;
+    if (!api || !openFileRef.current) {
+      return;
+    }
+    setErrorMessage(null);
+    try {
+      await api.file.close(options);
+      bufferSyncSeqRef.current += 1;
+      lastSeenProposalIdForActiveRef.current = null;
+      setOpenFile(null);
+      setExternalConflict(null);
+      setUnsavedSwitchGuard(null);
+    } catch (err) {
+      setErrorMessage(getErrorMessage(err));
+    }
+  }, []);
+
+  const cancelUnsavedSwitch = useCallback(() => {
+    setUnsavedSwitchGuard(null);
+  }, []);
+
+  const confirmDiscardAndSwitch = useCallback(async () => {
+    const target = unsavedSwitchGuard?.targetPath;
+    setUnsavedSwitchGuard(null);
+    if (!target) {
+      return;
+    }
+    await selectFile(target, { discardDirty: true });
+  }, [unsavedSwitchGuard, selectFile]);
+
+  const confirmSaveAndSwitch = useCallback(async () => {
+    const target = unsavedSwitchGuard?.targetPath;
+    setUnsavedSwitchGuard(null);
+    if (!target) {
+      return;
+    }
+    const saved = await saveFile();
+    if (saved) {
+      await selectFile(target);
+    }
+  }, [unsavedSwitchGuard, saveFile, selectFile]);
+
+  const acceptProposal = useCallback(async (id: string, force = false) => {
+    const api = window.saphren;
+    if (!api) {
+      return;
+    }
+    setProposalBusy(true);
+    setErrorMessage(null);
+    try {
+      const result = await api.proposals.accept(id, { force });
+      if (result.status === "accepted") {
+        if (result.openFile) {
+          bufferSyncSeqRef.current += 1;
+          setOpenFile(result.openFile);
+          setReloadVersion((v) => v + 1);
+          setExternalConflict(null);
+        }
+        setStaleConflicts((prev) => {
+          if (!prev.has(id)) {
+            return prev;
+          }
+          const next = new Map(prev);
+          next.delete(id);
+          return next;
+        });
+        setAcceptAllNotice((prev) => {
+          if (!prev) {
+            return null;
+          }
+          const remaining = prev.conflictedPaths.filter((p) => p !== result.path);
+          return remaining.length === 0 ? null : { ...prev, conflictedPaths: remaining };
+        });
+      } else {
+        setStaleConflicts((prev) => {
+          const next = new Map(prev);
+          next.set(result.proposal.id, {
+            proposalId: result.proposal.id,
+            path: result.proposal.path,
+            currentHash: result.currentHash,
+          });
+          return next;
+        });
       }
-    };
+    } catch (err) {
+      setErrorMessage(getErrorMessage(err));
+    } finally {
+      setProposalBusy(false);
+    }
+  }, []);
 
-    window.addEventListener("keydown", handleKeyDown);
-    return () => {
-      window.removeEventListener("keydown", handleKeyDown);
-    };
-  }, [openFolder, saveActiveFile]);
+  const rejectProposal = useCallback(async (id: string) => {
+    const api = window.saphren;
+    if (!api) {
+      return;
+    }
+    const targetProposal = proposalsRef.current.find((p) => p.id === id);
+    setProposalBusy(true);
+    setErrorMessage(null);
+    try {
+      await api.proposals.reject(id);
+      setStaleConflicts((prev) => {
+        if (!prev.has(id)) {
+          return prev;
+        }
+        const next = new Map(prev);
+        next.delete(id);
+        return next;
+      });
+      if (targetProposal) {
+        setAcceptAllNotice((prev) => {
+          if (!prev) {
+            return null;
+          }
+          const remaining = prev.conflictedPaths.filter((p) => p !== targetProposal.path);
+          return remaining.length === 0 ? null : { ...prev, conflictedPaths: remaining };
+        });
+      }
+    } catch (err) {
+      setErrorMessage(getErrorMessage(err));
+    } finally {
+      setProposalBusy(false);
+    }
+  }, []);
+
+  const acceptAllProposals = useCallback(async () => {
+    const api = window.saphren;
+    if (!api || proposalsRef.current.length === 0) {
+      return;
+    }
+    setProposalBusy(true);
+    setErrorMessage(null);
+    try {
+      const result = await api.proposals.acceptAll();
+      for (const accepted of result.accepted) {
+        if (accepted.openFile) {
+          bufferSyncSeqRef.current += 1;
+          setOpenFile(accepted.openFile);
+          setReloadVersion((v) => v + 1);
+          setExternalConflict(null);
+        }
+      }
+
+      if (result.conflicted.length > 0) {
+        setStaleConflicts((prev) => {
+          const next = new Map(prev);
+          for (const accepted of result.accepted) {
+            next.delete(accepted.id);
+          }
+          for (const conflict of result.conflicted) {
+            next.set(conflict.proposal.id, {
+              proposalId: conflict.proposal.id,
+              path: conflict.proposal.path,
+              currentHash: conflict.currentHash,
+            });
+          }
+          return next;
+        });
+        const conflictedPaths = result.conflicted.map((c) => c.proposal.path);
+        setAcceptAllNotice({
+          acceptedCount: result.accepted.length,
+          conflictedPaths,
+        });
+
+        const current = openFileRef.current;
+        const firstConflictedPath = conflictedPaths[0];
+        if (
+          firstConflictedPath &&
+          (!current || (!current.isDirty && !conflictedPaths.includes(current.path)))
+        ) {
+          await selectFile(firstConflictedPath);
+        }
+      } else {
+        setStaleConflicts(new Map());
+        setAcceptAllNotice(null);
+      }
+    } catch (err) {
+      setErrorMessage(getErrorMessage(err));
+    } finally {
+      setProposalBusy(false);
+    }
+  }, [selectFile]);
+
+  const jumpToNextPending = useCallback(async () => {
+    const list = proposalsRef.current;
+    if (list.length === 0) {
+      return;
+    }
+    const currentPath = openFileRef.current?.path ?? null;
+    const currentIndex = currentPath ? list.findIndex((p) => p.path === currentPath) : -1;
+    const nextProposal = list[(currentIndex + 1) % list.length];
+    if (!nextProposal) {
+      return;
+    }
+    if (nextProposal.path === currentPath) {
+      setProposalViewMode("diff");
+      return;
+    }
+    await selectFile(nextProposal.path);
+  }, [selectFile]);
+
+  const toggleMcp = useCallback(async () => {
+    const api = window.saphren;
+    if (!api || mcpBusy) {
+      return;
+    }
+    setMcpBusy(true);
+    setErrorMessage(null);
+    try {
+      const next = mcpStatus.running ? await api.mcp.stop() : await api.mcp.start();
+      setMcpStatus(next);
+    } catch (err) {
+      setErrorMessage(getErrorMessage(err));
+    } finally {
+      setMcpBusy(false);
+    }
+  }, [mcpBusy, mcpStatus.running]);
+
+  const dismissAcceptAllNotice = useCallback(() => {
+    setAcceptAllNotice(null);
+  }, []);
+
+  const clearError = useCallback(() => {
+    setErrorMessage(null);
+  }, []);
 
   return {
+    appInfo,
     workspaceRoot,
     files,
     openFile,
     reloadVersion,
+    proposals,
+    proposalsByPath,
+    activeProposal,
+    proposalViewMode,
+    setProposalViewMode,
+    staleConflicts,
+    activeStaleConflict,
+    externalConflict,
+    acceptAllNotice,
+    dismissAcceptAllNotice,
+    unsavedSwitchGuard,
+    cancelUnsavedSwitch,
+    confirmDiscardAndSwitch,
+    confirmSaveAndSwitch,
     mcpStatus,
-    pendingNavigation,
-    notice,
-    isSaving,
+    mcpBusy,
+    proposalBusy,
+    errorMessage,
+    clearError,
     openFolder,
     selectFile,
-    updateEditorContent,
-    saveActiveFile,
-    confirmSaveAndSwitch,
-    confirmDiscardAndSwitch,
-    cancelPendingNavigation,
-    clearNotice,
+    updateContent,
+    saveFile,
+    reloadFileFromDisk,
+    closeFile,
+    acceptProposal,
+    rejectProposal,
+    acceptAllProposals,
+    jumpToNextPending,
+    toggleMcp,
   };
 }

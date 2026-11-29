@@ -5,7 +5,7 @@ import { HighlightStyle, syntaxHighlighting } from "@codemirror/language";
 import { Annotation, EditorState } from "@codemirror/state";
 import { drawSelection, EditorView, keymap, lineNumbers } from "@codemirror/view";
 import { tags } from "@lezer/highlight";
-import type { CursorPosition } from "./StatusBar";
+import type { CursorPosition } from "../types";
 
 interface MarkdownEditorProps {
   readonly filePath: string;
@@ -22,7 +22,7 @@ const saphrenEditorTheme = EditorView.theme(
   {
     "&": {
       backgroundColor: "transparent",
-      color: "#C9CBCF",
+      color: "var(--color-text-body)",
       fontFamily: "var(--font-mono)",
       fontSize: "14px",
       lineHeight: "24px",
@@ -36,7 +36,7 @@ const saphrenEditorTheme = EditorView.theme(
     },
     ".cm-content": {
       padding: "0",
-      caretColor: "#609BFA",
+      caretColor: "var(--color-accent)",
       minHeight: "360px",
     },
     ".cm-line": {
@@ -46,7 +46,7 @@ const saphrenEditorTheme = EditorView.theme(
     ".cm-gutters": {
       backgroundColor: "transparent",
       borderRight: "none",
-      color: "#5A5A5A",
+      color: "var(--color-text-faint)",
       paddingRight: "24px",
       userSelect: "none",
     },
@@ -56,15 +56,15 @@ const saphrenEditorTheme = EditorView.theme(
       textAlign: "right",
       fontSize: "12px",
       lineHeight: "24px",
-      color: "#5A5A5A",
+      color: "var(--color-text-faint)",
     },
     ".cm-cursor, .cm-dropCursor": {
-      borderLeftColor: "#609BFA",
+      borderLeftColor: "var(--color-accent)",
       borderLeftWidth: "1.5px",
     },
     "&.cm-focused > .cm-scroller > .cm-selectionLayer .cm-selectionBackground, .cm-selectionBackground, .cm-content ::selection":
       {
-        backgroundColor: "rgba(96, 155, 250, 0.22)",
+        backgroundColor: "var(--color-accent-selection)",
       },
     ".cm-activeLine, .cm-activeLineGutter": {
       backgroundColor: "transparent",
@@ -74,16 +74,16 @@ const saphrenEditorTheme = EditorView.theme(
 );
 
 const saphrenHighlightStyle = HighlightStyle.define([
-  { tag: tags.heading, color: "#E4E5E7", fontWeight: "600" },
-  { tag: tags.strong, color: "#E4E5E7", fontWeight: "600" },
+  { tag: tags.heading, color: "var(--color-text-primary)", fontWeight: "500" },
+  { tag: tags.strong, color: "var(--color-text-primary)", fontWeight: "500" },
   { tag: tags.emphasis, fontStyle: "italic" },
-  { tag: tags.strikethrough, textDecoration: "line-through", color: "#828282" },
-  { tag: tags.quote, fontStyle: "italic", color: "#B8B8B8" },
-  { tag: tags.monospace, color: "#A6A6A6" },
-  { tag: [tags.link, tags.url], color: "#609BFA" },
+  { tag: tags.strikethrough, textDecoration: "line-through", color: "var(--color-text-muted)" },
+  { tag: tags.quote, fontStyle: "italic", color: "var(--color-text-reason)" },
+  { tag: tags.monospace, color: "var(--color-text-secondary)" },
+  { tag: [tags.link, tags.url], color: "var(--color-accent)" },
   {
     tag: [tags.processingInstruction, tags.meta, tags.contentSeparator],
-    color: "#5C6068",
+    color: "var(--color-syntax-marker)",
     fontWeight: "400",
     fontStyle: "normal",
   },
@@ -94,7 +94,7 @@ function getCursorPosition(state: EditorState): CursorPosition {
   const line = state.doc.lineAt(head);
   return {
     line: line.number,
-    col: head - line.from + 1,
+    column: head - line.from + 1,
   };
 }
 
@@ -214,7 +214,7 @@ export function MarkdownEditor({
     }
 
     if (loaded.reloadVersion !== reloadVersion) {
-      // Only replaces doc on explicit file:reloaded; never triggered by onExternalConflict.
+      // Sync doc on explicit file reload or accepted proposal without overwriting unsaved edits on conflict.
       loadedRef.current = { filePath, reloadVersion };
       const currentDoc = view.state.doc.toString();
       if (currentDoc !== contentRef.current) {
@@ -244,9 +244,9 @@ export function MarkdownEditor({
     <div
       ref={scrollContainerRef}
       onMouseDown={handleCanvasMouseDown}
-      className="flex-1 overflow-y-auto bg-canvas"
+      className="min-h-0 flex-1 overflow-y-auto bg-surface"
     >
-      <div className="mx-auto w-full max-w-[880px] px-12 pb-24 pt-12">
+      <div className="mx-auto w-full max-w-[880px] px-4 pt-8 pb-24 sm:px-12 sm:pt-12">
         <div ref={editorHostRef} />
       </div>
     </div>
