@@ -156,10 +156,7 @@ export default function App() {
         conflictCount={workspace.staleConflicts.size}
         proposalBusy={workspace.proposalBusy}
         sidebarOpen={sidebarOpen}
-        editorMode={editorMode}
-        showModeToggle={Boolean(workspace.openFile && !showDiffView)}
         onToggleSidebar={() => setSidebarOpen((prev) => !prev)}
-        onToggleEditorMode={toggleEditorMode}
         onJumpToNextPending={() => void workspace.jumpToNextPending()}
         onAcceptAll={() => void workspace.acceptAllProposals()}
       />
