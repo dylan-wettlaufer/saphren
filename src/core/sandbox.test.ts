@@ -1,7 +1,12 @@
 import * as path from "node:path";
 import { describe, expect, it } from "vitest";
 import { WorkspaceError } from "./error";
-import { isMarkdownPath, normalizeRelative } from "./sandbox";
+import {
+  computeRenamedRelativePath,
+  isMarkdownPath,
+  normalizeRelative,
+  validateRenameFileName,
+} from "./sandbox";
 
 function expectErrorCode(fn: () => unknown, code: WorkspaceError["code"]): void {
   try {
@@ -36,5 +41,29 @@ describe("sandbox path utilities", () => {
     expect(isMarkdownPath("notes.markdown")).toBe(false);
     expect(isMarkdownPath("README")).toBe(false);
     expect(isMarkdownPath(".md")).toBe(false);
+  });
+
+  it("validates single-segment rename filenames and rejects invalid or unsafe names", () => {
+    expect(validateRenameFileName("notes.md")).toBe("notes.md");
+    expect(validateRenameFileName("  saphren-v0.2-spec.md  ")).toBe("saphren-v0.2-spec.md");
+    expect(validateRenameFileName("My Notes (Draft).md")).toBe("My Notes (Draft).md");
+
+    expectErrorCode(() => validateRenameFileName(""), "InvalidFileName");
+    expectErrorCode(() => validateRenameFileName("   "), "InvalidFileName");
+    expectErrorCode(() => validateRenameFileName("."), "InvalidFileName");
+    expectErrorCode(() => validateRenameFileName(".."), "InvalidFileName");
+    expectErrorCode(() => validateRenameFileName(".md"), "InvalidFileName");
+    expectErrorCode(() => validateRenameFileName(".hidden.md"), "InvalidFileName");
+    expectErrorCode(() => validateRenameFileName("sub/file.md"), "InvalidFileName");
+    expectErrorCode(() => validateRenameFileName("sub\\file.md"), "InvalidFileName");
+    expectErrorCode(() => validateRenameFileName("../escape.md"), "InvalidFileName");
+    expectErrorCode(() => validateRenameFileName("foo:bar.md"), "InvalidFileName");
+    expectErrorCode(() => validateRenameFileName("bad\0name.md"), "InvalidFileName");
+    expectErrorCode(() => validateRenameFileName("bad\nname.md"), "InvalidFileName");
+    expectErrorCode(() => validateRenameFileName("notes.txt"), "UnsupportedFileType");
+    expectErrorCode(() => validateRenameFileName("README"), "UnsupportedFileType");
+
+    expect(computeRenamedRelativePath("notes.md", "plan.md")).toBe("plan.md");
+    expect(computeRenamedRelativePath("docs/sub/notes.md", "plan.md")).toBe("docs/sub/plan.md");
   });
 });

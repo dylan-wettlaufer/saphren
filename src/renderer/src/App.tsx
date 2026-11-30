@@ -238,11 +238,14 @@ export default function App() {
             ) : (
               <MarkdownEditor
                 filePath={workspace.openFile.path}
+                documentId={workspace.documentId}
                 content={workspace.openFile.content}
                 reloadVersion={workspace.reloadVersion}
                 mode={editorMode}
+                renameDisabled={activeExternalConflict?.deletedOnDisk === true}
                 onChange={workspace.updateContent}
                 onSave={() => void workspace.saveFile()}
+                onRename={workspace.renameFile}
                 onCursorChange={setCursor}
                 onOpenExternalLink={handleOpenExternalLink}
               />

@@ -17,6 +17,18 @@ export interface SearchMatch {
   snippet: string;
 }
 
+/** Result returned by `Workspace.renameFile`. */
+export interface RenameWorkspaceFileResult {
+  /** Previous forward-slash path relative to the workspace root. */
+  readonly oldPath: string;
+  /** New forward-slash path relative to the workspace root. */
+  readonly newPath: string;
+  /** Canonical OS path of the renamed file inside the workspace root. */
+  readonly canonicalPath: string;
+  /** Whether a rename was actually performed on disk (`false` for identical-name no-ops). */
+  readonly changed: boolean;
+}
+
 function getErrnoCode(err: unknown): string | undefined {
   if (typeof err === "object" && err !== null && "code" in err) {
     const code = (err as { code?: unknown }).code;
@@ -232,6 +244,131 @@ export class Workspace {
     writeFileAtomically(canonicalParent, finalPath, content);
   }
 
+  /**
+   * Renames an existing `.md` file in place within its current directory inside
+   * the workspace sandbox.
+   *
+   * Rejects invalid filenames, cross-directory paths, non-`.md` extensions, and
+   * collisions with other existing entries (including case-insensitive collisions),
+   * while supporting case-only renames of the same file on case-insensitive filesystems.
+   */
+  renameFile(oldRelPath: string, newFileName: string): RenameWorkspaceFileResult {
+    const normalizedOld = sandbox.normalizeRelative(oldRelPath).split(path.sep).join("/");
+    const canonicalSource = sandbox.resolveExisting(this.root, oldRelPath);
+    if (!fs.statSync(canonicalSource).isFile()) {
+      throw WorkspaceError.notAFile(oldRelPath);
+    }
+    sandbox.ensureMarkdownPath(oldRelPath, oldRelPath);
+    sandbox.ensureMarkdownPath(canonicalSource, oldRelPath);
+
+    const validatedName = sandbox.validateRenameFileName(newFileName);
+    const slashIndex = normalizedOld.lastIndexOf("/");
+    const oldDirRel = slashIndex === -1 ? "" : normalizedOld.slice(0, slashIndex);
+    const oldFileName = slashIndex === -1 ? normalizedOld : normalizedOld.slice(slashIndex + 1);
+    const newRelPath = oldDirRel ? `${oldDirRel}/${validatedName}` : validatedName;
+
+    if (oldFileName === validatedName) {
+      return {
+        oldPath: normalizedOld,
+        newPath: normalizedOld,
+        canonicalPath: canonicalSource,
+        changed: false,
+      };
+    }
+
+    const canonicalParent = oldDirRel
+      ? sandbox.resolveExisting(this.root, oldDirRel)
+      : this.root;
+    const sourcePath = path.join(canonicalParent, oldFileName);
+    const destPath = path.join(canonicalParent, validatedName);
+
+    let sourceStat: fs.Stats;
+    try {
+      sourceStat = fs.lstatSync(sourcePath);
+    } catch (err) {
+      if (getErrnoCode(err) === "ENOENT") {
+        throw WorkspaceError.notFound(oldRelPath);
+      }
+      throw WorkspaceError.io(sourcePath, err);
+    }
+
+    let entries: string[];
+    try {
+      entries = fs.readdirSync(canonicalParent);
+    } catch (err) {
+      throw WorkspaceError.io(canonicalParent, err);
+    }
+
+    if (entries.includes(validatedName)) {
+      throw WorkspaceError.alreadyExists(newRelPath);
+    }
+
+    const isCaseOnlyNameChange = oldFileName.toLowerCase() === validatedName.toLowerCase();
+
+    let destStat: fs.Stats | null = null;
+    try {
+      destStat = fs.lstatSync(destPath);
+    } catch (err) {
+      if (getErrnoCode(err) !== "ENOENT") {
+        throw WorkspaceError.io(destPath, err);
+      }
+    }
+
+    if (destStat !== null) {
+      const sameFileOnCaseInsensitiveFs =
+        isCaseOnlyNameChange &&
+        destStat.dev === sourceStat.dev &&
+        destStat.ino === sourceStat.ino;
+      if (!sameFileOnCaseInsensitiveFs) {
+        throw WorkspaceError.alreadyExists(newRelPath);
+      }
+    }
+
+    try {
+      fs.renameSync(sourcePath, destPath);
+    } catch (err) {
+      throw WorkspaceError.io(destPath, err);
+    }
+
+    // Some case-insensitive filesystems treat a direct case-only rename as a no-op;
+    // verify the directory listing and fall back to a two-step rename via a hidden sibling.
+    if (isCaseOnlyNameChange) {
+      let updatedEntries: string[];
+      try {
+        updatedEntries = fs.readdirSync(canonicalParent);
+      } catch (err) {
+        throw WorkspaceError.io(canonicalParent, err);
+      }
+
+      if (!updatedEntries.includes(validatedName)) {
+        const tmpPath = reserveTempSiblingPath(canonicalParent, ".saphren-rename-");
+        try {
+          fs.renameSync(sourcePath, tmpPath);
+        } catch (err) {
+          throw WorkspaceError.io(tmpPath, err);
+        }
+        try {
+          fs.renameSync(tmpPath, destPath);
+        } catch (err) {
+          try {
+            fs.renameSync(tmpPath, sourcePath);
+          } catch {
+            // Best-effort rollback if second rename fails.
+          }
+          throw WorkspaceError.io(destPath, err);
+        }
+      }
+    }
+
+    const canonicalDest = sandbox.resolveExisting(this.root, newRelPath);
+    return {
+      oldPath: normalizedOld,
+      newPath: newRelPath,
+      canonicalPath: canonicalDest,
+      changed: true,
+    };
+  }
+
   private walkMarkdownFiles(
     dir: string,
     visitedDirs: Set<string>,
@@ -287,6 +424,23 @@ export class Workspace {
           files.add(rel);
         }
       }
+    }
+  }
+}
+
+function reserveTempSiblingPath(parent: string, prefix: string): string {
+  const pid = process.pid;
+  for (;;) {
+    const seq = tempFileCounter;
+    tempFileCounter += 1;
+    const candidate = path.join(parent, `${prefix}${pid}-${seq}`);
+    try {
+      fs.lstatSync(candidate);
+    } catch (err) {
+      if (getErrnoCode(err) === "ENOENT") {
+        return candidate;
+      }
+      throw WorkspaceError.io(candidate, err);
     }
   }
 }

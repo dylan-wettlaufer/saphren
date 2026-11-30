@@ -37,11 +37,17 @@ function isUnsavedChangesError(err: unknown): boolean {
   return /unsaved changes|UnsavedChanges/i.test(getErrorMessage(err));
 }
 
+export interface RenameFileOutcome {
+  readonly ok: boolean;
+  readonly error?: string;
+}
+
 export interface UseWorkspaceResult {
   appInfo: AppInfo | null;
   workspaceRoot: string | null;
   files: readonly string[];
   openFile: OpenFileBuffer | null;
+  documentId: number;
   reloadVersion: number;
   proposals: readonly PendingChange[];
   proposalsByPath: ReadonlyMap<string, PendingChange>;
@@ -68,6 +74,7 @@ export interface UseWorkspaceResult {
   saveFile: (options?: { force?: boolean }) => Promise<boolean>;
   reloadFileFromDisk: () => Promise<void>;
   closeFile: (options?: { discardDirty?: boolean }) => Promise<void>;
+  renameFile: (newName: string) => Promise<RenameFileOutcome>;
   acceptProposal: (id: string, force?: boolean) => Promise<void>;
   rejectProposal: (id: string) => Promise<void>;
   acceptAllProposals: () => Promise<void>;
@@ -84,6 +91,7 @@ export function useWorkspace(): UseWorkspaceResult {
   const [workspaceRoot, setWorkspaceRoot] = useState<string | null>(null);
   const [files, setFiles] = useState<readonly string[]>([]);
   const [openFile, setOpenFile] = useState<OpenFileBuffer | null>(null);
+  const [documentId, setDocumentId] = useState(0);
   const [reloadVersion, setReloadVersion] = useState(0);
   const [proposals, setProposals] = useState<readonly PendingChange[]>([]);
   const [proposalViewMode, setProposalViewMode] = useState<ProposalViewMode>("diff");
@@ -109,6 +117,15 @@ export function useWorkspace(): UseWorkspaceResult {
 
   // Monotonic sequence so out-of-order IPC responses from rapid typing never clobber newer text.
   const bufferSyncSeqRef = useRef(0);
+  // Latest in-flight `file.updateBuffer` promise so rename can flush pending keystrokes first.
+  const pendingBufferSyncRef = useRef<Promise<void> | null>(null);
+  // Guards against `workspace:tree-updated` arriving before `file:rename` resolves, and
+  // lets concurrent file actions (e.g. sidebar click during title onBlur) serialize cleanly.
+  const inFlightRenameFromRef = useRef<string | null>(null);
+  const inFlightRenamePromiseRef = useRef<{
+    readonly fromPath: string;
+    readonly promise: Promise<RenameFileOutcome & { readonly newPath?: string }>;
+  } | null>(null);
   // Track last-seen proposal ID per open file so a newly arrived proposal snaps back to diff mode.
   const lastSeenProposalIdForActiveRef = useRef<string | null>(null);
 
@@ -157,6 +174,10 @@ export function useWorkspace(): UseWorkspaceResult {
       setFiles(event.files);
       const current = openFileRef.current;
       if (current && !event.files.includes(current.path)) {
+        // Ignore the transient gap while our own rename IPC is still resolving.
+        if (inFlightRenameFromRef.current === current.path) {
+          return;
+        }
         if (!current.isDirty) {
           // Core closes clean open files when deleted externally on disk.
           setOpenFile(null);
@@ -234,6 +255,9 @@ export function useWorkspace(): UseWorkspaceResult {
     if (!api) {
       return;
     }
+    if (inFlightRenamePromiseRef.current) {
+      await inFlightRenamePromiseRef.current.promise;
+    }
     setErrorMessage(null);
     try {
       const snapshot = await api.workspace.openFolder();
@@ -245,6 +269,7 @@ export function useWorkspace(): UseWorkspaceResult {
       setWorkspaceRoot(snapshot.root);
       setFiles(snapshot.files);
       setOpenFile(null);
+      setDocumentId((id) => id + 1);
       setReloadVersion((v) => v + 1);
       setExternalConflict(null);
       setStaleConflicts(new Map());
@@ -264,24 +289,33 @@ export function useWorkspace(): UseWorkspaceResult {
       if (!api) {
         return;
       }
+      let targetPath = relPath;
+      if (inFlightRenamePromiseRef.current) {
+        const { fromPath, promise } = inFlightRenamePromiseRef.current;
+        const outcome = await promise;
+        if (targetPath === fromPath && outcome.ok && outcome.newPath) {
+          targetPath = outcome.newPath;
+        }
+      }
       const current = openFileRef.current;
-      if (current && current.path === relPath) {
+      if (current && current.path === targetPath) {
         // Re-clicking the active file with a pending proposal jumps back to diff view.
-        if (proposalsRef.current.some((p) => p.path === relPath)) {
+        if (proposalsRef.current.some((p) => p.path === targetPath)) {
           setProposalViewMode("diff");
         }
         return;
       }
       if (current && current.isDirty && !options?.discardDirty) {
-        setUnsavedSwitchGuard({ targetPath: relPath });
+        setUnsavedSwitchGuard({ targetPath });
         return;
       }
 
       setErrorMessage(null);
       try {
         bufferSyncSeqRef.current += 1;
-        const buffer = await api.file.open(relPath, options);
+        const buffer = await api.file.open(targetPath, options);
         setOpenFile(buffer);
+        setDocumentId((id) => id + 1);
         setUnsavedSwitchGuard(null);
         setExternalConflict(
           buffer.hasExternalConflict
@@ -293,7 +327,7 @@ export function useWorkspace(): UseWorkspaceResult {
         setProposalViewMode("diff");
       } catch (err) {
         if (isUnsavedChangesError(err)) {
-          setUnsavedSwitchGuard({ targetPath: relPath });
+          setUnsavedSwitchGuard({ targetPath });
           return;
         }
         setErrorMessage(getErrorMessage(err));
@@ -313,7 +347,7 @@ export function useWorkspace(): UseWorkspaceResult {
     setOpenFile((prev) => (prev && prev.path === current.path ? { ...prev, content } : prev));
     const seq = ++bufferSyncSeqRef.current;
 
-    void api.file
+    const syncTask = api.file
       .updateBuffer(content)
       .then((updated) => {
         if (seq !== bufferSyncSeqRef.current) {
@@ -326,12 +360,25 @@ export function useWorkspace(): UseWorkspaceResult {
           return;
         }
         setErrorMessage(getErrorMessage(err));
+      })
+      .finally(() => {
+        if (pendingBufferSyncRef.current === syncTask) {
+          pendingBufferSyncRef.current = null;
+        }
       });
+
+    pendingBufferSyncRef.current = syncTask;
   }, []);
 
   const saveFile = useCallback(async (options?: { force?: boolean }): Promise<boolean> => {
     const api = window.saphren;
-    if (!api || !openFileRef.current) {
+    if (!api) {
+      return false;
+    }
+    if (inFlightRenamePromiseRef.current) {
+      await inFlightRenamePromiseRef.current.promise;
+    }
+    if (!openFileRef.current) {
       return false;
     }
     setErrorMessage(null);
@@ -356,8 +403,14 @@ export function useWorkspace(): UseWorkspaceResult {
 
   const reloadFileFromDisk = useCallback(async () => {
     const api = window.saphren;
+    if (!api) {
+      return;
+    }
+    if (inFlightRenamePromiseRef.current) {
+      await inFlightRenamePromiseRef.current.promise;
+    }
     const current = openFileRef.current;
-    if (!api || !current) {
+    if (!current) {
       return;
     }
     setErrorMessage(null);
@@ -381,7 +434,13 @@ export function useWorkspace(): UseWorkspaceResult {
 
   const closeFile = useCallback(async (options?: { discardDirty?: boolean }) => {
     const api = window.saphren;
-    if (!api || !openFileRef.current) {
+    if (!api) {
+      return;
+    }
+    if (inFlightRenamePromiseRef.current) {
+      await inFlightRenamePromiseRef.current.promise;
+    }
+    if (!openFileRef.current) {
       return;
     }
     setErrorMessage(null);
@@ -390,10 +449,99 @@ export function useWorkspace(): UseWorkspaceResult {
       bufferSyncSeqRef.current += 1;
       lastSeenProposalIdForActiveRef.current = null;
       setOpenFile(null);
+      setDocumentId((id) => id + 1);
       setExternalConflict(null);
       setUnsavedSwitchGuard(null);
     } catch (err) {
       setErrorMessage(getErrorMessage(err));
+    }
+  }, []);
+
+  const renameFile = useCallback(async (rawName: string): Promise<RenameFileOutcome> => {
+    const api = window.saphren;
+    const current = openFileRef.current;
+    if (!api || !current) {
+      return { ok: false, error: "No file is currently open." };
+    }
+
+    const trimmed = rawName.trim();
+    if (trimmed.length === 0) {
+      return { ok: false, error: "File name cannot be empty." };
+    }
+
+    // Normalize any `.md` / `.MD` suffix to lowercase `.md` so renderer and core agree.
+    const stem = trimmed.replace(/\.md$/i, "").trim();
+    if (stem.length === 0) {
+      return { ok: false, error: "File name cannot be empty." };
+    }
+    const targetFileName = `${stem}.md`;
+
+    const slashIndex = current.path.lastIndexOf("/");
+    const currentFileName = slashIndex === -1 ? current.path : current.path.slice(slashIndex + 1);
+    if (targetFileName === currentFileName) {
+      return { ok: true };
+    }
+
+    const fromPath = current.path;
+    const runRename = async (): Promise<RenameFileOutcome & { readonly newPath?: string }> => {
+      inFlightRenameFromRef.current = fromPath;
+      try {
+        if (pendingBufferSyncRef.current) {
+          await pendingBufferSyncRef.current;
+        }
+        const result = await api.file.rename(targetFileName);
+        bufferSyncSeqRef.current += 1;
+        openFileRef.current = result.buffer;
+        filesRef.current = result.files;
+        setOpenFile(result.buffer);
+        setFiles(result.files);
+        setExternalConflict((prev) =>
+          prev && prev.path === result.oldPath ? { ...prev, path: result.buffer.path } : prev,
+        );
+        setStaleConflicts((prev) => {
+          let changed = false;
+          const next = new Map<string, StaleProposalConflict>();
+          for (const [id, conflict] of prev) {
+            if (conflict.path === result.oldPath) {
+              next.set(id, { ...conflict, path: result.buffer.path });
+              changed = true;
+            } else {
+              next.set(id, conflict);
+            }
+          }
+          return changed ? next : prev;
+        });
+        setAcceptAllNotice((prev) => {
+          if (!prev || !prev.conflictedPaths.includes(result.oldPath)) {
+            return prev;
+          }
+          return {
+            ...prev,
+            conflictedPaths: prev.conflictedPaths.map((p) =>
+              p === result.oldPath ? result.buffer.path : p,
+            ),
+          };
+        });
+        return { ok: true, newPath: result.buffer.path };
+      } catch (err) {
+        return { ok: false, error: getErrorMessage(err) };
+      } finally {
+        if (inFlightRenameFromRef.current === fromPath) {
+          inFlightRenameFromRef.current = null;
+        }
+      }
+    };
+
+    const renameTask = runRename();
+    const trackedRename = { fromPath, promise: renameTask };
+    inFlightRenamePromiseRef.current = trackedRename;
+    try {
+      const outcome = await renameTask;
+      return outcome.ok ? { ok: true } : { ok: false, error: outcome.error };
+    } finally {
+      if (inFlightRenamePromiseRef.current === trackedRename) {
+        inFlightRenamePromiseRef.current = null;
+      }
     }
   }, []);
 
@@ -611,6 +759,7 @@ export function useWorkspace(): UseWorkspaceResult {
     workspaceRoot,
     files,
     openFile,
+    documentId,
     reloadVersion,
     proposals,
     proposalsByPath,
@@ -637,6 +786,7 @@ export function useWorkspace(): UseWorkspaceResult {
     saveFile,
     reloadFileFromDisk,
     closeFile,
+    renameFile,
     acceptProposal,
     rejectProposal,
     acceptAllProposals,

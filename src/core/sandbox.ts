@@ -245,6 +245,59 @@ export function ensureMarkdownPath(filePath: string, originalRel: string): void 
   }
 }
 
+/**
+ * Validates a single-segment `.md` filename for an in-place rename.
+ *
+ * Rejects empty/whitespace names, `.`, `..`, hidden dotfiles (including bare `.md`),
+ * path separators, colons, NUL bytes, ASCII control characters, and non-`.md` names.
+ */
+export function validateRenameFileName(rawName: string): string {
+  const trimmed = rawName.trim();
+  if (trimmed.length === 0) {
+    throw WorkspaceError.invalidFileName(rawName, "file name cannot be empty");
+  }
+
+  if (trimmed === "." || trimmed === "..") {
+    throw WorkspaceError.invalidFileName(rawName, "file name cannot be '.' or '..'");
+  }
+
+  if (/[\\/:]/.test(trimmed)) {
+    throw WorkspaceError.invalidFileName(rawName, "file name cannot contain '/', '\\', or ':'");
+  }
+
+  // eslint-disable-next-line no-control-regex
+  if (/[\x00-\x1f\x7f]/.test(trimmed)) {
+    throw WorkspaceError.invalidFileName(rawName, "file name contains control characters");
+  }
+
+  if (trimmed.startsWith(".")) {
+    throw WorkspaceError.invalidFileName(rawName, "file name cannot start with '.'");
+  }
+
+  ensureMarkdownPath(trimmed, rawName);
+
+  const stem = trimmed.slice(0, -3).trim();
+  if (stem.length === 0) {
+    throw WorkspaceError.invalidFileName(rawName, "file name cannot be empty");
+  }
+
+  return trimmed;
+}
+
+/**
+ * Computes the forward-slash workspace-relative path resulting from an in-place
+ * rename of `oldRelPath` to `newFileName`, validating both inputs.
+ */
+export function computeRenamedRelativePath(oldRelPath: string, newFileName: string): string {
+  const normalizedOld = normalizeRelative(oldRelPath).split(path.sep).join("/");
+  const validatedName = validateRenameFileName(newFileName);
+  const slashIndex = normalizedOld.lastIndexOf("/");
+  if (slashIndex === -1) {
+    return validatedName;
+  }
+  return `${normalizedOld.slice(0, slashIndex)}/${validatedName}`;
+}
+
 /** Formats a path inside `root` as a forward-slash workspace-relative string. */
 export function toRelativeString(root: string, targetPath: string): string | null {
   if (!isInsideRoot(root, targetPath)) {

@@ -128,6 +128,20 @@ export interface AcceptAllProposalsResult {
   readonly conflicted: readonly ConflictedProposalResult[];
 }
 
+/** Outcome returned by `WorkspaceState.renameActiveFile`. */
+export interface RenameActiveFileResult {
+  /** Previous forward-slash path relative to the workspace root. */
+  readonly oldPath: string;
+  /** New forward-slash path relative to the workspace root. */
+  readonly newPath: string;
+  /** Updated active file buffer snapshot with dirty/conflict state preserved. */
+  readonly buffer: OpenFileBuffer;
+  /** Pending proposal re-keyed to `newPath`, or `null` if the file had no pending proposal. */
+  readonly migratedProposal: PendingChange | null;
+  /** Whether a rename was performed on disk (`false` for identical-name no-ops). */
+  readonly changed: boolean;
+}
+
 interface InternalBuffer {
   path: string;
   canonicalPath: string;
@@ -386,6 +400,66 @@ export class WorkspaceState {
     this.activeBuffer.hasExternalConflict = false;
 
     return toSnapshot(this.activeBuffer);
+  }
+
+  /**
+   * Renames the currently active `.md` file in place within its directory.
+   *
+   * Preserves unsaved in-memory buffer edits, hashes, and external-conflict flags
+   * without writing unsaved content to disk, and migrates any pending edit proposal
+   * for the active file to its new path.
+   */
+  renameActiveFile(newFileName: string): RenameActiveFileResult {
+    if (!this.activeBuffer) {
+      throw WorkspaceError.noOpenFile();
+    }
+
+    const oldPath = this.activeBuffer.path;
+    const oldCanonicalPath = this.activeBuffer.canonicalPath;
+    const renamed = this.workspace.renameFile(oldPath, newFileName);
+
+    if (!renamed.changed) {
+      return {
+        oldPath,
+        newPath: oldPath,
+        buffer: toSnapshot(this.activeBuffer),
+        migratedProposal: null,
+        changed: false,
+      };
+    }
+
+    this.activeBuffer.path = renamed.newPath;
+    this.activeBuffer.canonicalPath = renamed.canonicalPath;
+
+    let migratedProposal: PendingChange | null = null;
+    const existingId = this.proposalIdByCanonicalPath.get(oldCanonicalPath);
+    const existingProposal =
+      (existingId !== undefined ? this.pendingProposals.get(existingId) : undefined) ??
+      Array.from(this.pendingProposals.values()).find((p) => p.path === oldPath);
+
+    if (existingProposal) {
+      if (
+        this.proposalIdByCanonicalPath.get(existingProposal.canonicalPath) === existingProposal.id
+      ) {
+        this.proposalIdByCanonicalPath.delete(existingProposal.canonicalPath);
+      }
+      const updatedProposal: InternalProposal = {
+        ...existingProposal,
+        path: renamed.newPath,
+        canonicalPath: renamed.canonicalPath,
+      };
+      this.pendingProposals.set(updatedProposal.id, updatedProposal);
+      this.proposalIdByCanonicalPath.set(renamed.canonicalPath, updatedProposal.id);
+      migratedProposal = toProposalSnapshot(updatedProposal);
+    }
+
+    return {
+      oldPath,
+      newPath: renamed.newPath,
+      buffer: toSnapshot(this.activeBuffer),
+      migratedProposal,
+      changed: true,
+    };
   }
 
   /**

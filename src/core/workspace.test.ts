@@ -252,4 +252,77 @@ describe("Workspace", () => {
     // Ensure no temporary atomic-write files remain on disk.
     expect(fs.readdirSync(path.join(dir, "deep/nested"))).toEqual(["note.md"]);
   });
+
+  it("renames markdown files in place while enforcing collisions, case-only renames, and sandbox rules", () => {
+    const dir = makeTempDir();
+    fs.mkdirSync(path.join(dir, "docs"), { recursive: true });
+    fs.mkdirSync(path.join(dir, "docs/existing-dir.md"), { recursive: true });
+    fs.writeFileSync(path.join(dir, "notes.md"), "# Notes\n");
+    fs.writeFileSync(path.join(dir, "Other.md"), "# Other\n");
+    fs.writeFileSync(path.join(dir, "docs/draft.md"), "# Draft\n");
+
+    const ws = Workspace.open(dir);
+
+    // Identical name is a no-op.
+    const noop = ws.renameFile("notes.md", "notes.md");
+    expect(noop.changed).toBe(false);
+    expect(noop.oldPath).toBe("notes.md");
+    expect(noop.newPath).toBe("notes.md");
+
+    // Rename nested file in place.
+    const nested = ws.renameFile("docs/draft.md", "spec-v0.2.md");
+    expect(nested.changed).toBe(true);
+    expect(nested.oldPath).toBe("docs/draft.md");
+    expect(nested.newPath).toBe("docs/spec-v0.2.md");
+    expect(fs.existsSync(path.join(dir, "docs/draft.md"))).toBe(false);
+    expect(ws.readFile("docs/spec-v0.2.md")).toBe("# Draft\n");
+
+    // Case-only rename of the same file succeeds and updates directory entry casing.
+    const caseOnly = ws.renameFile("notes.md", "Notes.md");
+    expect(caseOnly.changed).toBe(true);
+    expect(caseOnly.newPath).toBe("Notes.md");
+    expect(fs.readdirSync(dir)).toContain("Notes.md");
+    expect(fs.readdirSync(dir)).not.toContain("notes.md");
+    expect(ws.readFile("Notes.md")).toBe("# Notes\n");
+
+    // Collisions with existing files, directories, and case-insensitive siblings on macOS/Windows fail.
+    expectErrorCode(() => ws.renameFile("Notes.md", "Other.md"), "AlreadyExists");
+    expectErrorCode(() => ws.renameFile("docs/spec-v0.2.md", "existing-dir.md"), "AlreadyExists");
+
+    // On case-insensitive filesystems, renaming onto a different file differing only by case must fail.
+    const isCaseInsensitiveFs = fs.existsSync(path.join(dir, "other.md"));
+    if (isCaseInsensitiveFs) {
+      expectErrorCode(() => ws.renameFile("Notes.md", "other.md"), "AlreadyExists");
+      expect(ws.readFile("Other.md")).toBe("# Other\n");
+    }
+
+    // Invalid names & escapes are rejected.
+    expectErrorCode(() => ws.renameFile("Notes.md", "../escape.md"), "InvalidFileName");
+    expectErrorCode(() => ws.renameFile("Notes.md", "docs/moved.md"), "InvalidFileName");
+    expectErrorCode(() => ws.renameFile("Notes.md", ".hidden.md"), "InvalidFileName");
+    expectErrorCode(() => ws.renameFile("Notes.md", ""), "InvalidFileName");
+    expectErrorCode(() => ws.renameFile("Notes.md", "notes.txt"), "UnsupportedFileType");
+    expectErrorCode(() => ws.renameFile("missing.md", "renamed.md"), "NotFound");
+  });
+
+  it.skipIf(process.platform === "win32")(
+    "renames an in-root symlink without moving its target and rejects colliding with a dangling symlink",
+    () => {
+      const dir = makeTempDir();
+      fs.writeFileSync(path.join(dir, "real.md"), "# Real\n");
+      fs.symlinkSync(path.join(dir, "real.md"), path.join(dir, "alias.md"));
+      fs.symlinkSync(path.join(dir, "does-not-exist.md"), path.join(dir, "dangling.md"));
+
+      const ws = Workspace.open(dir);
+
+      expectErrorCode(() => ws.renameFile("alias.md", "dangling.md"), "AlreadyExists");
+
+      const renamed = ws.renameFile("alias.md", "renamed-alias.md");
+      expect(renamed.changed).toBe(true);
+      expect(renamed.newPath).toBe("renamed-alias.md");
+      expect(fs.existsSync(path.join(dir, "real.md"))).toBe(true);
+      expect(fs.lstatSync(path.join(dir, "renamed-alias.md")).isSymbolicLink()).toBe(true);
+      expect(ws.readFile("renamed-alias.md")).toBe("# Real\n");
+    },
+  );
 });

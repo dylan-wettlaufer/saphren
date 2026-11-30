@@ -360,4 +360,57 @@ describe("WorkspaceWatcher", () => {
     await delay(250);
     expect(events).toEqual([]);
   });
+
+  it("suppresses self-initiated rename events for clean, dirty, and case-only renames while still catching later external changes", async () => {
+    const dir = makeTempDir();
+    fs.writeFileSync(path.join(dir, "notes.md"), "# Initial\n");
+
+    const state = WorkspaceState.open(dir);
+    state.openFile("notes.md");
+    state.updateBuffer("notes.md", "# Unsaved local edit\n");
+
+    const watcher = createWatcher(state, 30);
+    await watcher.start();
+
+    const conflicts: OpenFileBuffer[] = [];
+    const reloads: OpenFileBuffer[] = [];
+    const treeUpdates: WorkspaceTreeUpdatedEvent[] = [];
+    watcher.on("file:external-conflict", (buf) => conflicts.push(buf));
+    watcher.on("file:reloaded", (buf) => reloads.push(buf));
+    watcher.on("workspace:tree-updated", (evt) => treeUpdates.push(evt));
+
+    // Standard rename of a dirty file should not flag external conflict or close buffer.
+    watcher.suppressRename("notes.md", "plan.md");
+    state.renameActiveFile("plan.md");
+    await delay(250);
+
+    expect(conflicts).toEqual([]);
+    expect(reloads).toEqual([]);
+    expect(state.activeFile?.path).toBe("plan.md");
+    expect(state.activeFile?.isDirty).toBe(true);
+    expect(state.activeFile?.hasExternalConflict).toBe(false);
+
+    // Case-only rename should also emit no spurious conflict or reload.
+    watcher.suppressRename("plan.md", "Plan.md");
+    state.renameActiveFile("Plan.md");
+    await delay(250);
+
+    expect(conflicts).toEqual([]);
+    expect(reloads).toEqual([]);
+    expect(treeUpdates).toEqual([]);
+    expect(state.activeFile?.path).toBe("Plan.md");
+    expect(state.activeFile?.hasExternalConflict).toBe(false);
+
+    // A genuine external deletion immediately after a case-only rename MUST still be detected.
+    const conflictPromise = waitForEvent(watcher, "file:external-conflict");
+    const treeUpdatePromise = waitForEvent(watcher, "workspace:tree-updated");
+    fs.unlinkSync(path.join(dir, "Plan.md"));
+    const [detectedConflict, detectedTree] = await Promise.all([
+      conflictPromise,
+      treeUpdatePromise,
+    ]);
+    expect(detectedConflict.path).toBe("Plan.md");
+    expect(detectedConflict.hasExternalConflict).toBe(true);
+    expect(detectedTree.files).toEqual([]);
+  });
 });

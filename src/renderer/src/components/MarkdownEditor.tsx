@@ -13,14 +13,18 @@ import {
   sourceEditorTheme,
 } from "../editor/theme";
 import type { CursorPosition, EditorMode } from "../types";
+import { InlineFileTitle, type RenameOutcome } from "./InlineFileTitle";
 
 interface MarkdownEditorProps {
   readonly filePath: string;
+  readonly documentId: number;
   readonly content: string;
   readonly reloadVersion: number;
   readonly mode: EditorMode;
+  readonly renameDisabled?: boolean;
   readonly onChange: (content: string) => void;
   readonly onSave: () => void;
+  readonly onRename: (newName: string) => Promise<RenameOutcome>;
   readonly onCursorChange: (cursor: CursorPosition) => void;
   readonly onOpenExternalLink: (url: string) => void;
 }
@@ -45,18 +49,22 @@ function buildModeExtensions(mode: EditorMode, onOpenLink: (url: string) => void
 
 export function MarkdownEditor({
   filePath,
+  documentId,
   content,
   reloadVersion,
   mode,
+  renameDisabled = false,
   onChange,
   onSave,
+  onRename,
   onCursorChange,
   onOpenExternalLink,
 }: MarkdownEditorProps) {
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
+  const titleContainerRef = useRef<HTMLDivElement | null>(null);
   const editorHostRef = useRef<HTMLDivElement | null>(null);
   const viewRef = useRef<EditorView | null>(null);
-  const loadedRef = useRef<{ filePath: string; reloadVersion: number } | null>(null);
+  const loadedRef = useRef<{ documentId: number; reloadVersion: number } | null>(null);
   const modeCompartmentRef = useRef<Compartment>(new Compartment());
 
   const contentRef = useRef(content);
@@ -141,7 +149,7 @@ export function MarkdownEditor({
     });
 
     viewRef.current = view;
-    loadedRef.current = { filePath, reloadVersion };
+    loadedRef.current = { documentId, reloadVersion };
     onCursorChangeRef.current(getCursorPosition(view.state));
     view.focus();
 
@@ -174,11 +182,12 @@ export function MarkdownEditor({
       return;
     }
 
-    if (loaded.filePath !== filePath) {
-      // Switching files creates a fresh EditorState so undo history does not leak across files.
+    if (loaded.documentId !== documentId) {
+      // Switching documents creates a fresh EditorState so undo history does not leak across files,
+      // while in-place renames keep the same documentId and preserve undo history & cursor position.
       const nextState = createState(contentRef.current);
       view.setState(nextState);
-      loadedRef.current = { filePath, reloadVersion };
+      loadedRef.current = { documentId, reloadVersion };
       if (scrollContainerRef.current) {
         scrollContainerRef.current.scrollTop = 0;
       }
@@ -189,7 +198,7 @@ export function MarkdownEditor({
 
     if (loaded.reloadVersion !== reloadVersion) {
       // Sync doc on explicit file reload or accepted proposal without overwriting unsaved edits on conflict.
-      loadedRef.current = { filePath, reloadVersion };
+      loadedRef.current = { documentId, reloadVersion };
       const currentDoc = view.state.doc.toString();
       if (currentDoc !== contentRef.current) {
         const prevHead = view.state.selection.main.head;
@@ -201,14 +210,18 @@ export function MarkdownEditor({
         });
       }
     }
-  }, [filePath, reloadVersion, createState]);
+  }, [documentId, reloadVersion, createState]);
 
   const handleCanvasMouseDown = (event: React.MouseEvent<HTMLDivElement>) => {
     const view = viewRef.current;
     if (!view) {
       return;
     }
-    if (editorHostRef.current && !editorHostRef.current.contains(event.target as Node)) {
+    const target = event.target as Node;
+    if (titleContainerRef.current?.contains(target)) {
+      return;
+    }
+    if (editorHostRef.current && !editorHostRef.current.contains(target)) {
       event.preventDefault();
       view.focus();
     }
@@ -227,6 +240,16 @@ export function MarkdownEditor({
             : "mx-auto w-full max-w-[880px] px-4 pt-8 pb-24 sm:px-12 sm:pt-12"
         }
       >
+        <div ref={titleContainerRef}>
+          <InlineFileTitle
+            filePath={filePath}
+            mode={mode}
+            disabled={renameDisabled}
+            disabledReason="File was deleted on disk. Save local edits first to recreate it."
+            onRename={onRename}
+            onFocusEditor={() => viewRef.current?.focus()}
+          />
+        </div>
         <div ref={editorHostRef} />
       </div>
     </div>
