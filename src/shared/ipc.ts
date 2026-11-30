@@ -20,6 +20,8 @@ export const IPC_CHANNELS = {
   MCP_STOP: "mcp:stop",
   MCP_GET_STATUS: "mcp:get-status",
 
+  SHELL_OPEN_EXTERNAL: "shell:open-external",
+
   EVENT_TREE_UPDATED: "workspace:tree-updated",
   EVENT_FILE_RELOADED: "file:reloaded",
   EVENT_EXTERNAL_CONFLICT: "file:external-conflict",
@@ -175,6 +177,9 @@ export interface SaphrenApi {
     start: () => Promise<McpStatus>;
     stop: () => Promise<McpStatus>;
     getStatus: () => Promise<McpStatus>;
+  };
+  shell: {
+    openExternal: (url: string) => Promise<boolean>;
   };
   onTreeUpdated: (listener: (event: TreeUpdatedEvent) => void) => Unsubscribe;
   onFileReloaded: (listener: (buffer: OpenFileBuffer) => void) => Unsubscribe;

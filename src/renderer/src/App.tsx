@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import {
   AcceptAllNoticeBanner,
   ExternalConflictBanner,
@@ -13,12 +13,44 @@ import { StatusBar } from "./components/StatusBar";
 import { Titlebar } from "./components/Titlebar";
 import { UnsavedChangesDialog } from "./components/UnsavedChangesDialog";
 import { useWorkspace } from "./hooks/useWorkspace";
-import type { CursorPosition } from "./types";
+import type { CursorPosition, EditorMode } from "./types";
+import { isMacPlatform } from "./utils/file-tree";
+
+const EDITOR_MODE_STORAGE_KEY = "saphren:editor-mode";
+
+function loadInitialEditorMode(): EditorMode {
+  try {
+    const stored = window.localStorage.getItem(EDITOR_MODE_STORAGE_KEY);
+    if (stored === "source" || stored === "live-preview") {
+      return stored;
+    }
+  } catch {
+    // Ignore storage access errors and fall back to Live Preview.
+  }
+  return "live-preview";
+}
 
 export default function App() {
   const workspace = useWorkspace();
   const [cursor, setCursor] = useState<CursorPosition>({ line: 1, column: 1 });
   const [sidebarOpen, setSidebarOpen] = useState(true);
+  const [editorMode, setEditorMode] = useState<EditorMode>(loadInitialEditorMode);
+
+  const toggleEditorMode = useCallback(() => {
+    setEditorMode((prev) => {
+      const next: EditorMode = prev === "live-preview" ? "source" : "live-preview";
+      try {
+        window.localStorage.setItem(EDITOR_MODE_STORAGE_KEY, next);
+      } catch {
+        // Ignore storage write errors.
+      }
+      return next;
+    });
+  }, []);
+
+  const handleOpenExternalLink = useCallback((url: string) => {
+    void window.saphren.shell.openExternal(url);
+  }, []);
 
   const {
     openFile,
@@ -33,7 +65,7 @@ export default function App() {
   } = workspace;
 
   // Global keyboard shortcuts: Cmd/Ctrl+O to open folder, Cmd/Ctrl+S to save,
-  // and Cmd/Ctrl+Enter & Cmd/Ctrl+Backspace in diff view.
+  // Cmd/Ctrl+E to toggle Live Preview / Source mode, and Cmd/Ctrl+Enter & Backspace in diff view.
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
       if (unsavedSwitchGuard) {
@@ -54,6 +86,21 @@ export default function App() {
       if (key === "s" && openFile) {
         event.preventDefault();
         void saveFile();
+        return;
+      }
+
+      const isPrimaryMod = isMacPlatform()
+        ? event.metaKey && !event.ctrlKey
+        : event.ctrlKey && !event.metaKey;
+      if (
+        key === "e" &&
+        isPrimaryMod &&
+        !event.shiftKey &&
+        openFile &&
+        !(activeProposal && proposalViewMode === "diff")
+      ) {
+        event.preventDefault();
+        toggleEditorMode();
         return;
       }
 
@@ -91,6 +138,7 @@ export default function App() {
     saveFile,
     acceptProposal,
     rejectProposal,
+    toggleEditorMode,
   ]);
 
   const showDiffView = Boolean(activeProposal && proposalViewMode === "diff");
@@ -192,9 +240,11 @@ export default function App() {
                 filePath={workspace.openFile.path}
                 content={workspace.openFile.content}
                 reloadVersion={workspace.reloadVersion}
+                mode={editorMode}
                 onChange={workspace.updateContent}
                 onSave={() => void workspace.saveFile()}
                 onCursorChange={setCursor}
+                onOpenExternalLink={handleOpenExternalLink}
               />
             )
           ) : !workspace.workspaceRoot ? (
@@ -226,8 +276,10 @@ export default function App() {
         hasActiveProposal={workspace.activeProposal !== null}
         proposalViewMode={workspace.proposalViewMode}
         hasActiveStaleConflict={workspace.activeStaleConflict !== null}
+        editorMode={editorMode}
         cursor={cursor}
         onToggleMcp={() => void workspace.toggleMcp()}
+        onToggleEditorMode={toggleEditorMode}
       />
 
       {workspace.unsavedSwitchGuard && workspace.openFile && (

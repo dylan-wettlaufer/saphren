@@ -73,6 +73,11 @@ const api: SaphrenApi = {
     getStatus: () => ipcRenderer.invoke(IPC_CHANNELS.MCP_GET_STATUS) as Promise<McpStatus>,
   },
 
+  shell: {
+    openExternal: (url: string) =>
+      ipcRenderer.invoke(IPC_CHANNELS.SHELL_OPEN_EXTERNAL, url) as Promise<boolean>,
+  },
+
   onTreeUpdated: (listener) => subscribe(IPC_CHANNELS.EVENT_TREE_UPDATED, listener),
   onFileReloaded: (listener) => subscribe(IPC_CHANNELS.EVENT_FILE_RELOADED, listener),
   onExternalConflict: (listener) => subscribe(IPC_CHANNELS.EVENT_EXTERNAL_CONFLICT, listener),

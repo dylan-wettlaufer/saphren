@@ -22,13 +22,29 @@
   --color-border-control-hover: #4e4e4e;
 
   /* Typography */
-  --color-text-primary: #e4e5e7;
-  --color-text-body: #c9cbcf;
+  --color-text-primary: #e6e6e6;
+  --color-text-body: #dadada;
   --color-text-reason: #b8b8b8;
   --color-text-secondary: #a6a6a6;
   --color-text-muted: #828282;
   --color-text-faint: #5a5a5a;
-  --color-syntax-marker: #5c6068;
+  --color-syntax-marker: #666666;
+
+  /* Editor surfaces & code syntax */
+  --color-code-bg: #232323;
+  --color-code-inline-bg: #252525;
+  --color-code-text: #dadada;
+  --color-code-border: #2f2f2f;
+  --color-blockquote-border: #484848;
+  --color-syntax-keyword: #c594e8;
+  --color-syntax-string: #7cc99c;
+  --color-syntax-number: #dfb36f;
+  --color-syntax-function: #7ab0f9;
+  --color-syntax-type: #7ec4cf;
+  --color-syntax-property: #d2d5dc;
+  --color-syntax-operator: #9aa0aa;
+  --color-syntax-comment: #6c707a;
+  --color-syntax-tag: #e38888;
 
   /* Pending proposal accent (#609bfa) */
   --color-accent: #609bfa;

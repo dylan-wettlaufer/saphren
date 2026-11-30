@@ -39,7 +39,10 @@ export interface AcceptAllNotice {
 /** Active presentation mode when the open file has a pending proposal. */
 export type ProposalViewMode = "diff" | "edit";
 
-/** Cursor line/column (1-based) reported by the plain-text Markdown editor. */
+/** Active Markdown editing presentation mode. */
+export type EditorMode = "live-preview" | "source";
+
+/** Cursor line/column (1-based) reported by the Markdown editor. */
 export interface CursorPosition {
   readonly line: number;
   readonly column: number;
