@@ -12,6 +12,7 @@ import {
   type OpenFileBuffer,
   type OpenFileOptions,
   type PendingChange,
+  type RenameFileResult,
   type SaphrenApi,
   type SaveActiveFileOptions,
   type SaveActiveFileResult,
@@ -52,6 +53,8 @@ const api: SaphrenApi = {
       ipcRenderer.invoke(IPC_CHANNELS.FILE_SAVE, options) as Promise<SaveActiveFileResult>,
     reloadFromDisk: () =>
       ipcRenderer.invoke(IPC_CHANNELS.FILE_RELOAD_FROM_DISK) as Promise<OpenFileBuffer>,
+    rename: (newFileName: string) =>
+      ipcRenderer.invoke(IPC_CHANNELS.FILE_RENAME, newFileName) as Promise<RenameFileResult>,
   },
 
   proposals: {

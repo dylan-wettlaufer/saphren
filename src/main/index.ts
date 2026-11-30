@@ -67,6 +67,9 @@ function registerIpcHandlers(): void {
     controller.saveFile(options),
   );
   ipcMain.handle(IPC_CHANNELS.FILE_RELOAD_FROM_DISK, () => controller.reloadFileFromDisk());
+  ipcMain.handle(IPC_CHANNELS.FILE_RENAME, (_event, newFileName: string) =>
+    controller.renameFile(newFileName),
+  );
 
   ipcMain.handle(IPC_CHANNELS.PROPOSALS_LIST, () => controller.listProposals());
   ipcMain.handle(

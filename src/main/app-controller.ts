@@ -1,4 +1,5 @@
 import {
+  computeRenamedRelativePath,
   CORE_VERSION,
   WorkspaceError,
   WorkspaceState,
@@ -24,6 +25,7 @@ import {
   type OpenFileBuffer,
   type OpenFileOptions,
   type PendingChange,
+  type RenameFileResult,
   type SaveActiveFileOptions,
   type SaveActiveFileResult,
   type WorkspaceSnapshot,
@@ -38,7 +40,13 @@ export type IpcEventEmitter = <K extends IpcEventChannel>(
 /** Minimal watcher interface owned by `AppController` (defaults to `WorkspaceWatcher`). */
 export type ControllerWatcher = Pick<
   WorkspaceWatcher,
-  "isRunning" | "start" | "stop" | "on" | "removeAllListeners"
+  | "isRunning"
+  | "start"
+  | "stop"
+  | "on"
+  | "removeAllListeners"
+  | "suppressRename"
+  | "clearSuppressedRename"
 >;
 
 /** Minimal MCP server interface owned by `AppController` (defaults to `SaphrenMcpServer`). */
@@ -278,6 +286,52 @@ export class AppController {
   /** Discards unsaved edits and reloads the active file from disk. */
   reloadFileFromDisk(): OpenFileBuffer {
     return this.requireWorkspace().reloadActiveFile();
+  }
+
+  /**
+   * Renames the currently active `.md` file in place within its directory,
+   * suppressing self-initiated file watcher events and pushing tree and
+   * migrated-proposal updates to the renderer.
+   */
+  renameFile(newFileName: string): RenameFileResult {
+    const state = this.requireWorkspace();
+    const active = state.activeFile;
+    if (!active) {
+      throw WorkspaceError.noOpenFile();
+    }
+
+    const oldPath = active.path;
+    const expectedNewPath = computeRenamedRelativePath(oldPath, newFileName);
+    const willChange = expectedNewPath !== oldPath;
+
+    if (willChange) {
+      this.watcher?.suppressRename(oldPath, expectedNewPath);
+    }
+
+    let result;
+    try {
+      result = state.renameActiveFile(newFileName);
+    } catch (err) {
+      if (willChange) {
+        this.watcher?.clearSuppressedRename(oldPath, expectedNewPath);
+      }
+      throw err;
+    }
+
+    const files = state.listFiles();
+    if (result.changed) {
+      this.emit(IPC_CHANNELS.EVENT_TREE_UPDATED, { files });
+      if (result.migratedProposal) {
+        this.pushProposalsUpdated();
+      }
+    }
+
+    return {
+      oldPath: result.oldPath,
+      buffer: result.buffer,
+      files,
+      migratedProposal: result.migratedProposal,
+    };
   }
 
   /** Lists all currently pending edit proposals in the active workspace. */

@@ -8,14 +8,20 @@
 export { computeLineDiff, type DiffLine, type DiffLineType } from "./diff";
 export { WorkspaceError, type WorkspaceErrorCode } from "./error";
 export { hasContentChanged, hashContent } from "./hash";
+export { computeRenamedRelativePath, validateRenameFileName } from "./sandbox";
 export {
+  DEFAULT_RENAME_SUPPRESS_MS,
   DEFAULT_TREE_DEBOUNCE_MS,
   WorkspaceWatcher,
   type WorkspaceTreeUpdatedEvent,
   type WorkspaceWatcherEventMap,
   type WorkspaceWatcherOptions,
 } from "./watcher";
-export { Workspace, type SearchMatch } from "./workspace";
+export {
+  Workspace,
+  type RenameWorkspaceFileResult,
+  type SearchMatch,
+} from "./workspace";
 export {
   WorkspaceState,
   type AcceptAllProposalsResult,
@@ -29,6 +35,7 @@ export {
   type OpenFileOptions,
   type PendingChange,
   type ReadFileResult,
+  type RenameActiveFileResult,
   type SaveActiveFileOptions,
   type SaveActiveFileResult,
 } from "./workspace-state";

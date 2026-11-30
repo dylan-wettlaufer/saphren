@@ -677,4 +677,123 @@ describe("WorkspaceState proposals", () => {
       expect(state.getProposalForPath("sub/real.md")).toEqual(p2);
     },
   );
+
+  it("renames a clean or dirty active file without losing unsaved edits or writing them to disk", () => {
+    const dir = makeTempDir();
+    fs.mkdirSync(path.join(dir, "docs"), { recursive: true });
+    fs.writeFileSync(path.join(dir, "docs/notes.md"), "disk v1\n");
+
+    const state = WorkspaceState.open(dir);
+    expectErrorCode(() => state.renameActiveFile("other.md"), "NoOpenFile");
+
+    state.openFile("docs/notes.md");
+
+    // Clean rename keeps isDirty false.
+    const cleanRename = state.renameActiveFile("plan.md");
+    expect(cleanRename.changed).toBe(true);
+    expect(cleanRename.oldPath).toBe("docs/notes.md");
+    expect(cleanRename.newPath).toBe("docs/plan.md");
+    expect(cleanRename.buffer.path).toBe("docs/plan.md");
+    expect(cleanRename.buffer.isDirty).toBe(false);
+    expect(cleanRename.migratedProposal).toBeNull();
+
+    // Dirty rename preserves unsaved buffer and does NOT flush unsaved edits to disk.
+    state.updateBuffer("docs/plan.md", "unsaved local draft\n");
+    const dirtyRename = state.renameActiveFile("Plan.md");
+    expect(dirtyRename.changed).toBe(true);
+    expect(dirtyRename.oldPath).toBe("docs/plan.md");
+    expect(dirtyRename.newPath).toBe("docs/Plan.md");
+    expect(dirtyRename.buffer.path).toBe("docs/Plan.md");
+    expect(dirtyRename.buffer.content).toBe("unsaved local draft\n");
+    expect(dirtyRename.buffer.contentHash).toBe(hashContent("unsaved local draft\n"));
+    expect(dirtyRename.buffer.diskHash).toBe(hashContent("disk v1\n"));
+    expect(dirtyRename.buffer.isDirty).toBe(true);
+    expect(fs.readFileSync(path.join(dir, "docs/Plan.md"), "utf8")).toBe("disk v1\n");
+
+    // Live readFile and searchFiles immediately use the renamed path and unsaved content.
+    expect(state.readFile("docs/Plan.md")).toEqual({
+      path: "docs/Plan.md",
+      content: "unsaved local draft\n",
+      contentHash: hashContent("unsaved local draft\n"),
+      isDirty: true,
+    });
+    expect(state.searchFiles("unsaved local")).toEqual([
+      { path: "docs/Plan.md", line: 1, snippet: "unsaved local draft" },
+    ]);
+
+    // Saving afterwards writes to the renamed path cleanly with no conflict.
+    const saved = state.saveActiveFile();
+    expect(saved.status).toBe("saved");
+    expect(saved.buffer.path).toBe("docs/Plan.md");
+    expect(saved.buffer.isDirty).toBe(false);
+    expect(fs.readFileSync(path.join(dir, "docs/Plan.md"), "utf8")).toBe("unsaved local draft\n");
+
+    // Same-name rename is a no-op.
+    const noop = state.renameActiveFile("Plan.md");
+    expect(noop.changed).toBe(false);
+  });
+
+  it("migrates a pending proposal across rename and supports accept, replace, and reject on the new path", () => {
+    const dir = makeTempDir();
+    fs.writeFileSync(path.join(dir, "draft.md"), "line 1\n");
+
+    const state = WorkspaceState.open(dir);
+    state.openFile("draft.md");
+
+    const proposal = state.proposeEdit("draft.md", "line 1\nline 2\n", "Expand draft");
+
+    const renamed = state.renameActiveFile("final.md");
+    expect(renamed.changed).toBe(true);
+    expect(renamed.migratedProposal).toEqual({
+      ...proposal,
+      path: "final.md",
+    });
+
+    expect(state.proposals.size).toBe(1);
+    expect(state.getProposal(proposal.id)?.path).toBe("final.md");
+    expect(state.getProposalForPath("final.md")?.id).toBe(proposal.id);
+    expect(state.getProposalForPath("draft.md")).toBeNull();
+
+    // A subsequent propose_edit on the new path replaces the migrated proposal (1 per file).
+    const replacement = state.proposeEdit("final.md", "line 1\nline 2 revised\n", "Revise");
+    expect(state.proposals.size).toBe(1);
+    expect(state.getProposal(proposal.id)).toBeNull();
+    expect(state.getProposalForPath("final.md")?.id).toBe(replacement.id);
+
+    // Accepting the proposal writes to the renamed file and updates the active buffer.
+    const accepted = state.acceptProposal(replacement.id);
+    expect(accepted.status).toBe("accepted");
+    if (accepted.status === "accepted") {
+      expect(accepted.path).toBe("final.md");
+      expect(accepted.openFile?.path).toBe("final.md");
+      expect(accepted.openFile?.content).toBe("line 1\nline 2 revised\n");
+    }
+    expect(fs.readFileSync(path.join(dir, "final.md"), "utf8")).toBe("line 1\nline 2 revised\n");
+    expect(fs.existsSync(path.join(dir, "draft.md"))).toBe(false);
+  });
+
+  it("preserves external conflict state on rename and keeps dirty buffer if file was deleted externally", () => {
+    const dir = makeTempDir();
+    const notePath = path.join(dir, "notes.md");
+    fs.writeFileSync(notePath, "v1\n");
+
+    const state = WorkspaceState.open(dir);
+    state.openFile("notes.md");
+    state.updateBuffer("notes.md", "local dirty\n");
+
+    // External modification sets hasExternalConflict.
+    fs.writeFileSync(notePath, "external v2\n");
+    expect(state.syncActiveFileWithDisk().status).toBe("conflict");
+
+    const renamed = state.renameActiveFile("renamed.md");
+    expect(renamed.buffer.path).toBe("renamed.md");
+    expect(renamed.buffer.hasExternalConflict).toBe(true);
+    expect(renamed.buffer.isDirty).toBe(true);
+
+    // If externally deleted on disk, rename fails with NotFound without losing the dirty buffer.
+    fs.unlinkSync(path.join(dir, "renamed.md"));
+    expectErrorCode(() => state.renameActiveFile("still-missing.md"), "NotFound");
+    expect(state.activeFile?.path).toBe("renamed.md");
+    expect(state.activeFile?.content).toBe("local dirty\n");
+  });
 });

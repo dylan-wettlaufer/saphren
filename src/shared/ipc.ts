@@ -10,6 +10,7 @@ export const IPC_CHANNELS = {
   FILE_UPDATE_BUFFER: "file:update-buffer",
   FILE_SAVE: "file:save",
   FILE_RELOAD_FROM_DISK: "file:reload-from-disk",
+  FILE_RENAME: "file:rename",
 
   PROPOSALS_LIST: "proposals:list",
   PROPOSALS_ACCEPT: "proposals:accept",
@@ -74,6 +75,14 @@ export type SaveActiveFileResult =
       readonly buffer: OpenFileBuffer;
       readonly diskHash: string | null;
     };
+
+/** Outcome returned by `file.rename`. */
+export interface RenameFileResult {
+  readonly oldPath: string;
+  readonly buffer: OpenFileBuffer;
+  readonly files: readonly string[];
+  readonly migratedProposal: PendingChange | null;
+}
 
 /** Classification of a single line in a computed line diff. */
 export type DiffLineType = "context" | "added" | "removed";
@@ -166,6 +175,7 @@ export interface SaphrenApi {
     updateBuffer: (content: string) => Promise<OpenFileBuffer>;
     save: (options?: SaveActiveFileOptions) => Promise<SaveActiveFileResult>;
     reloadFromDisk: () => Promise<OpenFileBuffer>;
+    rename: (newFileName: string) => Promise<RenameFileResult>;
   };
   proposals: {
     list: () => Promise<PendingChange[]>;

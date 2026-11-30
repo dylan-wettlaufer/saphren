@@ -421,4 +421,90 @@ describe("AppController", () => {
       }),
     ).rejects.toThrow();
   });
+
+  it("renames the active file with watcher suppression, proposal migration, and live MCP sync", async () => {
+    const workspaceDir = createWorkspaceDir({
+      "notes.md": "# Notes\nLine 1\n",
+      "other.md": "# Other\n",
+    });
+    const { controller, events } = createController();
+    await controller.openWorkspace(workspaceDir);
+
+    const mcpStatus = await controller.startMcp();
+    const conn = await connectMcpClient(mcpStatus);
+    clients.push(conn);
+
+    controller.openFile("notes.md");
+    controller.updateBuffer("# Notes\nLine 1\nUnsaved edit\n");
+
+    const proposeRes = parseToolJson<{ id: string; path: string; baseHash: string }>(
+      await conn.client.callTool({
+        name: "propose_edit",
+        arguments: {
+          path: "notes.md",
+          newContent: "# Notes\nLine 1\nUnsaved edit\nAgent line\n",
+          reason: "Append agent line",
+        },
+      }),
+    );
+    expect(proposeRes.path).toBe("notes.md");
+
+    events.length = 0;
+
+    // Rename the dirty active file that also has a pending proposal.
+    const renamed = controller.renameFile("project-plan.md");
+    expect(renamed.oldPath).toBe("notes.md");
+    expect(renamed.buffer.path).toBe("project-plan.md");
+    expect(renamed.buffer.isDirty).toBe(true);
+    expect(renamed.buffer.hasExternalConflict).toBe(false);
+    expect(renamed.files).toEqual(["other.md", "project-plan.md"]);
+    expect(renamed.migratedProposal?.id).toBe(proposeRes.id);
+    expect(renamed.migratedProposal?.path).toBe("project-plan.md");
+
+    // Verify immediate tree + proposal updates were pushed.
+    const treeEvents = events.filter((e) => e.channel === IPC_CHANNELS.EVENT_TREE_UPDATED);
+    expect(treeEvents.length).toBeGreaterThanOrEqual(1);
+    expect((treeEvents[0]!.payload as TreeUpdatedEvent).files).toEqual([
+      "other.md",
+      "project-plan.md",
+    ]);
+
+    const proposalEvents = events.filter((e) => e.channel === IPC_CHANNELS.EVENT_PROPOSALS_UPDATED);
+    expect(proposalEvents).toHaveLength(1);
+    expect((proposalEvents[0]!.payload as PendingChange[])[0]?.path).toBe("project-plan.md");
+
+    // Wait past chokidar debounce window to confirm zero spurious conflict/reload events.
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    expect(events.filter((e) => e.channel === IPC_CHANNELS.EVENT_EXTERNAL_CONFLICT)).toEqual([]);
+    expect(events.filter((e) => e.channel === IPC_CHANNELS.EVENT_FILE_RELOADED)).toEqual([]);
+
+    // MCP tools immediately see the renamed file and its live unsaved buffer.
+    const listed = parseToolJson<{ files: string[] }>(
+      await conn.client.callTool({ name: "list_files", arguments: {} }),
+    );
+    expect(listed.files).toEqual(["other.md", "project-plan.md"]);
+
+    const readRes = parseToolJson<{
+      path: string;
+      content: string;
+      contentHash: string;
+      isDirty: boolean;
+    }>(
+      await conn.client.callTool({ name: "read_file", arguments: { path: "project-plan.md" } }),
+    );
+    expect(readRes).toEqual({
+      path: "project-plan.md",
+      content: "# Notes\nLine 1\nUnsaved edit\n",
+      contentHash: hashContent("# Notes\nLine 1\nUnsaved edit\n"),
+      isDirty: true,
+    });
+
+    // Accepting the migrated proposal writes to the renamed file on disk.
+    const acceptResult = controller.acceptProposal(proposeRes.id);
+    expect(acceptResult.status).toBe("accepted");
+    expect(fs.readFileSync(path.join(workspaceDir, "project-plan.md"), "utf8")).toBe(
+      "# Notes\nLine 1\nUnsaved edit\nAgent line\n",
+    );
+    expect(fs.existsSync(path.join(workspaceDir, "notes.md"))).toBe(false);
+  });
 });

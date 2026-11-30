@@ -10,6 +10,8 @@ export type WorkspaceErrorCode =
   | "ActiveFileMismatch"
   | "UnsavedChanges"
   | "ProposalNotFound"
+  | "InvalidFileName"
+  | "AlreadyExists"
   | "Io";
 
 /** Error thrown by sandboxed workspace operations in `src/core`. */
@@ -97,6 +99,23 @@ export class WorkspaceError extends Error {
       "ProposalNotFound",
       proposalId,
       `proposal not found: ${proposalId}`,
+    );
+  }
+
+  static invalidFileName(fileName: string, reason: string): WorkspaceError {
+    return new WorkspaceError(
+      "InvalidFileName",
+      fileName,
+      `invalid file name '${fileName}': ${reason}`,
+      { reason },
+    );
+  }
+
+  static alreadyExists(targetPath: string): WorkspaceError {
+    return new WorkspaceError(
+      "AlreadyExists",
+      targetPath,
+      `a file or directory already exists at '${targetPath}'`,
     );
   }
 
