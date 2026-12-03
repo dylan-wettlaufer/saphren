@@ -2,7 +2,15 @@
 export const IPC_CHANNELS = {
   GET_APP_INFO: "saphren:get-app-info",
 
+  WORKSPACE_BOOTSTRAP: "workspace:bootstrap",
+  WORKSPACE_LIST: "workspace:list",
+  WORKSPACE_CREATE: "workspace:create",
+  WORKSPACE_SWITCH: "workspace:switch",
+  WORKSPACE_REMOVE: "workspace:remove",
+  WORKSPACE_PICK_FOLDER: "workspace:pick-folder",
   WORKSPACE_OPEN_FOLDER: "workspace:open-folder",
+  WORKSPACE_OPEN_FOLDER_PATH: "workspace:open-folder-path",
+  WORKSPACE_REVEAL: "workspace:reveal",
   WORKSPACE_LIST_FILES: "workspace:list-files",
 
   FILE_OPEN: "file:open",
@@ -24,6 +32,7 @@ export const IPC_CHANNELS = {
   SHELL_OPEN_EXTERNAL: "shell:open-external",
 
   EVENT_TREE_UPDATED: "workspace:tree-updated",
+  EVENT_WORKSPACES_UPDATED: "workspace:list-updated",
   EVENT_FILE_RELOADED: "file:reloaded",
   EVENT_EXTERNAL_CONFLICT: "file:external-conflict",
   EVENT_PROPOSALS_UPDATED: "proposals:updated",
@@ -36,10 +45,56 @@ export interface AppInfo {
   readonly mcpDefaultAddr: string;
 }
 
+/** Distinguishes Saphren-managed workspaces from opened external folders. */
+export type WorkspaceKind = "managed" | "folder";
+
+/** Registered workspace entry with live on-disk existence status. */
+export interface WorkspaceListItem {
+  readonly id: string;
+  readonly name: string;
+  readonly path: string;
+  readonly kind: WorkspaceKind;
+  readonly createdAt: string;
+  readonly lastOpenedAt: string;
+  readonly exists: boolean;
+}
+
+/** Snapshot of registered workspaces and default storage location. */
+export interface WorkspaceRegistrySnapshot {
+  readonly workspaces: readonly WorkspaceListItem[];
+  readonly activeWorkspaceId: string | null;
+  readonly defaultWorkspacesDir: string;
+}
+
 /** Snapshot returned when a workspace folder is opened. */
 export interface WorkspaceSnapshot {
+  readonly id?: string | null;
+  readonly name?: string;
+  readonly kind?: WorkspaceKind;
   readonly root: string;
   readonly files: readonly string[];
+}
+
+/** Startup bootstrap payload returned by `workspace.bootstrap`. */
+export interface BootstrapWorkspaceResult {
+  readonly workspace: WorkspaceSnapshot | null;
+  readonly openFile: OpenFileBuffer | null;
+  readonly registry: WorkspaceRegistrySnapshot;
+  readonly notice: string | null;
+}
+
+/** Input payload for creating a new Saphren-managed workspace. */
+export interface CreateWorkspaceInput {
+  readonly name: string;
+  readonly parentDir?: string;
+}
+
+/** Outcome returned when removing a workspace from the registry. */
+export interface RemoveWorkspaceResult {
+  readonly removedId: string;
+  readonly wasActive: boolean;
+  readonly activeWorkspace: WorkspaceSnapshot | null;
+  readonly registry: WorkspaceRegistrySnapshot;
 }
 
 /** Read-only snapshot of the currently open Markdown file buffer. */
@@ -150,6 +205,7 @@ export interface TreeUpdatedEvent {
 /** Typed map of push event channels (Main → Renderer) to their payload types. */
 export interface IpcEventPayloadMap {
   readonly [IPC_CHANNELS.EVENT_TREE_UPDATED]: TreeUpdatedEvent;
+  readonly [IPC_CHANNELS.EVENT_WORKSPACES_UPDATED]: WorkspaceRegistrySnapshot;
   readonly [IPC_CHANNELS.EVENT_FILE_RELOADED]: OpenFileBuffer;
   readonly [IPC_CHANNELS.EVENT_EXTERNAL_CONFLICT]: OpenFileBuffer;
   readonly [IPC_CHANNELS.EVENT_PROPOSALS_UPDATED]: readonly PendingChange[];
@@ -166,7 +222,15 @@ export type Unsubscribe = () => void;
 export interface SaphrenApi {
   getAppInfo: () => Promise<AppInfo>;
   workspace: {
+    bootstrap: () => Promise<BootstrapWorkspaceResult>;
+    list: () => Promise<WorkspaceRegistrySnapshot>;
+    create: (input: CreateWorkspaceInput) => Promise<WorkspaceSnapshot>;
+    switch: (id: string) => Promise<WorkspaceSnapshot>;
+    remove: (id: string) => Promise<RemoveWorkspaceResult>;
+    pickFolder: () => Promise<string | null>;
     openFolder: () => Promise<WorkspaceSnapshot | null>;
+    openFolderPath: (folderPath: string) => Promise<WorkspaceSnapshot>;
+    reveal: (id: string) => Promise<boolean>;
     listFiles: () => Promise<string[]>;
   };
   file: {
@@ -192,6 +256,7 @@ export interface SaphrenApi {
     openExternal: (url: string) => Promise<boolean>;
   };
   onTreeUpdated: (listener: (event: TreeUpdatedEvent) => void) => Unsubscribe;
+  onWorkspacesUpdated: (listener: (snapshot: WorkspaceRegistrySnapshot) => void) => Unsubscribe;
   onFileReloaded: (listener: (buffer: OpenFileBuffer) => void) => Unsubscribe;
   onExternalConflict: (listener: (buffer: OpenFileBuffer) => void) => Unsubscribe;
   onProposalsUpdated: (listener: (proposals: PendingChange[]) => void) => Unsubscribe;

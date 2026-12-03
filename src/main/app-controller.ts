@@ -1,9 +1,12 @@
 import {
   computeRenamedRelativePath,
   CORE_VERSION,
+  isSameWorkspacePath,
   WorkspaceError,
+  WorkspaceRegistry,
   WorkspaceState,
   WorkspaceWatcher,
+  type WorkspaceKind,
   type WorkspaceWatcherOptions,
 } from "@core/index";
 import {
@@ -18,16 +21,20 @@ import {
   type AcceptProposalOptions,
   type AcceptProposalResult,
   type AppInfo,
+  type BootstrapWorkspaceResult,
   type CloseActiveFileOptions,
+  type CreateWorkspaceInput,
   type IpcEventChannel,
   type IpcEventPayloadMap,
   type McpStatus,
   type OpenFileBuffer,
   type OpenFileOptions,
   type PendingChange,
+  type RemoveWorkspaceResult,
   type RenameFileResult,
   type SaveActiveFileOptions,
   type SaveActiveFileResult,
+  type WorkspaceRegistrySnapshot,
   type WorkspaceSnapshot,
 } from "@shared/ipc";
 
@@ -56,6 +63,10 @@ export type ControllerMcpServer = Pick<SaphrenMcpServer, "getStatus" | "start" |
 export interface AppControllerOptions {
   /** Opens a native directory picker and returns the selected path, or `null` if cancelled. */
   pickFolder?: () => Promise<string | null>;
+  /** Reveals a directory path in the OS file manager (Finder / Explorer). */
+  revealPath?: (targetPath: string) => void | Promise<void>;
+  /** Optional headless workspace registry for managed workspaces and history persistence. */
+  registry?: WorkspaceRegistry;
   /** Pushes typed events to any attached renderer windows. */
   emit?: IpcEventEmitter;
   /** Optional `WorkspaceWatcher` configuration (e.g., shorter debounce in tests). */
@@ -71,6 +82,12 @@ export interface AppControllerOptions {
   createMcpServer?: (options: SaphrenMcpServerOptions) => ControllerMcpServer;
   /** Optional callback for non-fatal background watcher errors. */
   onWatcherError?: (error: Error) => void;
+}
+
+interface ActiveWorkspaceMeta {
+  readonly id: string;
+  readonly name: string;
+  readonly kind: WorkspaceKind;
 }
 
 const STOPPED_MCP_STATUS: McpStatus = {
@@ -89,6 +106,8 @@ const STOPPED_MCP_STATUS: McpStatus = {
  */
 export class AppController {
   private readonly pickFolderFn?: () => Promise<string | null>;
+  private readonly revealPathFn?: (targetPath: string) => void | Promise<void>;
+  private readonly registry?: WorkspaceRegistry;
   private readonly emitFn?: IpcEventEmitter;
   private readonly watcherOptions?: WorkspaceWatcherOptions;
   private readonly mcpOptions?: Pick<SaphrenMcpServerOptions, "port" | "token">;
@@ -100,10 +119,13 @@ export class AppController {
   private readonly onWatcherError?: (error: Error) => void;
 
   private workspaceState: WorkspaceState | null = null;
+  private activeWorkspaceMeta: ActiveWorkspaceMeta | null = null;
   private watcher: ControllerWatcher | null = null;
   private mcpServer: ControllerMcpServer | null = null;
 
   private workspaceGeneration = 0;
+  private hasBootstrapped = false;
+  private bootstrapPromise: Promise<BootstrapWorkspaceResult> | null = null;
   private mcpStartPromise: Promise<McpStatus> | null = null;
   private mcpStopPromise: Promise<McpStatus> | null = null;
   private disposed = false;
@@ -111,6 +133,8 @@ export class AppController {
 
   constructor(options: AppControllerOptions = {}) {
     this.pickFolderFn = options.pickFolder;
+    this.revealPathFn = options.revealPath;
+    this.registry = options.registry;
     this.emitFn = options.emit;
     this.watcherOptions = options.watcherOptions;
     this.mcpOptions = options.mcpOptions;
@@ -144,21 +168,209 @@ export class AppController {
   }
 
   /**
-   * Prompts the user to select a folder via the injected dialog callback and opens it.
-   * Returns `null` without disturbing the current workspace if the dialog is cancelled.
+   * Bootstraps the initial workspace on app startup (or restores current live state
+   * if the renderer reloaded while main kept running). Deduplicates concurrent calls.
    */
-  async openFolder(): Promise<WorkspaceSnapshot | null> {
+  async bootstrapWorkspace(): Promise<BootstrapWorkspaceResult> {
+    this.assertNotDisposed();
+
+    if (!this.registry) {
+      return {
+        workspace: this.currentSnapshot(),
+        openFile: this.workspaceState?.activeFile ?? null,
+        registry: this.getRegistrySnapshot(),
+        notice: null,
+      };
+    }
+
+    if (this.bootstrapPromise) {
+      return this.bootstrapPromise;
+    }
+
+    if (this.hasBootstrapped) {
+      return {
+        workspace: this.currentSnapshot(),
+        openFile: this.workspaceState?.activeFile ?? null,
+        registry: this.getRegistrySnapshot(),
+        notice: null,
+      };
+    }
+
+    const task = this.bootstrapWorkspaceInternal().finally(() => {
+      if (this.bootstrapPromise === task) {
+        this.bootstrapPromise = null;
+      }
+    });
+    this.bootstrapPromise = task;
+    return task;
+  }
+
+  /** Lists all registered workspaces with live on-disk existence status re-verified. */
+  listWorkspaces(): WorkspaceRegistrySnapshot {
+    return this.getRegistrySnapshot();
+  }
+
+  /** Prompts the user to pick a directory via the injected OS dialog without opening it. */
+  async pickFolder(): Promise<string | null> {
     this.assertNotDisposed();
     if (!this.pickFolderFn) {
       throw new Error("Folder picker is not configured");
     }
+    return this.pickFolderFn();
+  }
 
-    const selectedPath = await this.pickFolderFn();
+  /**
+   * Prompts the user to select a folder via the injected dialog callback and opens it.
+   * Returns `null` without disturbing the current workspace if the dialog is cancelled.
+   */
+  async openFolder(): Promise<WorkspaceSnapshot | null> {
+    const selectedPath = await this.pickFolder();
     if (!selectedPath) {
       return null;
     }
 
-    return this.openWorkspace(selectedPath);
+    return this.openFolderPath(selectedPath);
+  }
+
+  /**
+   * Opens an existing local folder path, deduplicating against already-registered
+   * workspaces when a registry is configured. No-ops cleanly if already active.
+   */
+  async openFolderPath(folderPath: string): Promise<WorkspaceSnapshot> {
+    this.assertNotDisposed();
+
+    if (this.workspaceState && isSameWorkspacePath(this.workspaceState.root, folderPath)) {
+      return this.currentSnapshot()!;
+    }
+
+    if (!this.registry) {
+      return this.openWorkspace(folderPath);
+    }
+
+    const { entry } = this.registry.registerFolder(folderPath);
+    const snapshot = await this.mountWorkspace(entry.path, {
+      id: entry.id,
+      name: entry.name,
+      kind: entry.kind,
+    });
+    this.pushWorkspacesUpdated();
+    return snapshot;
+  }
+
+  /**
+   * Creates a new empty Saphren-managed workspace directory, registers it,
+   * and switches the active workspace to it.
+   */
+  async createWorkspace(input: CreateWorkspaceInput): Promise<WorkspaceSnapshot> {
+    this.assertNotDisposed();
+    const registry = this.requireRegistry();
+
+    const { entry } = registry.createManagedWorkspace(input.name, input.parentDir);
+    const snapshot = await this.mountWorkspace(entry.path, {
+      id: entry.id,
+      name: entry.name,
+      kind: entry.kind,
+    });
+    this.pushWorkspacesUpdated();
+    return snapshot;
+  }
+
+  /**
+   * Switches the active workspace to registered entry `id`.
+   * Returns the current snapshot immediately without teardown if `id` is already active.
+   */
+  async switchWorkspace(id: string): Promise<WorkspaceSnapshot> {
+    this.assertNotDisposed();
+    const registry = this.requireRegistry();
+
+    if (this.activeWorkspaceMeta?.id === id && this.workspaceState !== null) {
+      return this.currentSnapshot()!;
+    }
+
+    let entry;
+    try {
+      entry = registry.activateWorkspace(id).entry;
+    } catch (err) {
+      // Refresh registry state so missing folders immediately reflect as unavailable in the UI.
+      this.pushWorkspacesUpdated();
+      throw err;
+    }
+
+    const snapshot = await this.mountWorkspace(entry.path, {
+      id: entry.id,
+      name: entry.name,
+      kind: entry.kind,
+    });
+    this.pushWorkspacesUpdated();
+    return snapshot;
+  }
+
+  /**
+   * Removes workspace `id` from the registry without deleting files on disk.
+   * When removing the active workspace, stops the watcher, clears active MCP state,
+   * and falls back to the next valid workspace (or empty state if none remain).
+   */
+  async removeWorkspace(id: string): Promise<RemoveWorkspaceResult> {
+    this.assertNotDisposed();
+    const registry = this.requireRegistry();
+
+    const currentActiveId = this.activeWorkspaceMeta?.id ?? null;
+    const removal = registry.removeWorkspace(id, currentActiveId);
+
+    if (!removal.removed) {
+      return {
+        removedId: id,
+        wasActive: false,
+        activeWorkspace: this.currentSnapshot(),
+        registry: removal.snapshot,
+      };
+    }
+
+    if (removal.wasActive) {
+      await this.teardownActiveWorkspace();
+
+      if (removal.nextValid) {
+        try {
+          await this.mountWorkspace(removal.nextValid.path, {
+            id: removal.nextValid.id,
+            name: removal.nextValid.name,
+            kind: removal.nextValid.kind,
+          });
+        } catch {
+          this.emit(IPC_CHANNELS.EVENT_TREE_UPDATED, { files: [] });
+          this.emit(IPC_CHANNELS.EVENT_PROPOSALS_UPDATED, []);
+        }
+      } else {
+        this.emit(IPC_CHANNELS.EVENT_TREE_UPDATED, { files: [] });
+        this.emit(IPC_CHANNELS.EVENT_PROPOSALS_UPDATED, []);
+      }
+    }
+
+    const snapshot = this.getRegistrySnapshot();
+    this.emit(IPC_CHANNELS.EVENT_WORKSPACES_UPDATED, snapshot);
+
+    return {
+      removedId: id,
+      wasActive: removal.wasActive,
+      activeWorkspace: this.currentSnapshot(),
+      registry: snapshot,
+    };
+  }
+
+  /** Reveals a registered workspace folder in the OS file manager by its trusted registry ID. */
+  async revealWorkspace(id: string): Promise<boolean> {
+    this.assertNotDisposed();
+    const registry = this.requireRegistry();
+    const entry = registry.getWorkspace(id);
+    if (!entry || !entry.exists) {
+      this.pushWorkspacesUpdated();
+      return false;
+    }
+    if (!this.revealPathFn) {
+      return false;
+    }
+    await this.revealPathFn(entry.path);
+    return true;
   }
 
   /**
@@ -167,24 +379,77 @@ export class AppController {
    */
   async openWorkspace(folderPath: string): Promise<WorkspaceSnapshot> {
     this.assertNotDisposed();
+    return this.mountWorkspace(folderPath);
+  }
 
+  private async bootstrapWorkspaceInternal(): Promise<BootstrapWorkspaceResult> {
+    const registry = this.requireRegistry();
+    const plan = registry.bootstrap();
+
+    let workspace: WorkspaceSnapshot | null = null;
+    let openFile: OpenFileBuffer | null = null;
+    let notice = plan.notice;
+
+    if (plan.target) {
+      try {
+        workspace = await this.mountWorkspace(plan.target.path, {
+          id: plan.target.id,
+          name: plan.target.name,
+          kind: plan.target.kind,
+        });
+        if (plan.openInitialFile && this.workspaceState) {
+          try {
+            openFile = this.workspaceState.openFile(plan.openInitialFile);
+          } catch {
+            // If Welcome.md was deleted concurrently, keep the workspace open cleanly.
+            openFile = null;
+          }
+        }
+      } catch (err) {
+        const detail = err instanceof Error ? err.message : String(err);
+        notice = notice ?? `Could not open workspace "${plan.target.name}": ${detail}`;
+      }
+    }
+
+    this.hasBootstrapped = true;
+
+    const snapshot = this.getRegistrySnapshot();
+    this.emit(IPC_CHANNELS.EVENT_WORKSPACES_UPDATED, snapshot);
+
+    return {
+      workspace,
+      openFile,
+      registry: snapshot,
+      notice,
+    };
+  }
+
+  private async mountWorkspace(
+    folderPath: string,
+    meta?: ActiveWorkspaceMeta,
+  ): Promise<WorkspaceSnapshot> {
     // Validate the target root before tearing down any currently open workspace.
     const nextState = WorkspaceState.open(folderPath);
     const generation = ++this.workspaceGeneration;
 
+    // Clear active state before awaiting watcher teardown so in-flight MCP calls
+    // receive NoWorkspaceOpen rather than reading or proposing against stale state.
+    this.workspaceState = null;
+    this.activeWorkspaceMeta = null;
     await this.stopWatcher();
 
     if (this.disposed) {
       throw new Error("AppController has been disposed");
     }
     if (generation !== this.workspaceGeneration) {
-      return {
-        root: this.workspaceState?.root ?? nextState.root,
-        files: this.workspaceState?.listFiles() ?? [],
-      };
+      return (
+        this.currentSnapshot() ?? {
+          ...(meta ? { id: meta.id, name: meta.name, kind: meta.kind } : {}),
+          root: nextState.root,
+          files: [],
+        }
+      );
     }
-
-    this.workspaceState = nextState;
 
     const nextWatcher = this.createWatcherFn(nextState, this.watcherOptions);
     nextWatcher.on("workspace:tree-updated", (event) => {
@@ -222,6 +487,8 @@ export class AppController {
       }
       nextWatcher.removeAllListeners();
       await nextWatcher.stop().catch(() => {});
+      this.emit(IPC_CHANNELS.EVENT_TREE_UPDATED, { files: [] });
+      this.emit(IPC_CHANNELS.EVENT_PROPOSALS_UPDATED, []);
       throw err;
     }
 
@@ -231,20 +498,71 @@ export class AppController {
       if (this.disposed) {
         throw new Error("AppController has been disposed");
       }
-      return {
-        root: this.workspaceState?.root ?? nextState.root,
-        files: this.workspaceState?.listFiles() ?? [],
-      };
+      return (
+        this.currentSnapshot() ?? {
+          ...(meta ? { id: meta.id, name: meta.name, kind: meta.kind } : {}),
+          root: nextState.root,
+          files: [],
+        }
+      );
     }
+
+    this.workspaceState = nextState;
+    this.activeWorkspaceMeta = meta ?? null;
 
     const files = nextState.listFiles();
     this.emit(IPC_CHANNELS.EVENT_TREE_UPDATED, { files });
     this.emit(IPC_CHANNELS.EVENT_PROPOSALS_UPDATED, []);
 
     return {
+      ...(meta ? { id: meta.id, name: meta.name, kind: meta.kind } : {}),
       root: nextState.root,
       files,
     };
+  }
+
+  private async teardownActiveWorkspace(): Promise<void> {
+    this.workspaceGeneration += 1;
+    this.workspaceState = null;
+    this.activeWorkspaceMeta = null;
+    await this.stopWatcher();
+  }
+
+  private currentSnapshot(): WorkspaceSnapshot | null {
+    if (!this.workspaceState) {
+      return null;
+    }
+    const meta = this.activeWorkspaceMeta;
+    return {
+      ...(meta ? { id: meta.id, name: meta.name, kind: meta.kind } : {}),
+      root: this.workspaceState.root,
+      files: this.workspaceState.listFiles(),
+    };
+  }
+
+  private getRegistrySnapshot(): WorkspaceRegistrySnapshot {
+    if (!this.registry) {
+      return {
+        workspaces: [],
+        activeWorkspaceId: null,
+        defaultWorkspacesDir: "",
+      };
+    }
+    return this.registry.listWorkspaces(this.activeWorkspaceMeta?.id ?? null);
+  }
+
+  private pushWorkspacesUpdated(): void {
+    if (this.disposed || !this.registry) {
+      return;
+    }
+    this.emit(IPC_CHANNELS.EVENT_WORKSPACES_UPDATED, this.getRegistrySnapshot());
+  }
+
+  private requireRegistry(): WorkspaceRegistry {
+    if (!this.registry) {
+      throw new Error("WorkspaceRegistry is not configured");
+    }
+    return this.registry;
   }
 
   /** Lists all `.md` files in the active workspace, or `[]` when no folder is open. */
@@ -444,6 +762,7 @@ export class AppController {
     this.disposePromise = (async () => {
       await Promise.all([this.stopWatcher(), this.stopMcpInternal(false)]);
       this.workspaceState = null;
+      this.activeWorkspaceMeta = null;
     })();
 
     return this.disposePromise;
