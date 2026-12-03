@@ -7,6 +7,7 @@ import {
 import { DiffView } from "./components/DiffView";
 import { EmptyWorkspace } from "./components/EmptyWorkspace";
 import { MarkdownEditor } from "./components/MarkdownEditor";
+import { NewWorkspaceModal } from "./components/NewWorkspaceModal";
 import { ProposalBanner } from "./components/ProposalBanner";
 import { Sidebar } from "./components/Sidebar";
 import { StatusBar } from "./components/StatusBar";
@@ -35,6 +36,7 @@ export default function App() {
   const [cursor, setCursor] = useState<CursorPosition>({ line: 1, column: 1 });
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [selectedFolderPath, setSelectedFolderPath] = useState<string | null>(null);
+  const [newWorkspaceModalOpen, setNewWorkspaceModalOpen] = useState(false);
   const [editorMode, setEditorMode] = useState<EditorMode>(loadInitialEditorMode);
 
   useEffect(() => {
@@ -76,7 +78,7 @@ export default function App() {
   // Cmd/Ctrl+Enter & Backspace in diff view.
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (unsavedSwitchGuard) {
+      if (unsavedSwitchGuard || newWorkspaceModalOpen) {
         return;
       }
       const mod = event.metaKey || event.ctrlKey;
@@ -153,6 +155,7 @@ export default function App() {
     activeProposal,
     proposalViewMode,
     unsavedSwitchGuard,
+    newWorkspaceModalOpen,
     proposalBusy,
     openFolder,
     createFile,
@@ -172,6 +175,7 @@ export default function App() {
     <div className="relative flex h-screen w-screen flex-col overflow-hidden bg-surface text-text-primary">
       <Titlebar
         workspaceRoot={workspace.workspaceRoot}
+        workspaceName={workspace.activeWorkspaceName}
         openFile={workspace.openFile}
         pendingCount={workspace.proposals.length}
         conflictCount={workspace.staleConflicts.size}
@@ -186,6 +190,9 @@ export default function App() {
         {workspace.workspaceRoot && sidebarOpen && (
           <Sidebar
             workspaceRoot={workspace.workspaceRoot}
+            activeWorkspaceId={workspace.activeWorkspaceId}
+            activeWorkspaceName={workspace.activeWorkspaceName}
+            workspaces={workspace.workspaces}
             files={workspace.files}
             folders={workspace.folders}
             activePath={workspace.openFile?.path ?? null}
@@ -197,11 +204,33 @@ export default function App() {
             onCreateFile={(parentDir) => workspace.createFile(parentDir)}
             onCreateFolder={(parentDir) => workspace.createFolder(parentDir)}
             onRenameFolder={workspace.renameFolder}
+            onRefreshWorkspaces={() => void workspace.refreshWorkspaces()}
+            onSwitchWorkspace={(id) => void workspace.switchWorkspace(id)}
+            onNewWorkspace={() => setNewWorkspaceModalOpen(true)}
             onOpenFolder={() => void workspace.openFolder()}
+            onRevealWorkspace={(id) => void workspace.revealWorkspace(id)}
+            onRemoveWorkspace={(id) => void workspace.removeWorkspace(id)}
           />
         )}
 
         <main className="flex min-h-0 min-w-0 grow flex-col bg-surface">
+          {workspace.workspaceNotice && (
+            <div
+              role="status"
+              className="flex shrink-0 items-center justify-between gap-3 border-b border-border bg-conflict-bg px-4 py-2 text-xs/4 text-conflict-text sm:px-6"
+            >
+              <span>{workspace.workspaceNotice}</span>
+              <button
+                type="button"
+                onClick={workspace.dismissWorkspaceNotice}
+                aria-label="Dismiss notice"
+                className="rounded px-1.5 py-0.5 text-conflict-title transition-colors duration-150 hover:bg-surface-hover"
+              >
+                ×
+              </button>
+            </div>
+          )}
+
           {workspace.errorMessage && (
             <div
               role="alert"
@@ -278,8 +307,16 @@ export default function App() {
                 onOpenExternalLink={handleOpenExternalLink}
               />
             )
+          ) : workspace.bootstrapping ? (
+            <div className="flex min-h-0 grow bg-surface" />
           ) : !workspace.workspaceRoot ? (
-            <EmptyWorkspace onOpenFolder={() => void workspace.openFolder()} />
+            <EmptyWorkspace
+              workspaces={workspace.workspaces}
+              onNewWorkspace={() => setNewWorkspaceModalOpen(true)}
+              onOpenFolder={() => void workspace.openFolder()}
+              onSwitchWorkspace={(id) => void workspace.switchWorkspace(id)}
+              onRemoveWorkspace={(id) => void workspace.removeWorkspace(id)}
+            />
           ) : (
             <div className="flex min-h-0 grow flex-col items-center justify-center px-8 text-center">
               <p className="text-sm text-text-secondary">
@@ -313,10 +350,19 @@ export default function App() {
         onToggleEditorMode={toggleEditorMode}
       />
 
-      {workspace.unsavedSwitchGuard && workspace.openFile && (
+      {newWorkspaceModalOpen && (
+        <NewWorkspaceModal
+          defaultWorkspacesDir={workspace.defaultWorkspacesDir}
+          onPickLocation={workspace.pickFolderLocation}
+          onCreate={workspace.createWorkspace}
+          onClose={() => setNewWorkspaceModalOpen(false)}
+        />
+      )}
+
+      {workspace.unsavedSwitchGuard && (
         <UnsavedChangesDialog
-          activePath={workspace.openFile.path}
           guard={workspace.unsavedSwitchGuard}
+          activePath={workspace.openFile?.path ?? null}
           onCancel={workspace.cancelUnsavedSwitch}
           onDiscard={() => void workspace.confirmDiscardAndSwitch()}
           onSaveAndSwitch={() => void workspace.confirmSaveAndSwitch()}

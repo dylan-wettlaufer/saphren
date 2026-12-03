@@ -2,6 +2,8 @@
 export type WorkspaceErrorCode =
   | "PathOutsideRoot"
   | "InvalidWorkspaceRoot"
+  | "InvalidWorkspaceName"
+  | "WorkspaceNotFound"
   | "UnsupportedFileType"
   | "NotFound"
   | "NotADirectory"
@@ -47,6 +49,23 @@ export class WorkspaceError extends Error {
       targetPath,
       `invalid workspace root '${targetPath}': ${reason}`,
       { reason },
+    );
+  }
+
+  static invalidWorkspaceName(name: string, reason: string): WorkspaceError {
+    return new WorkspaceError(
+      "InvalidWorkspaceName",
+      name,
+      `invalid workspace name '${name}': ${reason}`,
+      { reason },
+    );
+  }
+
+  static workspaceNotFound(workspaceId: string): WorkspaceError {
+    return new WorkspaceError(
+      "WorkspaceNotFound",
+      workspaceId,
+      `workspace not found: ${workspaceId}`,
     );
   }
 

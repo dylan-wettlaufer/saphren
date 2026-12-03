@@ -4,7 +4,10 @@ import type {
   McpStatus,
   OpenFileBuffer,
   PendingChange,
+  WorkspaceListItem,
+  WorkspaceSnapshot,
 } from "@shared/ipc";
+import type { CreateWorkspaceOutcome } from "../components/NewWorkspaceModal";
 import type {
   AcceptAllNotice,
   ExternalConflictState,
@@ -12,6 +15,7 @@ import type {
   StaleProposalConflict,
   UnsavedSwitchGuard,
 } from "../types";
+import { formatWorkspaceRoot } from "../utils/file-tree";
 
 const INITIAL_MCP_STATUS: McpStatus = {
   running: false,
@@ -37,6 +41,15 @@ function isUnsavedChangesError(err: unknown): boolean {
   return /unsaved changes|UnsavedChanges/i.test(getErrorMessage(err));
 }
 
+function isSameDisplayPath(a: string | null, b: string): boolean {
+  if (!a) {
+    return false;
+  }
+  const cleanA = a.replace(/[\\/]+$/, "");
+  const cleanB = b.replace(/[\\/]+$/, "");
+  return cleanA === cleanB;
+}
+
 export interface RenameFileOutcome {
   readonly ok: boolean;
   readonly error?: string;
@@ -50,7 +63,14 @@ export interface RenameFolderOutcome {
 
 export interface UseWorkspaceResult {
   appInfo: AppInfo | null;
+  bootstrapping: boolean;
   workspaceRoot: string | null;
+  activeWorkspaceId: string | null;
+  activeWorkspaceName: string | null;
+  workspaces: readonly WorkspaceListItem[];
+  defaultWorkspacesDir: string;
+  workspaceNotice: string | null;
+  dismissWorkspaceNotice: () => void;
   files: readonly string[];
   folders: readonly string[];
   openFile: OpenFileBuffer | null;
@@ -76,6 +96,12 @@ export interface UseWorkspaceResult {
   proposalBusy: boolean;
   errorMessage: string | null;
   clearError: () => void;
+  refreshWorkspaces: () => Promise<void>;
+  switchWorkspace: (id: string) => Promise<void>;
+  createWorkspace: (name: string, parentDir?: string) => Promise<CreateWorkspaceOutcome>;
+  removeWorkspace: (id: string) => Promise<void>;
+  revealWorkspace: (id: string) => Promise<void>;
+  pickFolderLocation: () => Promise<string | null>;
   openFolder: () => Promise<void>;
   selectFile: (relPath: string, options?: { discardDirty?: boolean }) => Promise<void>;
   createFile: (parentDir?: string, options?: { discardDirty?: boolean }) => Promise<string | null>;
@@ -99,7 +125,13 @@ export interface UseWorkspaceResult {
  */
 export function useWorkspace(): UseWorkspaceResult {
   const [appInfo, setAppInfo] = useState<AppInfo | null>(null);
+  const [bootstrapping, setBootstrapping] = useState(true);
   const [workspaceRoot, setWorkspaceRoot] = useState<string | null>(null);
+  const [activeWorkspaceId, setActiveWorkspaceId] = useState<string | null>(null);
+  const [activeWorkspaceName, setActiveWorkspaceName] = useState<string | null>(null);
+  const [workspaces, setWorkspaces] = useState<readonly WorkspaceListItem[]>([]);
+  const [defaultWorkspacesDir, setDefaultWorkspacesDir] = useState("");
+  const [workspaceNotice, setWorkspaceNotice] = useState<string | null>(null);
   const [files, setFiles] = useState<readonly string[]>([]);
   const [folders, setFolders] = useState<readonly string[]>([]);
   const [openFile, setOpenFile] = useState<OpenFileBuffer | null>(null);
@@ -121,6 +153,15 @@ export function useWorkspace(): UseWorkspaceResult {
 
   const openFileRef = useRef<OpenFileBuffer | null>(null);
   openFileRef.current = openFile;
+
+  const workspaceRootRef = useRef<string | null>(null);
+  workspaceRootRef.current = workspaceRoot;
+
+  const activeWorkspaceIdRef = useRef<string | null>(null);
+  activeWorkspaceIdRef.current = activeWorkspaceId;
+
+  const workspacesRef = useRef<readonly WorkspaceListItem[]>([]);
+  workspacesRef.current = workspaces;
 
   const filesRef = useRef<readonly string[]>([]);
   filesRef.current = files;
@@ -165,10 +206,38 @@ export function useWorkspace(): UseWorkspaceResult {
     return staleConflicts.get(activeProposal.id) ?? null;
   }, [activeProposal, staleConflicts]);
 
+  const applyWorkspaceSnapshot = useCallback(
+    (snapshot: WorkspaceSnapshot | null, initialOpenFile: OpenFileBuffer | null = null) => {
+      bufferSyncSeqRef.current += 1;
+      lastSeenProposalIdForActiveRef.current = null;
+      setWorkspaceRoot(snapshot?.root ?? null);
+      setActiveWorkspaceId(snapshot?.id ?? null);
+      setActiveWorkspaceName(
+        snapshot ? (snapshot.name ?? formatWorkspaceRoot(snapshot.root).name) : null,
+      );
+      setFiles(snapshot?.files ?? []);
+      setFolders(snapshot?.folders ?? []);
+      setOpenFile(initialOpenFile);
+      setDocumentId((id) => id + 1);
+      setAutoFocusTitle(false);
+      setReloadVersion((v) => v + 1);
+      setExternalConflict(null);
+      setStaleConflicts(new Map());
+      setAcceptAllNotice(null);
+      setUnsavedSwitchGuard(null);
+      setProposalViewMode("diff");
+      if (!snapshot) {
+        setProposals([]);
+      }
+    },
+    [],
+  );
+
   // Initial bootstrap + IPC event subscriptions.
   useEffect(() => {
     const api = window.saphren;
     if (!api) {
+      setBootstrapping(false);
       return;
     }
 
@@ -182,6 +251,42 @@ export function useWorkspace(): UseWorkspaceResult {
       if (!cancelled) {
         setMcpStatus(status);
       }
+    });
+
+    void api.workspace
+      .bootstrap()
+      .then(async (result) => {
+        if (cancelled) {
+          return;
+        }
+        setWorkspaces(result.registry.workspaces);
+        setDefaultWorkspacesDir(result.registry.defaultWorkspacesDir);
+        applyWorkspaceSnapshot(result.workspace, result.openFile);
+        if (result.notice) {
+          setWorkspaceNotice(result.notice);
+        }
+        if (result.workspace) {
+          const currentProposals = await api.proposals.list();
+          if (!cancelled) {
+            setProposals(currentProposals);
+          }
+        }
+      })
+      .catch((err) => {
+        if (!cancelled) {
+          setErrorMessage(getErrorMessage(err));
+        }
+      })
+      .finally(() => {
+        if (!cancelled) {
+          setBootstrapping(false);
+        }
+      });
+
+    const unsubWorkspaces = api.onWorkspacesUpdated((snapshot) => {
+      setWorkspaces(snapshot.workspaces);
+      setDefaultWorkspacesDir(snapshot.defaultWorkspacesDir);
+      setActiveWorkspaceId(snapshot.activeWorkspaceId);
     });
 
     const unsubTree = api.onTreeUpdated((event) => {
@@ -263,13 +368,151 @@ export function useWorkspace(): UseWorkspaceResult {
 
     return () => {
       cancelled = true;
+      unsubWorkspaces();
       unsubTree();
       unsubReloaded();
       unsubExternalConflict();
       unsubProposals();
       unsubMcp();
     };
+  }, [applyWorkspaceSnapshot]);
+
+  const checkWorkspaceTransitionGuard = useCallback(() => {
+    const hasDirtyFile = Boolean(openFileRef.current?.isDirty);
+    const pendingProposalCount = proposalsRef.current.length;
+    return {
+      needsGuard: hasDirtyFile || pendingProposalCount > 0,
+      hasDirtyFile,
+      pendingProposalCount,
+    };
   }, []);
+
+  const refreshWorkspaces = useCallback(async () => {
+    const api = window.saphren;
+    if (!api) {
+      return;
+    }
+    try {
+      const snapshot = await api.workspace.list();
+      setWorkspaces(snapshot.workspaces);
+      setDefaultWorkspacesDir(snapshot.defaultWorkspacesDir);
+      setActiveWorkspaceId(snapshot.activeWorkspaceId);
+    } catch (err) {
+      setErrorMessage(getErrorMessage(err));
+    }
+  }, []);
+
+  const executeSwitchWorkspace = useCallback(
+    async (id: string) => {
+      const api = window.saphren;
+      if (!api) {
+        return;
+      }
+      setErrorMessage(null);
+      setWorkspaceNotice(null);
+      try {
+        const snapshot = await api.workspace.switch(id);
+        applyWorkspaceSnapshot(snapshot);
+        const currentProposals = await api.proposals.list();
+        setProposals(currentProposals);
+      } catch (err) {
+        setErrorMessage(getErrorMessage(err));
+      }
+    },
+    [applyWorkspaceSnapshot],
+  );
+
+  const executeOpenFolderPath = useCallback(
+    async (folderPath: string) => {
+      const api = window.saphren;
+      if (!api) {
+        return;
+      }
+      setErrorMessage(null);
+      setWorkspaceNotice(null);
+      try {
+        const snapshot = await api.workspace.openFolderPath(folderPath);
+        applyWorkspaceSnapshot(snapshot);
+        const currentProposals = await api.proposals.list();
+        setProposals(currentProposals);
+      } catch (err) {
+        setErrorMessage(getErrorMessage(err));
+      }
+    },
+    [applyWorkspaceSnapshot],
+  );
+
+  const executeCreateWorkspace = useCallback(
+    async (name: string, parentDir?: string): Promise<CreateWorkspaceOutcome> => {
+      const api = window.saphren;
+      if (!api) {
+        return { ok: false, error: "Workspace API is unavailable." };
+      }
+      setErrorMessage(null);
+      setWorkspaceNotice(null);
+      try {
+        const snapshot = await api.workspace.create({ name, parentDir });
+        applyWorkspaceSnapshot(snapshot);
+        const currentProposals = await api.proposals.list();
+        setProposals(currentProposals);
+        return { ok: true };
+      } catch (err) {
+        return { ok: false, error: getErrorMessage(err) };
+      }
+    },
+    [applyWorkspaceSnapshot],
+  );
+
+  const executeRemoveWorkspace = useCallback(
+    async (id: string) => {
+      const api = window.saphren;
+      if (!api) {
+        return;
+      }
+      setErrorMessage(null);
+      try {
+        const result = await api.workspace.remove(id);
+        setWorkspaces(result.registry.workspaces);
+        setDefaultWorkspacesDir(result.registry.defaultWorkspacesDir);
+        setActiveWorkspaceId(result.registry.activeWorkspaceId);
+        if (result.wasActive) {
+          applyWorkspaceSnapshot(result.activeWorkspace);
+          if (result.activeWorkspace) {
+            const currentProposals = await api.proposals.list();
+            setProposals(currentProposals);
+          }
+        }
+      } catch (err) {
+        setErrorMessage(getErrorMessage(err));
+      }
+    },
+    [applyWorkspaceSnapshot],
+  );
+
+  const switchWorkspace = useCallback(
+    async (id: string) => {
+      if (inFlightRenamePromiseRef.current) {
+        await inFlightRenamePromiseRef.current.promise;
+      }
+      if (id === activeWorkspaceIdRef.current) {
+        return;
+      }
+      const target = workspacesRef.current.find((w) => w.id === id);
+      const { needsGuard, hasDirtyFile, pendingProposalCount } = checkWorkspaceTransitionGuard();
+      if (needsGuard) {
+        setUnsavedSwitchGuard({
+          kind: "workspace-switch",
+          workspaceId: id,
+          targetLabel: target?.name ?? "selected workspace",
+          hasDirtyFile,
+          pendingProposalCount,
+        });
+        return;
+      }
+      await executeSwitchWorkspace(id);
+    },
+    [checkWorkspaceTransitionGuard, executeSwitchWorkspace],
+  );
 
   const openFolder = useCallback(async () => {
     const api = window.saphren;
@@ -281,28 +524,102 @@ export function useWorkspace(): UseWorkspaceResult {
     }
     setErrorMessage(null);
     try {
-      const snapshot = await api.workspace.openFolder();
-      if (!snapshot) {
+      const selectedPath = await api.workspace.pickFolder();
+      if (!selectedPath) {
         return;
       }
-      bufferSyncSeqRef.current += 1;
-      lastSeenProposalIdForActiveRef.current = null;
-      setWorkspaceRoot(snapshot.root);
-      setFiles(snapshot.files);
-      setFolders(snapshot.folders);
-      setOpenFile(null);
-      setDocumentId((id) => id + 1);
-      setAutoFocusTitle(false);
-      setReloadVersion((v) => v + 1);
-      setExternalConflict(null);
-      setStaleConflicts(new Map());
-      setAcceptAllNotice(null);
-      setUnsavedSwitchGuard(null);
-      setProposalViewMode("diff");
-      const currentProposals = await api.proposals.list();
-      setProposals(currentProposals);
+      if (isSameDisplayPath(workspaceRootRef.current, selectedPath)) {
+        return;
+      }
+      const { needsGuard, hasDirtyFile, pendingProposalCount } = checkWorkspaceTransitionGuard();
+      if (needsGuard) {
+        setUnsavedSwitchGuard({
+          kind: "workspace-open-folder",
+          folderPath: selectedPath,
+          targetLabel: formatWorkspaceRoot(selectedPath).name,
+          hasDirtyFile,
+          pendingProposalCount,
+        });
+        return;
+      }
+      await executeOpenFolderPath(selectedPath);
     } catch (err) {
       setErrorMessage(getErrorMessage(err));
+    }
+  }, [checkWorkspaceTransitionGuard, executeOpenFolderPath]);
+
+  const createWorkspace = useCallback(
+    async (name: string, parentDir?: string): Promise<CreateWorkspaceOutcome> => {
+      if (inFlightRenamePromiseRef.current) {
+        await inFlightRenamePromiseRef.current.promise;
+      }
+      const { needsGuard, hasDirtyFile, pendingProposalCount } = checkWorkspaceTransitionGuard();
+      if (needsGuard) {
+        setUnsavedSwitchGuard({
+          kind: "workspace-create",
+          name,
+          parentDir,
+          targetLabel: name,
+          hasDirtyFile,
+          pendingProposalCount,
+        });
+        return { ok: false, guarded: true };
+      }
+      return executeCreateWorkspace(name, parentDir);
+    },
+    [checkWorkspaceTransitionGuard, executeCreateWorkspace],
+  );
+
+  const removeWorkspace = useCallback(
+    async (id: string) => {
+      if (inFlightRenamePromiseRef.current) {
+        await inFlightRenamePromiseRef.current.promise;
+      }
+      const isActive = id === activeWorkspaceIdRef.current;
+      if (isActive) {
+        const { needsGuard, hasDirtyFile, pendingProposalCount } = checkWorkspaceTransitionGuard();
+        if (needsGuard) {
+          const target = workspacesRef.current.find((w) => w.id === id);
+          setUnsavedSwitchGuard({
+            kind: "workspace-remove",
+            workspaceId: id,
+            targetLabel: target?.name ?? activeWorkspaceName ?? "current workspace",
+            hasDirtyFile,
+            pendingProposalCount,
+          });
+          return;
+        }
+      }
+      await executeRemoveWorkspace(id);
+    },
+    [activeWorkspaceName, checkWorkspaceTransitionGuard, executeRemoveWorkspace],
+  );
+
+  const revealWorkspace = useCallback(async (id: string) => {
+    const api = window.saphren;
+    if (!api) {
+      return;
+    }
+    try {
+      const revealed = await api.workspace.reveal(id);
+      if (!revealed) {
+        setErrorMessage("Workspace folder could not be found on disk.");
+      }
+    } catch (err) {
+      setErrorMessage(getErrorMessage(err));
+    }
+  }, []);
+
+  const pickFolderLocation = useCallback(async (): Promise<string | null> => {
+    const api = window.saphren;
+    if (!api) {
+      return null;
+    }
+    try {
+      return await api.workspace.pickFolder();
+    } catch (err) {
+      setErrorMessage(getErrorMessage(err));
+      return null;
     }
   }, []);
 
@@ -329,7 +646,7 @@ export function useWorkspace(): UseWorkspaceResult {
         return;
       }
       if (current && current.isDirty && !options?.discardDirty) {
-        setUnsavedSwitchGuard({ kind: "open-file", targetPath });
+        setUnsavedSwitchGuard({ kind: "file", targetPath });
         return;
       }
 
@@ -351,7 +668,7 @@ export function useWorkspace(): UseWorkspaceResult {
         setProposalViewMode("diff");
       } catch (err) {
         if (isUnsavedChangesError(err)) {
-          setUnsavedSwitchGuard({ kind: "open-file", targetPath });
+          setUnsavedSwitchGuard({ kind: "file", targetPath });
           return;
         }
         setErrorMessage(getErrorMessage(err));
@@ -729,18 +1046,51 @@ export function useWorkspace(): UseWorkspaceResult {
     setUnsavedSwitchGuard(null);
   }, []);
 
+  const runGuardedTransition = useCallback(
+    async (guard: UnsavedSwitchGuard, discardDirtyForFile: boolean) => {
+      switch (guard.kind) {
+        case "file":
+          await selectFile(guard.targetPath, discardDirtyForFile ? { discardDirty: true } : undefined);
+          return;
+        case "create-file":
+          await createFile(guard.parentDir, discardDirtyForFile ? { discardDirty: true } : undefined);
+          return;
+        case "workspace-switch":
+          await executeSwitchWorkspace(guard.workspaceId);
+          return;
+        case "workspace-open-folder":
+          await executeOpenFolderPath(guard.folderPath);
+          return;
+        case "workspace-create": {
+          const outcome = await executeCreateWorkspace(guard.name, guard.parentDir);
+          if (!outcome.ok && outcome.error) {
+            setErrorMessage(outcome.error);
+          }
+          return;
+        }
+        case "workspace-remove":
+          await executeRemoveWorkspace(guard.workspaceId);
+          return;
+      }
+    },
+    [
+      selectFile,
+      createFile,
+      executeSwitchWorkspace,
+      executeOpenFolderPath,
+      executeCreateWorkspace,
+      executeRemoveWorkspace,
+    ],
+  );
+
   const confirmDiscardAndSwitch = useCallback(async () => {
     const guard = unsavedSwitchGuard;
     setUnsavedSwitchGuard(null);
     if (!guard) {
       return;
     }
-    if (guard.kind === "create-file") {
-      await createFile(guard.parentDir, { discardDirty: true });
-    } else {
-      await selectFile(guard.targetPath, { discardDirty: true });
-    }
-  }, [unsavedSwitchGuard, createFile, selectFile]);
+    await runGuardedTransition(guard, true);
+  }, [unsavedSwitchGuard, runGuardedTransition]);
 
   const confirmSaveAndSwitch = useCallback(async () => {
     const guard = unsavedSwitchGuard;
@@ -749,15 +1099,10 @@ export function useWorkspace(): UseWorkspaceResult {
       return;
     }
     const saved = await saveFile();
-    if (!saved) {
-      return;
+    if (saved) {
+      await runGuardedTransition(guard, false);
     }
-    if (guard.kind === "create-file") {
-      await createFile(guard.parentDir);
-    } else {
-      await selectFile(guard.targetPath);
-    }
-  }, [unsavedSwitchGuard, saveFile, createFile, selectFile]);
+  }, [unsavedSwitchGuard, saveFile, runGuardedTransition]);
 
   const acceptProposal = useCallback(async (id: string, force = false) => {
     const api = window.saphren;
@@ -939,13 +1284,24 @@ export function useWorkspace(): UseWorkspaceResult {
     setAcceptAllNotice(null);
   }, []);
 
+  const dismissWorkspaceNotice = useCallback(() => {
+    setWorkspaceNotice(null);
+  }, []);
+
   const clearError = useCallback(() => {
     setErrorMessage(null);
   }, []);
 
   return {
     appInfo,
+    bootstrapping,
     workspaceRoot,
+    activeWorkspaceId,
+    activeWorkspaceName,
+    workspaces,
+    defaultWorkspacesDir,
+    workspaceNotice,
+    dismissWorkspaceNotice,
     files,
     folders,
     openFile,
@@ -971,6 +1327,12 @@ export function useWorkspace(): UseWorkspaceResult {
     proposalBusy,
     errorMessage,
     clearError,
+    refreshWorkspaces,
+    switchWorkspace,
+    createWorkspace,
+    removeWorkspace,
+    revealWorkspace,
+    pickFolderLocation,
     openFolder,
     selectFile,
     createFile,

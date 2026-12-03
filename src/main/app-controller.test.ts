@@ -4,7 +4,7 @@ import * as path from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { hashContent } from "@core/index";
+import { hashContent, WELCOME_FILE_NAME, WorkspaceRegistry } from "@core/index";
 import {
   IPC_CHANNELS,
   type IpcEventChannel,
@@ -14,7 +14,7 @@ import {
   type PendingChange,
   type TreeUpdatedEvent,
 } from "@shared/ipc";
-import { AppController } from "./app-controller";
+import { AppController, type AppControllerOptions, type ControllerWatcher } from "./app-controller";
 
 interface EmittedEvent<K extends IpcEventChannel = IpcEventChannel> {
   channel: K;
@@ -107,10 +107,16 @@ describe("AppController", () => {
 
   function createController(options?: {
     pickFolder?: () => Promise<string | null>;
+    revealPath?: (targetPath: string) => void | Promise<void>;
+    registry?: WorkspaceRegistry;
+    createWatcher?: AppControllerOptions["createWatcher"];
   }): { controller: AppController; events: EmittedEvent[] } {
     const events: EmittedEvent[] = [];
     const controller = new AppController({
       pickFolder: options?.pickFolder,
+      revealPath: options?.revealPath,
+      registry: options?.registry,
+      createWatcher: options?.createWatcher,
       emit: (channel, payload) => {
         events.push({ channel, payload });
       },
@@ -577,5 +583,160 @@ describe("AppController", () => {
       await conn.client.callTool({ name: "list_files", arguments: {} }),
     );
     expect(listed.files).toEqual(["Projects/Untitled 1.md", "Projects/Untitled.md"]);
+  });
+
+  it("bootstraps default workspace, no-ops on same workspace, deduplicates folders, and handles removal with MCP", async () => {
+    const base = makeTempDir("saphren-ctrl-reg-");
+    tempDirs.push(base);
+    const registry = new WorkspaceRegistry({
+      registryFilePath: path.join(base, "userData", "workspaces.json"),
+      defaultWorkspacesDir: path.join(base, "Saphren"),
+    });
+    const revealedPaths: string[] = [];
+    const { controller } = createController({
+      registry,
+      revealPath: (targetPath) => {
+        revealedPaths.push(targetPath);
+      },
+    });
+
+    // Concurrent bootstrap calls (e.g. React StrictMode) share the same bootstrap lifecycle.
+    const [bootA, bootB] = await Promise.all([
+      controller.bootstrapWorkspace(),
+      controller.bootstrapWorkspace(),
+    ]);
+    expect(bootA.workspace?.name).toBe("Personal");
+    expect(bootA.openFile?.path).toBe(WELCOME_FILE_NAME);
+    expect(bootB.workspace?.id).toBe(bootA.workspace?.id);
+
+    const personalId = bootA.workspace!.id!;
+    const personalRoot = bootA.workspace!.root;
+    const personalWatcher = controller.getWatcher();
+    expect(personalWatcher?.isRunning).toBe(true);
+
+    // Edit Welcome.md without saving and confirm switching to the same workspace is a no-op.
+    controller.updateBuffer("# Unsaved draft\n");
+    const sameSwitch = await controller.switchWorkspace(personalId);
+    expect(sameSwitch.id).toBe(personalId);
+    expect(controller.getWatcher()).toBe(personalWatcher);
+    expect(controller.getWorkspaceState()?.activeFile?.isDirty).toBe(true);
+
+    // Opening a symlink pointing to the already-active workspace is also a clean no-op.
+    const symlinkPath = path.join(base, "personal-link");
+    fs.symlinkSync(personalRoot, symlinkPath);
+    const sameFolder = await controller.openFolderPath(symlinkPath);
+    expect(sameFolder.root).toBe(personalRoot);
+    expect(controller.getWatcher()).toBe(personalWatcher);
+    expect(controller.getWorkspaceState()?.activeFile?.isDirty).toBe(true);
+
+    // Reveal works for valid IDs and returns false for unknown IDs.
+    expect(await controller.revealWorkspace(personalId)).toBe(true);
+    expect(revealedPaths).toEqual([personalRoot]);
+    expect(await controller.revealWorkspace("non-existent-id")).toBe(false);
+
+    // Create a second managed workspace and connect an MCP client.
+    const workSnap = await controller.createWorkspace({ name: "Work" });
+    expect(workSnap.name).toBe("Work");
+    expect(workSnap.files).toEqual([]);
+    expect(personalWatcher?.isRunning).toBe(false);
+    const workId = workSnap.id!;
+
+    const mcpStatus = await controller.startMcp();
+    const conn = await connectMcpClient(mcpStatus);
+    clients.push(conn);
+
+    // Removing the active workspace (Work) falls back cleanly to Personal.
+    const removeWork = await controller.removeWorkspace(workId);
+    expect(removeWork.wasActive).toBe(true);
+    expect(removeWork.activeWorkspace?.id).toBe(personalId);
+    expect(fs.existsSync(workSnap.root)).toBe(true);
+
+    const mcpInPersonal = parseToolJson<{ files: string[] }>(
+      await conn.client.callTool({ name: "list_files", arguments: {} }),
+    );
+    expect(mcpInPersonal.files).toEqual([WELCOME_FILE_NAME]);
+
+    // Removing the last remaining active workspace enters empty state; MCP gets structured NoWorkspaceOpen.
+    const removePersonal = await controller.removeWorkspace(personalId);
+    expect(removePersonal.wasActive).toBe(true);
+    expect(removePersonal.activeWorkspace).toBeNull();
+    expect(controller.getWorkspaceState()).toBeNull();
+    expect(controller.getWatcher()).toBeNull();
+
+    const mcpWhenEmpty = await conn.client.callTool({ name: "list_files", arguments: {} });
+    expect(mcpWhenEmpty.isError).toBe(true);
+    const emptyText = (mcpWhenEmpty.content as Array<{ text?: string }>)[0]?.text ?? "";
+    expect(emptyText).toContain("NoWorkspaceOpen");
+  });
+
+  it("returns NoWorkspaceOpen to in-flight MCP requests while awaiting old watcher teardown mid-switch", async () => {
+    const folderA = createWorkspaceDir({ "a.md": "# A\n" });
+    const folderB = createWorkspaceDir({ "b.md": "# B\n" });
+
+    let releaseStop!: () => void;
+    let stopReached!: () => void;
+    const stopReachedPromise = new Promise<void>((resolve) => {
+      stopReached = resolve;
+    });
+
+    let watcherIndex = 0;
+    const { controller } = createController({
+      createWatcher: () => {
+        const idx = watcherIndex++;
+        let running = false;
+        const stub: ControllerWatcher = {
+          get isRunning() {
+            return running;
+          },
+          start: async () => {
+            running = true;
+          },
+          stop: async () => {
+            if (idx === 0) {
+              stopReached();
+              await new Promise<void>((resolve) => {
+                releaseStop = resolve;
+              });
+            }
+            running = false;
+          },
+          on: () => stub as unknown as ReturnType<ControllerWatcher["on"]>,
+          removeAllListeners: () =>
+            stub as unknown as ReturnType<ControllerWatcher["removeAllListeners"]>,
+          suppressRename: () => {},
+          clearSuppressedRename: () => {},
+          suppressFolderRename: () => {},
+          clearSuppressedFolderRename: () => {},
+        };
+        return stub;
+      },
+    });
+
+    await controller.openWorkspace(folderA);
+    const mcpStatus = await controller.startMcp();
+    const conn = await connectMcpClient(mcpStatus);
+    clients.push(conn);
+
+    // Begin switching to folderB; stop() pauses mid-teardown.
+    const switchPromise = controller.openWorkspace(folderB);
+    await stopReachedPromise;
+
+    // While teardown is in progress, MCP must receive NoWorkspaceOpen rather than reading folderA.
+    const midSwitchResult = await conn.client.callTool({
+      name: "read_file",
+      arguments: { path: "a.md" },
+    });
+    expect(midSwitchResult.isError).toBe(true);
+    const errText = (midSwitchResult.content as Array<{ text?: string }>)[0]?.text ?? "";
+    expect(errText).toContain("NoWorkspaceOpen");
+
+    // Release teardown and verify folderB mounts cleanly.
+    releaseStop();
+    await switchPromise;
+
+    const afterSwitch = parseToolJson<{ files: string[] }>(
+      await conn.client.callTool({ name: "list_files", arguments: {} }),
+    );
+    expect(afterSwitch.files).toEqual(["b.md"]);
   });
 });

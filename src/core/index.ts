@@ -32,6 +32,26 @@ export {
   type WorkspaceTree,
 } from "./workspace";
 export {
+  DEFAULT_WORKSPACE_NAME,
+  isSameWorkspacePath,
+  normalizeWorkspacePath,
+  validateWorkspaceName,
+  WELCOME_FILE_CONTENT,
+  WELCOME_FILE_NAME,
+  WORKSPACE_REGISTRY_VERSION,
+  workspacePathComparisonKey,
+  WorkspaceRegistry,
+  type RegisterFolderResult,
+  type RemoveWorkspaceRegistryResult,
+  type WorkspaceBootstrapPlan,
+  type WorkspaceEntry,
+  type WorkspaceKind,
+  type WorkspaceListItem,
+  type WorkspaceRegistryFile,
+  type WorkspaceRegistryOptions,
+  type WorkspaceRegistrySnapshot,
+} from "./workspace-registry";
+export {
   WorkspaceState,
   type AcceptAllProposalsResult,
   type AcceptedProposalResult,

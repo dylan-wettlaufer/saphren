@@ -5,22 +5,26 @@ import {
   type AcceptProposalOptions,
   type AcceptProposalResult,
   type AppInfo,
+  type BootstrapWorkspaceResult,
   type CloseActiveFileOptions,
   type CreateFileOptions,
   type CreateFileResult,
   type CreateFolderResult,
+  type CreateWorkspaceInput,
   type IpcEventChannel,
   type IpcEventPayloadMap,
   type McpStatus,
   type OpenFileBuffer,
   type OpenFileOptions,
   type PendingChange,
+  type RemoveWorkspaceResult,
   type RenameFileResult,
   type RenameFolderResult,
   type SaphrenApi,
   type SaveActiveFileOptions,
   type SaveActiveFileResult,
   type Unsubscribe,
+  type WorkspaceRegistrySnapshot,
   type WorkspaceSnapshot,
 } from "@shared/ipc";
 
@@ -41,8 +45,27 @@ const api: SaphrenApi = {
   getAppInfo: () => ipcRenderer.invoke(IPC_CHANNELS.GET_APP_INFO) as Promise<AppInfo>,
 
   workspace: {
+    bootstrap: () =>
+      ipcRenderer.invoke(IPC_CHANNELS.WORKSPACE_BOOTSTRAP) as Promise<BootstrapWorkspaceResult>,
+    list: () =>
+      ipcRenderer.invoke(IPC_CHANNELS.WORKSPACE_LIST) as Promise<WorkspaceRegistrySnapshot>,
+    create: (input: CreateWorkspaceInput) =>
+      ipcRenderer.invoke(IPC_CHANNELS.WORKSPACE_CREATE, input) as Promise<WorkspaceSnapshot>,
+    switch: (id: string) =>
+      ipcRenderer.invoke(IPC_CHANNELS.WORKSPACE_SWITCH, id) as Promise<WorkspaceSnapshot>,
+    remove: (id: string) =>
+      ipcRenderer.invoke(IPC_CHANNELS.WORKSPACE_REMOVE, id) as Promise<RemoveWorkspaceResult>,
+    pickFolder: () =>
+      ipcRenderer.invoke(IPC_CHANNELS.WORKSPACE_PICK_FOLDER) as Promise<string | null>,
     openFolder: () =>
       ipcRenderer.invoke(IPC_CHANNELS.WORKSPACE_OPEN_FOLDER) as Promise<WorkspaceSnapshot | null>,
+    openFolderPath: (folderPath: string) =>
+      ipcRenderer.invoke(
+        IPC_CHANNELS.WORKSPACE_OPEN_FOLDER_PATH,
+        folderPath,
+      ) as Promise<WorkspaceSnapshot>,
+    reveal: (id: string) =>
+      ipcRenderer.invoke(IPC_CHANNELS.WORKSPACE_REVEAL, id) as Promise<boolean>,
     listFiles: () => ipcRenderer.invoke(IPC_CHANNELS.WORKSPACE_LIST_FILES) as Promise<string[]>,
   },
 
@@ -99,6 +122,7 @@ const api: SaphrenApi = {
   },
 
   onTreeUpdated: (listener) => subscribe(IPC_CHANNELS.EVENT_TREE_UPDATED, listener),
+  onWorkspacesUpdated: (listener) => subscribe(IPC_CHANNELS.EVENT_WORKSPACES_UPDATED, listener),
   onFileReloaded: (listener) => subscribe(IPC_CHANNELS.EVENT_FILE_RELOADED, listener),
   onExternalConflict: (listener) => subscribe(IPC_CHANNELS.EVENT_EXTERNAL_CONFLICT, listener),
   onProposalsUpdated: (listener) =>
