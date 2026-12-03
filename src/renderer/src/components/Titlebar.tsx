@@ -4,6 +4,7 @@ import { formatWorkspaceRoot, isMacPlatform } from "../utils/file-tree";
 
 interface TitlebarProps {
   workspaceRoot: string | null;
+  workspaceName?: string | null;
   openFile: OpenFileBuffer | null;
   pendingCount: number;
   conflictCount: number;
@@ -16,6 +17,7 @@ interface TitlebarProps {
 
 export function Titlebar({
   workspaceRoot,
+  workspaceName: explicitWorkspaceName,
   openFile,
   pendingCount,
   conflictCount,
@@ -26,7 +28,8 @@ export function Titlebar({
   onAcceptAll,
 }: TitlebarProps) {
   const isMac = useMemo(() => isMacPlatform(), []);
-  const workspaceName = workspaceRoot ? formatWorkspaceRoot(workspaceRoot).name : null;
+  const workspaceName =
+    explicitWorkspaceName ?? (workspaceRoot ? formatWorkspaceRoot(workspaceRoot).name : null);
   const pathSegments = openFile ? openFile.path.split("/").filter(Boolean) : [];
 
   const hasWorkspace = workspaceRoot !== null;

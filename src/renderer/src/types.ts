@@ -25,10 +25,41 @@ export interface ExternalConflictState {
   readonly deletedOnDisk: boolean;
 }
 
-/** Pending navigation target paused while the user confirms unsaved edits. */
-export interface UnsavedSwitchGuard {
-  readonly targetPath: string;
-}
+/** Pending file or workspace transition paused while confirming unsaved edits or proposals. */
+export type UnsavedSwitchGuard =
+  | {
+      readonly kind: "file";
+      readonly targetPath: string;
+    }
+  | {
+      readonly kind: "workspace-switch";
+      readonly workspaceId: string;
+      readonly targetLabel: string;
+      readonly hasDirtyFile: boolean;
+      readonly pendingProposalCount: number;
+    }
+  | {
+      readonly kind: "workspace-open-folder";
+      readonly folderPath: string;
+      readonly targetLabel: string;
+      readonly hasDirtyFile: boolean;
+      readonly pendingProposalCount: number;
+    }
+  | {
+      readonly kind: "workspace-create";
+      readonly name: string;
+      readonly parentDir?: string;
+      readonly targetLabel: string;
+      readonly hasDirtyFile: boolean;
+      readonly pendingProposalCount: number;
+    }
+  | {
+      readonly kind: "workspace-remove";
+      readonly workspaceId: string;
+      readonly targetLabel: string;
+      readonly hasDirtyFile: boolean;
+      readonly pendingProposalCount: number;
+    };
 
 /** Summary notice shown when `Accept all` leaves one or more proposals conflicted. */
 export interface AcceptAllNotice {

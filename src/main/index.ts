@@ -1,9 +1,11 @@
 import { join } from "node:path";
 import { app, BrowserWindow, dialog, ipcMain, shell } from "electron";
+import { WorkspaceRegistry } from "@core/index";
 import {
   IPC_CHANNELS,
   type AcceptProposalOptions,
   type CloseActiveFileOptions,
+  type CreateWorkspaceInput,
   type IpcEventChannel,
   type IpcEventPayloadMap,
   type OpenFileOptions,
@@ -26,7 +28,7 @@ function broadcastEvent<K extends IpcEventChannel>(
 async function pickFolder(): Promise<string | null> {
   const owner = BrowserWindow.getFocusedWindow() ?? BrowserWindow.getAllWindows()[0];
   const options: Electron.OpenDialogOptions = {
-    properties: ["openDirectory"],
+    properties: ["openDirectory", "createDirectory"],
   };
   const result = owner
     ? await dialog.showOpenDialog(owner, options)
@@ -39,52 +41,84 @@ async function pickFolder(): Promise<string | null> {
   return result.filePaths[0] ?? null;
 }
 
-const controller = new AppController({
-  pickFolder,
-  emit: broadcastEvent,
-  onWatcherError: (error) => {
-    console.error("[saphren] workspace watcher error:", error);
-  },
-});
+let controller: AppController | null = null;
 
-function registerIpcHandlers(): void {
-  ipcMain.handle(IPC_CHANNELS.GET_APP_INFO, () => controller.getAppInfo());
+function createAppController(): AppController {
+  const registry = new WorkspaceRegistry({
+    registryFilePath: join(app.getPath("userData"), "workspaces.json"),
+    defaultWorkspacesDir: join(app.getPath("home"), "Saphren"),
+  });
 
-  ipcMain.handle(IPC_CHANNELS.WORKSPACE_OPEN_FOLDER, () => controller.openFolder());
-  ipcMain.handle(IPC_CHANNELS.WORKSPACE_LIST_FILES, () => controller.listFiles());
+  return new AppController({
+    pickFolder,
+    revealPath: (targetPath) => {
+      shell.showItemInFolder(targetPath);
+    },
+    registry,
+    emit: broadcastEvent,
+    onWatcherError: (error) => {
+      console.error("[saphren] workspace watcher error:", error);
+    },
+  });
+}
+
+function registerIpcHandlers(appController: AppController): void {
+  ipcMain.handle(IPC_CHANNELS.GET_APP_INFO, () => appController.getAppInfo());
+
+  ipcMain.handle(IPC_CHANNELS.WORKSPACE_BOOTSTRAP, () => appController.bootstrapWorkspace());
+  ipcMain.handle(IPC_CHANNELS.WORKSPACE_LIST, () => appController.listWorkspaces());
+  ipcMain.handle(IPC_CHANNELS.WORKSPACE_CREATE, (_event, input: CreateWorkspaceInput) =>
+    appController.createWorkspace(input),
+  );
+  ipcMain.handle(IPC_CHANNELS.WORKSPACE_SWITCH, (_event, id: string) =>
+    appController.switchWorkspace(id),
+  );
+  ipcMain.handle(IPC_CHANNELS.WORKSPACE_REMOVE, (_event, id: string) =>
+    appController.removeWorkspace(id),
+  );
+  ipcMain.handle(IPC_CHANNELS.WORKSPACE_PICK_FOLDER, () => appController.pickFolder());
+  ipcMain.handle(IPC_CHANNELS.WORKSPACE_OPEN_FOLDER, () => appController.openFolder());
+  ipcMain.handle(IPC_CHANNELS.WORKSPACE_OPEN_FOLDER_PATH, (_event, folderPath: string) =>
+    appController.openFolderPath(folderPath),
+  );
+  ipcMain.handle(IPC_CHANNELS.WORKSPACE_REVEAL, (_event, id: string) =>
+    appController.revealWorkspace(id),
+  );
+  ipcMain.handle(IPC_CHANNELS.WORKSPACE_LIST_FILES, () => appController.listFiles());
 
   ipcMain.handle(
     IPC_CHANNELS.FILE_OPEN,
-    (_event, relPath: string, options?: OpenFileOptions) => controller.openFile(relPath, options),
+    (_event, relPath: string, options?: OpenFileOptions) =>
+      appController.openFile(relPath, options),
   );
   ipcMain.handle(IPC_CHANNELS.FILE_CLOSE, (_event, options?: CloseActiveFileOptions) =>
-    controller.closeFile(options),
+    appController.closeFile(options),
   );
   ipcMain.handle(IPC_CHANNELS.FILE_UPDATE_BUFFER, (_event, content: string) =>
-    controller.updateBuffer(content),
+    appController.updateBuffer(content),
   );
   ipcMain.handle(IPC_CHANNELS.FILE_SAVE, (_event, options?: SaveActiveFileOptions) =>
-    controller.saveFile(options),
+    appController.saveFile(options),
   );
-  ipcMain.handle(IPC_CHANNELS.FILE_RELOAD_FROM_DISK, () => controller.reloadFileFromDisk());
+  ipcMain.handle(IPC_CHANNELS.FILE_RELOAD_FROM_DISK, () => appController.reloadFileFromDisk());
   ipcMain.handle(IPC_CHANNELS.FILE_RENAME, (_event, newFileName: string) =>
-    controller.renameFile(newFileName),
+    appController.renameFile(newFileName),
   );
 
-  ipcMain.handle(IPC_CHANNELS.PROPOSALS_LIST, () => controller.listProposals());
+  ipcMain.handle(IPC_CHANNELS.PROPOSALS_LIST, () => appController.listProposals());
   ipcMain.handle(
     IPC_CHANNELS.PROPOSALS_ACCEPT,
     (_event, id: string, options?: AcceptProposalOptions) =>
-      controller.acceptProposal(id, options),
+      appController.acceptProposal(id, options),
   );
   ipcMain.handle(IPC_CHANNELS.PROPOSALS_REJECT, (_event, id: string) =>
-    controller.rejectProposal(id),
+    appController.rejectProposal(id),
   );
-  ipcMain.handle(IPC_CHANNELS.PROPOSALS_ACCEPT_ALL, () => controller.acceptAllProposals());
+  ipcMain.handle(IPC_CHANNELS.PROPOSALS_ACCEPT_ALL, () => appController.acceptAllProposals());
 
-  ipcMain.handle(IPC_CHANNELS.MCP_START, () => controller.startMcp());
-  ipcMain.handle(IPC_CHANNELS.MCP_STOP, () => controller.stopMcp());
-  ipcMain.handle(IPC_CHANNELS.MCP_GET_STATUS, () => controller.getMcpStatus());
+  ipcMain.handle(IPC_CHANNELS.MCP_START, () => appController.startMcp());
+  ipcMain.handle(IPC_CHANNELS.MCP_STOP, () => appController.stopMcp());
+  ipcMain.handle(IPC_CHANNELS.MCP_GET_STATUS, () => appController.getMcpStatus());
 
   ipcMain.handle(IPC_CHANNELS.SHELL_OPEN_EXTERNAL, async (_event, rawUrl: unknown) => {
     if (typeof rawUrl !== "string") {
@@ -139,7 +173,7 @@ function createWindow(): BrowserWindow {
 let isQuitting = false;
 
 app.on("before-quit", (event) => {
-  if (isQuitting) {
+  if (isQuitting || !controller) {
     return;
   }
   // Hold process exit until the file watcher and MCP HTTP server shut down cleanly.
@@ -151,7 +185,8 @@ app.on("before-quit", (event) => {
 });
 
 void app.whenReady().then(() => {
-  registerIpcHandlers();
+  controller = createAppController();
+  registerIpcHandlers(controller);
   createWindow();
 
   app.on("activate", () => {
