@@ -1,20 +1,25 @@
 import { useEffect, useMemo, useState } from "react";
-import type { PendingChange } from "@shared/ipc";
+import type { PendingChange, WorkspaceListItem } from "@shared/ipc";
 import type { FileTreeNode, StaleProposalConflict } from "../types";
-import {
-  buildFileTree,
-  formatWorkspaceRoot,
-  getAncestorFolderPaths,
-} from "../utils/file-tree";
+import { buildFileTree, getAncestorFolderPaths } from "../utils/file-tree";
+import { WorkspaceSwitcher } from "./WorkspaceSwitcher";
 
 interface SidebarProps {
   workspaceRoot: string | null;
+  activeWorkspaceId: string | null;
+  activeWorkspaceName: string | null;
+  workspaces: readonly WorkspaceListItem[];
   files: readonly string[];
   activePath: string | null;
   proposalsByPath: ReadonlyMap<string, PendingChange>;
   staleConflicts: ReadonlyMap<string, StaleProposalConflict>;
   onSelectFile: (relPath: string) => void;
+  onRefreshWorkspaces: () => void;
+  onSwitchWorkspace: (id: string) => void;
+  onNewWorkspace: () => void;
   onOpenFolder: () => void;
+  onRevealWorkspace: (id: string) => void;
+  onRemoveWorkspace: (id: string) => void;
 }
 
 function collectAllFolderPaths(nodes: readonly FileTreeNode[], out: Set<string>): void {
@@ -28,12 +33,20 @@ function collectAllFolderPaths(nodes: readonly FileTreeNode[], out: Set<string>)
 
 export function Sidebar({
   workspaceRoot,
+  activeWorkspaceId,
+  activeWorkspaceName,
+  workspaces,
   files,
   activePath,
   proposalsByPath,
   staleConflicts,
   onSelectFile,
+  onRefreshWorkspaces,
+  onSwitchWorkspace,
+  onNewWorkspace,
   onOpenFolder,
+  onRevealWorkspace,
+  onRemoveWorkspace,
 }: SidebarProps) {
   const tree = useMemo(() => buildFileTree(files), [files]);
   const [expandedFolders, setExpandedFolders] = useState<Set<string>>(() => new Set());
@@ -186,8 +199,6 @@ export function Sidebar({
       );
     });
 
-  const workspaceMeta = workspaceRoot ? formatWorkspaceRoot(workspaceRoot) : null;
-
   return (
     <aside className="flex w-62 shrink-0 flex-col border-r border-border bg-surface-sidebar select-none max-sm:absolute max-sm:inset-y-10 max-sm:left-0 max-sm:z-20 max-sm:shadow-xl">
       <div className="flex min-h-0 grow flex-col gap-px overflow-y-auto px-2 pt-2.5 pb-2">
@@ -198,42 +209,25 @@ export function Sidebar({
         ) : tree.length === 0 ? (
           <div className="px-3 py-6 text-xs/5 text-text-muted">
             No <code className="font-mono text-text-secondary">.md</code> files found in this
-            folder.
+            workspace.
           </div>
         ) : (
           renderNodes(tree, 0)
         )}
       </div>
 
-      <button
-        type="button"
-        onClick={onOpenFolder}
-        title={workspaceRoot ? `Switch workspace (${workspaceRoot})` : "Open workspace folder"}
-        className="flex items-center gap-2.5 border-t border-border-subtle px-4 py-3 text-left transition-colors duration-150 hover:bg-surface-sidebar-hover"
-      >
-        <div className="flex size-6 shrink-0 items-center justify-center rounded-[5px] border border-border-control text-[11px]/3 font-medium text-text-primary">
-          {workspaceMeta ? workspaceMeta.name.charAt(0).toUpperCase() : "S"}
-        </div>
-        <div className="flex min-w-0 grow flex-col gap-px">
-          <span className="truncate text-[13px]/4 font-medium text-text-primary">
-            {workspaceMeta ? workspaceMeta.name : "Open workspace"}
-          </span>
-          <span className="truncate font-mono text-[11px]/3.5 text-text-muted">
-            {workspaceMeta ? workspaceMeta.displayPath : "Choose local folder"}
-          </span>
-        </div>
-        <svg
-          width="14"
-          height="14"
-          viewBox="0 0 16 16"
-          fill="none"
-          xmlns="http://www.w3.org/2000/svg"
-          className="shrink-0 text-text-muted"
-          aria-hidden="true"
-        >
-          <path d="M5 6l3-3 3 3M5 10l3 3 3-3" stroke="currentColor" strokeWidth="1.5" />
-        </svg>
-      </button>
+      <WorkspaceSwitcher
+        workspaceRoot={workspaceRoot}
+        activeWorkspaceId={activeWorkspaceId}
+        activeWorkspaceName={activeWorkspaceName}
+        workspaces={workspaces}
+        onRefreshWorkspaces={onRefreshWorkspaces}
+        onSwitchWorkspace={onSwitchWorkspace}
+        onNewWorkspace={onNewWorkspace}
+        onOpenFolder={onOpenFolder}
+        onRevealWorkspace={onRevealWorkspace}
+        onRemoveWorkspace={onRemoveWorkspace}
+      />
     </aside>
   );
 }
