@@ -174,6 +174,7 @@ describe("AppController", () => {
     expect(snapA).toEqual({
       root: fs.realpathSync(folderA),
       files: ["alpha.md"],
+      folders: [],
     });
 
     const watcherA = controller.getWatcher();
@@ -216,6 +217,7 @@ describe("AppController", () => {
     expect(snapB).toEqual({
       root: fs.realpathSync(folderB),
       files: ["beta.md", "nested/gamma.md"],
+      folders: ["nested"],
     });
 
     const watcherB = controller.getWatcher();
@@ -229,7 +231,10 @@ describe("AppController", () => {
     expect(events).toEqual([
       {
         channel: IPC_CHANNELS.EVENT_TREE_UPDATED,
-        payload: { files: ["beta.md", "nested/gamma.md"] } satisfies TreeUpdatedEvent,
+        payload: {
+          files: ["beta.md", "nested/gamma.md"],
+          folders: ["nested"],
+        } satisfies TreeUpdatedEvent,
       },
       {
         channel: IPC_CHANNELS.EVENT_PROPOSALS_UPDATED,
@@ -506,5 +511,71 @@ describe("AppController", () => {
       "# Notes\nLine 1\nUnsaved edit\nAgent line\n",
     );
     expect(fs.existsSync(path.join(workspaceDir, "notes.md"))).toBe(false);
+  });
+
+  it("creates untitled files and folders, renames folders with watcher suppression, and syncs MCP", async () => {
+    const workspaceDir = createWorkspaceDir({});
+    const { controller, events } = createController();
+    const initial = await controller.openWorkspace(workspaceDir);
+    expect(initial.files).toEqual([]);
+    expect(initial.folders).toEqual([]);
+
+    const mcpStatus = await controller.startMcp();
+    const conn = await connectMcpClient(mcpStatus);
+    clients.push(conn);
+
+    events.length = 0;
+
+    // Create a new folder at root -> immediately appears in folders & tree event.
+    const createdFolder = controller.createFolder();
+    expect(createdFolder.path).toBe("Untitled");
+    expect(createdFolder.folders).toEqual(["Untitled"]);
+
+    // Create a new file inside that folder -> immediately created & opened.
+    const createdFile = controller.createFile({ parentDir: "Untitled" });
+    expect(createdFile.path).toBe("Untitled/Untitled.md");
+    expect(createdFile.buffer.path).toBe("Untitled/Untitled.md");
+    expect(createdFile.buffer.content).toBe("");
+    expect(createdFile.files).toEqual(["Untitled/Untitled.md"]);
+    expect(createdFile.folders).toEqual(["Untitled"]);
+
+    // Create a second file in the same folder -> increments to Untitled 1.md.
+    const secondFile = controller.createFile({ parentDir: "Untitled" });
+    expect(secondFile.path).toBe("Untitled/Untitled 1.md");
+
+    // Make the active file dirty and stage a proposal, then rename the parent folder.
+    controller.updateBuffer("# Draft\n");
+    const proposeRes = parseToolJson<{ id: string }>(
+      await conn.client.callTool({
+        name: "propose_edit",
+        arguments: {
+          path: "Untitled/Untitled 1.md",
+          newContent: "# Draft\nExpanded\n",
+          reason: "Expand draft",
+        },
+      }),
+    );
+
+    events.length = 0;
+    const renamedFolder = controller.renameFolder("Untitled", "Projects");
+    expect(renamedFolder.oldPath).toBe("Untitled");
+    expect(renamedFolder.newPath).toBe("Projects");
+    expect(renamedFolder.activeFile?.path).toBe("Projects/Untitled 1.md");
+    expect(renamedFolder.activeFile?.isDirty).toBe(true);
+    expect(renamedFolder.folders).toEqual(["Projects"]);
+    expect(renamedFolder.files).toEqual(["Projects/Untitled 1.md", "Projects/Untitled.md"]);
+    expect(renamedFolder.migratedProposals).toHaveLength(1);
+    expect(renamedFolder.migratedProposals[0]?.id).toBe(proposeRes.id);
+    expect(renamedFolder.migratedProposals[0]?.path).toBe("Projects/Untitled 1.md");
+
+    // Wait past chokidar debounce window to confirm zero spurious conflicts.
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    expect(events.filter((e) => e.channel === IPC_CHANNELS.EVENT_EXTERNAL_CONFLICT)).toEqual([]);
+
+    // MCP list_files immediately sees the created & moved files.
+    const listed = parseToolJson<{ files: string[] }>(
+      await conn.client.callTool({ name: "list_files", arguments: {} }),
+    );
+    expect(listed.files).toEqual(["Projects/Untitled 1.md", "Projects/Untitled.md"]);
   });
 });

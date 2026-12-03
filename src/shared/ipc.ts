@@ -11,6 +11,10 @@ export const IPC_CHANNELS = {
   FILE_SAVE: "file:save",
   FILE_RELOAD_FROM_DISK: "file:reload-from-disk",
   FILE_RENAME: "file:rename",
+  FILE_CREATE: "file:create",
+
+  FOLDER_CREATE: "folder:create",
+  FOLDER_RENAME: "folder:rename",
 
   PROPOSALS_LIST: "proposals:list",
   PROPOSALS_ACCEPT: "proposals:accept",
@@ -40,6 +44,7 @@ export interface AppInfo {
 export interface WorkspaceSnapshot {
   readonly root: string;
   readonly files: readonly string[];
+  readonly folders: readonly string[];
 }
 
 /** Read-only snapshot of the currently open Markdown file buffer. */
@@ -81,7 +86,41 @@ export interface RenameFileResult {
   readonly oldPath: string;
   readonly buffer: OpenFileBuffer;
   readonly files: readonly string[];
+  readonly folders: readonly string[];
   readonly migratedProposal: PendingChange | null;
+}
+
+/** Options controlling `file.create`. */
+export interface CreateFileOptions {
+  /** Optional relative parent folder inside the workspace (defaults to root). */
+  parentDir?: string;
+  /** When `true`, discards unsaved edits in the currently open file before creating & opening. */
+  discardDirty?: boolean;
+}
+
+/** Outcome returned by `file.create`. */
+export interface CreateFileResult {
+  readonly path: string;
+  readonly buffer: OpenFileBuffer;
+  readonly files: readonly string[];
+  readonly folders: readonly string[];
+}
+
+/** Outcome returned by `folder.create`. */
+export interface CreateFolderResult {
+  readonly path: string;
+  readonly files: readonly string[];
+  readonly folders: readonly string[];
+}
+
+/** Outcome returned by `folder.rename`. */
+export interface RenameFolderResult {
+  readonly oldPath: string;
+  readonly newPath: string;
+  readonly activeFile: OpenFileBuffer | null;
+  readonly files: readonly string[];
+  readonly folders: readonly string[];
+  readonly migratedProposals: readonly PendingChange[];
 }
 
 /** Classification of a single line in a computed line diff. */
@@ -145,6 +184,7 @@ export interface McpStatus {
 /** Payload pushed on `workspace:tree-updated`. */
 export interface TreeUpdatedEvent {
   readonly files: readonly string[];
+  readonly folders: readonly string[];
 }
 
 /** Typed map of push event channels (Main → Renderer) to their payload types. */
@@ -176,6 +216,11 @@ export interface SaphrenApi {
     save: (options?: SaveActiveFileOptions) => Promise<SaveActiveFileResult>;
     reloadFromDisk: () => Promise<OpenFileBuffer>;
     rename: (newFileName: string) => Promise<RenameFileResult>;
+    create: (options?: CreateFileOptions) => Promise<CreateFileResult>;
+  };
+  folder: {
+    create: (parentDir?: string) => Promise<CreateFolderResult>;
+    rename: (oldPath: string, newFolderName: string) => Promise<RenameFolderResult>;
   };
   proposals: {
     list: () => Promise<PendingChange[]>;

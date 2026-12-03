@@ -21,6 +21,7 @@ interface MarkdownEditorProps {
   readonly content: string;
   readonly reloadVersion: number;
   readonly mode: EditorMode;
+  readonly autoFocusTitle?: boolean;
   readonly renameDisabled?: boolean;
   readonly onChange: (content: string) => void;
   readonly onSave: () => void;
@@ -53,6 +54,7 @@ export function MarkdownEditor({
   content,
   reloadVersion,
   mode,
+  autoFocusTitle = false,
   renameDisabled = false,
   onChange,
   onSave,
@@ -69,6 +71,9 @@ export function MarkdownEditor({
 
   const contentRef = useRef(content);
   contentRef.current = content;
+
+  const autoFocusTitleRef = useRef(autoFocusTitle);
+  autoFocusTitleRef.current = autoFocusTitle;
 
   const modeRef = useRef(mode);
   modeRef.current = mode;
@@ -151,7 +156,9 @@ export function MarkdownEditor({
     viewRef.current = view;
     loadedRef.current = { documentId, reloadVersion };
     onCursorChangeRef.current(getCursorPosition(view.state));
-    view.focus();
+    if (!autoFocusTitleRef.current) {
+      view.focus();
+    }
 
     return () => {
       view.destroy();
@@ -192,7 +199,9 @@ export function MarkdownEditor({
         scrollContainerRef.current.scrollTop = 0;
       }
       onCursorChangeRef.current(getCursorPosition(nextState));
-      view.focus();
+      if (!autoFocusTitleRef.current) {
+        view.focus();
+      }
       return;
     }
 
@@ -243,7 +252,9 @@ export function MarkdownEditor({
         <div ref={titleContainerRef}>
           <InlineFileTitle
             filePath={filePath}
+            documentId={documentId}
             mode={mode}
+            autoFocusTitle={autoFocusTitle}
             disabled={renameDisabled}
             disabledReason="File was deleted on disk. Save local edits first to recreate it."
             onRename={onRename}

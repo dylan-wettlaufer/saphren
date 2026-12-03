@@ -5,7 +5,13 @@ import { computeLineDiff, type DiffLine } from "./diff";
 import { WorkspaceError } from "./error";
 import { hashContent } from "./hash";
 import * as sandbox from "./sandbox";
-import { matchContentLines, Workspace, type SearchMatch } from "./workspace";
+import {
+  matchContentLines,
+  Workspace,
+  type CreateWorkspaceFolderResult,
+  type SearchMatch,
+  type WorkspaceTree,
+} from "./workspace";
 
 const utf8Decoder = new TextDecoder("utf-8", { fatal: true });
 
@@ -138,6 +144,28 @@ export interface RenameActiveFileResult {
   readonly buffer: OpenFileBuffer;
   /** Pending proposal re-keyed to `newPath`, or `null` if the file had no pending proposal. */
   readonly migratedProposal: PendingChange | null;
+  /** Whether a rename was performed on disk (`false` for identical-name no-ops). */
+  readonly changed: boolean;
+}
+
+/** Outcome returned by `WorkspaceState.createUntitledFile`. */
+export interface CreateUntitledFileResult {
+  /** Forward-slash path of the newly created `.md` file relative to the workspace root. */
+  readonly path: string;
+  /** Active buffer snapshot loaded for the newly created file. */
+  readonly buffer: OpenFileBuffer;
+}
+
+/** Outcome returned by `WorkspaceState.renameFolder`. */
+export interface RenameFolderResult {
+  /** Previous forward-slash directory path relative to the workspace root. */
+  readonly oldPath: string;
+  /** New forward-slash directory path relative to the workspace root. */
+  readonly newPath: string;
+  /** Current active file buffer snapshot (updated if inside the renamed folder), or `null`. */
+  readonly activeFile: OpenFileBuffer | null;
+  /** Pending proposals inside the renamed folder whose paths were migrated. */
+  readonly migratedProposals: readonly PendingChange[];
   /** Whether a rename was performed on disk (`false` for identical-name no-ops). */
   readonly changed: boolean;
 }
@@ -463,6 +491,100 @@ export class WorkspaceState {
   }
 
   /**
+   * Immediately creates an empty `Untitled.md` (or `Untitled N.md`) file inside
+   * `parentDir` (defaults to workspace root) and opens it as the active buffer.
+   *
+   * Checks the dirty-buffer guard before writing to disk so cancelling an unsaved
+   * changes prompt never leaves behind an orphan file.
+   */
+  createUntitledFile(parentDir?: string, options?: OpenFileOptions): CreateUntitledFileResult {
+    if (this.activeBuffer && computeIsDirty(this.activeBuffer) && !options?.discardDirty) {
+      throw WorkspaceError.unsavedChanges(this.activeBuffer.path);
+    }
+
+    const created = this.workspace.createUntitledFile(parentDir);
+    const diskHash = hashContent("");
+    this.activeBuffer = {
+      path: created.path,
+      canonicalPath: created.canonicalPath,
+      content: "",
+      contentHash: diskHash,
+      diskHash,
+      hasExternalConflict: false,
+    };
+
+    return {
+      path: created.path,
+      buffer: toSnapshot(this.activeBuffer),
+    };
+  }
+
+  /**
+   * Immediately creates an empty `Untitled` (or `Untitled N`) folder inside
+   * `parentDir` (defaults to workspace root) without disturbing the active file.
+   */
+  createUntitledFolder(parentDir?: string): CreateWorkspaceFolderResult {
+    return this.workspace.createUntitledFolder(parentDir);
+  }
+
+  /**
+   * Renames a folder in place inside the workspace sandbox, updating the active
+   * buffer and migrating any pending proposals located under the renamed folder.
+   */
+  renameFolder(oldRelDir: string, newFolderName: string): RenameFolderResult {
+    const renamed = this.workspace.renameFolder(oldRelDir, newFolderName);
+
+    if (!renamed.changed) {
+      return {
+        oldPath: renamed.oldPath,
+        newPath: renamed.newPath,
+        activeFile: this.activeBuffer ? toSnapshot(this.activeBuffer) : null,
+        migratedProposals: [],
+        changed: false,
+      };
+    }
+
+    const oldPrefix = `${renamed.oldPath}/`;
+
+    if (this.activeBuffer && this.activeBuffer.path.startsWith(oldPrefix)) {
+      const nextActivePath = `${renamed.newPath}${this.activeBuffer.path.slice(renamed.oldPath.length)}`;
+      this.activeBuffer.path = nextActivePath;
+      this.activeBuffer.canonicalPath = sandbox.resolveForWrite(
+        this.workspace.root,
+        nextActivePath,
+      );
+    }
+
+    const migratedProposals: PendingChange[] = [];
+    for (const proposal of Array.from(this.pendingProposals.values())) {
+      if (!proposal.path.startsWith(oldPrefix)) {
+        continue;
+      }
+      if (this.proposalIdByCanonicalPath.get(proposal.canonicalPath) === proposal.id) {
+        this.proposalIdByCanonicalPath.delete(proposal.canonicalPath);
+      }
+      const nextPath = `${renamed.newPath}${proposal.path.slice(renamed.oldPath.length)}`;
+      const nextCanonicalPath = sandbox.resolveForWrite(this.workspace.root, nextPath);
+      const updatedProposal: InternalProposal = {
+        ...proposal,
+        path: nextPath,
+        canonicalPath: nextCanonicalPath,
+      };
+      this.pendingProposals.set(updatedProposal.id, updatedProposal);
+      this.proposalIdByCanonicalPath.set(nextCanonicalPath, updatedProposal.id);
+      migratedProposals.push(toProposalSnapshot(updatedProposal));
+    }
+
+    return {
+      oldPath: renamed.oldPath,
+      newPath: renamed.newPath,
+      activeFile: this.activeBuffer ? toSnapshot(this.activeBuffer) : null,
+      migratedProposals,
+      changed: true,
+    };
+  }
+
+  /**
    * Reconciles the active buffer against the current file on disk (intended to
    * be invoked by the file watcher or explicit sync checks).
    */
@@ -522,6 +644,11 @@ export class WorkspaceState {
       buffer: toSnapshot(this.activeBuffer),
       diskHash: currentDiskHash,
     };
+  }
+
+  /** Lists all `.md` files and directories (including empty directories) under the workspace. */
+  listTree(subpath?: string): WorkspaceTree {
+    return this.workspace.listTree(subpath);
   }
 
   /** Lists all `.md` files under the workspace or an optional `subpath`. */

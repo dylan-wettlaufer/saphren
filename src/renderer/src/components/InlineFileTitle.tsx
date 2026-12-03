@@ -8,7 +8,9 @@ export interface RenameOutcome {
 
 interface InlineFileTitleProps {
   readonly filePath: string;
+  readonly documentId: number;
   readonly mode: EditorMode;
+  readonly autoFocusTitle?: boolean;
   readonly disabled?: boolean;
   readonly disabledReason?: string;
   readonly onRename: (newName: string) => Promise<RenameOutcome>;
@@ -30,7 +32,9 @@ function getFileExtension(filePath: string): string {
 
 export function InlineFileTitle({
   filePath,
+  documentId,
   mode,
+  autoFocusTitle = false,
   disabled = false,
   disabledReason,
   onRename,
@@ -52,6 +56,21 @@ export function InlineFileTitle({
     setDraft(getFileStem(filePath));
     setInlineError(null);
   }, [filePath]);
+
+  // Focus and select the title text when a brand-new file is created.
+  useEffect(() => {
+    if (!autoFocusTitle || disabled) {
+      return;
+    }
+    const rafId = window.requestAnimationFrame(() => {
+      const input = inputRef.current;
+      if (input) {
+        input.focus();
+        input.select();
+      }
+    });
+    return () => window.cancelAnimationFrame(rafId);
+  }, [documentId, autoFocusTitle, disabled]);
 
   const revert = () => {
     setDraft(currentStem);

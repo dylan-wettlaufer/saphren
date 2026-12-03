@@ -1,4 +1,5 @@
 import {
+  computeRenamedFolderRelativePath,
   computeRenamedRelativePath,
   CORE_VERSION,
   WorkspaceError,
@@ -19,6 +20,9 @@ import {
   type AcceptProposalResult,
   type AppInfo,
   type CloseActiveFileOptions,
+  type CreateFileOptions,
+  type CreateFileResult,
+  type CreateFolderResult,
   type IpcEventChannel,
   type IpcEventPayloadMap,
   type McpStatus,
@@ -26,6 +30,7 @@ import {
   type OpenFileOptions,
   type PendingChange,
   type RenameFileResult,
+  type RenameFolderResult,
   type SaveActiveFileOptions,
   type SaveActiveFileResult,
   type WorkspaceSnapshot,
@@ -47,6 +52,8 @@ export type ControllerWatcher = Pick<
   | "removeAllListeners"
   | "suppressRename"
   | "clearSuppressedRename"
+  | "suppressFolderRename"
+  | "clearSuppressedFolderRename"
 >;
 
 /** Minimal MCP server interface owned by `AppController` (defaults to `SaphrenMcpServer`). */
@@ -178,9 +185,11 @@ export class AppController {
       throw new Error("AppController has been disposed");
     }
     if (generation !== this.workspaceGeneration) {
+      const currentTree = this.workspaceState?.listTree() ?? { files: [], folders: [] };
       return {
         root: this.workspaceState?.root ?? nextState.root,
-        files: this.workspaceState?.listFiles() ?? [],
+        files: currentTree.files,
+        folders: currentTree.folders,
       };
     }
 
@@ -231,19 +240,22 @@ export class AppController {
       if (this.disposed) {
         throw new Error("AppController has been disposed");
       }
+      const currentTree = this.workspaceState?.listTree() ?? { files: [], folders: [] };
       return {
         root: this.workspaceState?.root ?? nextState.root,
-        files: this.workspaceState?.listFiles() ?? [],
+        files: currentTree.files,
+        folders: currentTree.folders,
       };
     }
 
-    const files = nextState.listFiles();
-    this.emit(IPC_CHANNELS.EVENT_TREE_UPDATED, { files });
+    const tree = nextState.listTree();
+    this.emit(IPC_CHANNELS.EVENT_TREE_UPDATED, tree);
     this.emit(IPC_CHANNELS.EVENT_PROPOSALS_UPDATED, []);
 
     return {
       root: nextState.root,
-      files,
+      files: tree.files,
+      folders: tree.folders,
     };
   }
 
@@ -318,9 +330,9 @@ export class AppController {
       throw err;
     }
 
-    const files = state.listFiles();
+    const tree = state.listTree();
     if (result.changed) {
-      this.emit(IPC_CHANNELS.EVENT_TREE_UPDATED, { files });
+      this.emit(IPC_CHANNELS.EVENT_TREE_UPDATED, tree);
       if (result.migratedProposal) {
         this.pushProposalsUpdated();
       }
@@ -329,8 +341,88 @@ export class AppController {
     return {
       oldPath: result.oldPath,
       buffer: result.buffer,
-      files,
+      files: tree.files,
+      folders: tree.folders,
       migratedProposal: result.migratedProposal,
+    };
+  }
+
+  /**
+   * Immediately creates an empty `Untitled.md` (or `Untitled N.md`) file inside
+   * `options.parentDir` (defaults to workspace root), opens it in the editor,
+   * and pushes an updated tree snapshot to the renderer.
+   */
+  createFile(options?: CreateFileOptions): CreateFileResult {
+    const state = this.requireWorkspace();
+    const created = state.createUntitledFile(options?.parentDir, {
+      discardDirty: options?.discardDirty,
+    });
+    const tree = state.listTree();
+    this.emit(IPC_CHANNELS.EVENT_TREE_UPDATED, tree);
+    return {
+      path: created.path,
+      buffer: created.buffer,
+      files: tree.files,
+      folders: tree.folders,
+    };
+  }
+
+  /**
+   * Immediately creates an empty `Untitled` (or `Untitled N`) folder inside
+   * `parentDir` (defaults to workspace root) and pushes an updated tree snapshot.
+   */
+  createFolder(parentDir?: string): CreateFolderResult {
+    const state = this.requireWorkspace();
+    const created = state.createUntitledFolder(parentDir);
+    const tree = state.listTree();
+    this.emit(IPC_CHANNELS.EVENT_TREE_UPDATED, tree);
+    return {
+      path: created.path,
+      files: tree.files,
+      folders: tree.folders,
+    };
+  }
+
+  /**
+   * Renames an existing folder in place within its parent directory, suppressing
+   * self-initiated file watcher events and pushing tree and migrated-proposal
+   * updates to the renderer.
+   */
+  renameFolder(oldPath: string, newFolderName: string): RenameFolderResult {
+    const state = this.requireWorkspace();
+    const normalizedOld = oldPath.replace(/\\/g, "/");
+    const expectedNewPath = computeRenamedFolderRelativePath(oldPath, newFolderName);
+    const willChange = expectedNewPath !== normalizedOld;
+
+    if (willChange) {
+      this.watcher?.suppressFolderRename(normalizedOld, expectedNewPath);
+    }
+
+    let result;
+    try {
+      result = state.renameFolder(oldPath, newFolderName);
+    } catch (err) {
+      if (willChange) {
+        this.watcher?.clearSuppressedFolderRename(normalizedOld, expectedNewPath);
+      }
+      throw err;
+    }
+
+    const tree = state.listTree();
+    if (result.changed) {
+      this.emit(IPC_CHANNELS.EVENT_TREE_UPDATED, tree);
+      if (result.migratedProposals.length > 0) {
+        this.pushProposalsUpdated();
+      }
+    }
+
+    return {
+      oldPath: result.oldPath,
+      newPath: result.newPath,
+      activeFile: result.activeFile,
+      files: tree.files,
+      folders: tree.folders,
+      migratedProposals: result.migratedProposals,
     };
   }
 

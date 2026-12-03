@@ -25,10 +25,10 @@ export interface ExternalConflictState {
   readonly deletedOnDisk: boolean;
 }
 
-/** Pending navigation target paused while the user confirms unsaved edits. */
-export interface UnsavedSwitchGuard {
-  readonly targetPath: string;
-}
+/** Pending navigation or file-creation action paused while the user confirms unsaved edits. */
+export type UnsavedSwitchGuard =
+  | { readonly kind: "open-file"; readonly targetPath: string }
+  | { readonly kind: "create-file"; readonly parentDir?: string };
 
 /** Summary notice shown when `Accept all` leaves one or more proposals conflicted. */
 export interface AcceptAllNotice {

@@ -1,6 +1,8 @@
+import type { UnsavedSwitchGuard } from "../types";
+
 interface UnsavedChangesDialogProps {
   activePath: string;
-  targetPath: string;
+  guard: UnsavedSwitchGuard;
   onCancel: () => void;
   onDiscard: () => void;
   onSaveAndSwitch: () => void;
@@ -8,7 +10,7 @@ interface UnsavedChangesDialogProps {
 
 export function UnsavedChangesDialog({
   activePath,
-  targetPath,
+  guard,
   onCancel,
   onDiscard,
   onSaveAndSwitch,
@@ -25,8 +27,14 @@ export function UnsavedChangesDialog({
           Unsaved changes in {activePath}
         </h2>
         <p className="mt-2 text-xs/5 text-text-secondary">
-          Save your changes before opening{" "}
-          <span className="font-mono text-text-primary">{targetPath}</span>?
+          {guard.kind === "create-file" ? (
+            <>Save your changes before creating a new file?</>
+          ) : (
+            <>
+              Save your changes before opening{" "}
+              <span className="font-mono text-text-primary">{guard.targetPath}</span>?
+            </>
+          )}
         </p>
         <div className="mt-5 flex flex-wrap items-center justify-end gap-2">
           <button

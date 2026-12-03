@@ -4,6 +4,7 @@ import {
   IPC_CHANNELS,
   type AcceptProposalOptions,
   type CloseActiveFileOptions,
+  type CreateFileOptions,
   type IpcEventChannel,
   type IpcEventPayloadMap,
   type OpenFileOptions,
@@ -69,6 +70,18 @@ function registerIpcHandlers(): void {
   ipcMain.handle(IPC_CHANNELS.FILE_RELOAD_FROM_DISK, () => controller.reloadFileFromDisk());
   ipcMain.handle(IPC_CHANNELS.FILE_RENAME, (_event, newFileName: string) =>
     controller.renameFile(newFileName),
+  );
+  ipcMain.handle(IPC_CHANNELS.FILE_CREATE, (_event, options?: CreateFileOptions) =>
+    controller.createFile(options),
+  );
+
+  ipcMain.handle(IPC_CHANNELS.FOLDER_CREATE, (_event, parentDir?: string) =>
+    controller.createFolder(parentDir),
+  );
+  ipcMain.handle(
+    IPC_CHANNELS.FOLDER_RENAME,
+    (_event, oldPath: string, newFolderName: string) =>
+      controller.renameFolder(oldPath, newFolderName),
   );
 
   ipcMain.handle(IPC_CHANNELS.PROPOSALS_LIST, () => controller.listProposals());

@@ -42,13 +42,21 @@ export interface RenameFileOutcome {
   readonly error?: string;
 }
 
+export interface RenameFolderOutcome {
+  readonly ok: boolean;
+  readonly newPath?: string;
+  readonly error?: string;
+}
+
 export interface UseWorkspaceResult {
   appInfo: AppInfo | null;
   workspaceRoot: string | null;
   files: readonly string[];
+  folders: readonly string[];
   openFile: OpenFileBuffer | null;
   documentId: number;
   reloadVersion: number;
+  autoFocusTitle: boolean;
   proposals: readonly PendingChange[];
   proposalsByPath: ReadonlyMap<string, PendingChange>;
   activeProposal: PendingChange | null;
@@ -70,11 +78,14 @@ export interface UseWorkspaceResult {
   clearError: () => void;
   openFolder: () => Promise<void>;
   selectFile: (relPath: string, options?: { discardDirty?: boolean }) => Promise<void>;
+  createFile: (parentDir?: string, options?: { discardDirty?: boolean }) => Promise<string | null>;
+  createFolder: (parentDir?: string) => Promise<string | null>;
   updateContent: (content: string) => void;
   saveFile: (options?: { force?: boolean }) => Promise<boolean>;
   reloadFileFromDisk: () => Promise<void>;
   closeFile: (options?: { discardDirty?: boolean }) => Promise<void>;
   renameFile: (newName: string) => Promise<RenameFileOutcome>;
+  renameFolder: (oldPath: string, newName: string) => Promise<RenameFolderOutcome>;
   acceptProposal: (id: string, force?: boolean) => Promise<void>;
   rejectProposal: (id: string) => Promise<void>;
   acceptAllProposals: () => Promise<void>;
@@ -90,9 +101,11 @@ export function useWorkspace(): UseWorkspaceResult {
   const [appInfo, setAppInfo] = useState<AppInfo | null>(null);
   const [workspaceRoot, setWorkspaceRoot] = useState<string | null>(null);
   const [files, setFiles] = useState<readonly string[]>([]);
+  const [folders, setFolders] = useState<readonly string[]>([]);
   const [openFile, setOpenFile] = useState<OpenFileBuffer | null>(null);
   const [documentId, setDocumentId] = useState(0);
   const [reloadVersion, setReloadVersion] = useState(0);
+  const [autoFocusTitle, setAutoFocusTitle] = useState(false);
   const [proposals, setProposals] = useState<readonly PendingChange[]>([]);
   const [proposalViewMode, setProposalViewMode] = useState<ProposalViewMode>("diff");
   const [staleConflicts, setStaleConflicts] = useState<Map<string, StaleProposalConflict>>(
@@ -122,6 +135,7 @@ export function useWorkspace(): UseWorkspaceResult {
   // Guards against `workspace:tree-updated` arriving before `file:rename` resolves, and
   // lets concurrent file actions (e.g. sidebar click during title onBlur) serialize cleanly.
   const inFlightRenameFromRef = useRef<string | null>(null);
+  const inFlightFolderRenameFromRef = useRef<string | null>(null);
   const inFlightRenamePromiseRef = useRef<{
     readonly fromPath: string;
     readonly promise: Promise<RenameFileOutcome & { readonly newPath?: string }>;
@@ -172,10 +186,17 @@ export function useWorkspace(): UseWorkspaceResult {
 
     const unsubTree = api.onTreeUpdated((event) => {
       setFiles(event.files);
+      setFolders(event.folders);
       const current = openFileRef.current;
       if (current && !event.files.includes(current.path)) {
-        // Ignore the transient gap while our own rename IPC is still resolving.
+        // Ignore the transient gap while our own file or folder rename IPC is still resolving.
         if (inFlightRenameFromRef.current === current.path) {
+          return;
+        }
+        if (
+          inFlightFolderRenameFromRef.current &&
+          current.path.startsWith(`${inFlightFolderRenameFromRef.current}/`)
+        ) {
           return;
         }
         if (!current.isDirty) {
@@ -268,8 +289,10 @@ export function useWorkspace(): UseWorkspaceResult {
       lastSeenProposalIdForActiveRef.current = null;
       setWorkspaceRoot(snapshot.root);
       setFiles(snapshot.files);
+      setFolders(snapshot.folders);
       setOpenFile(null);
       setDocumentId((id) => id + 1);
+      setAutoFocusTitle(false);
       setReloadVersion((v) => v + 1);
       setExternalConflict(null);
       setStaleConflicts(new Map());
@@ -306,7 +329,7 @@ export function useWorkspace(): UseWorkspaceResult {
         return;
       }
       if (current && current.isDirty && !options?.discardDirty) {
-        setUnsavedSwitchGuard({ targetPath });
+        setUnsavedSwitchGuard({ kind: "open-file", targetPath });
         return;
       }
 
@@ -316,6 +339,7 @@ export function useWorkspace(): UseWorkspaceResult {
         const buffer = await api.file.open(targetPath, options);
         setOpenFile(buffer);
         setDocumentId((id) => id + 1);
+        setAutoFocusTitle(false);
         setUnsavedSwitchGuard(null);
         setExternalConflict(
           buffer.hasExternalConflict
@@ -327,7 +351,7 @@ export function useWorkspace(): UseWorkspaceResult {
         setProposalViewMode("diff");
       } catch (err) {
         if (isUnsavedChangesError(err)) {
-          setUnsavedSwitchGuard({ targetPath });
+          setUnsavedSwitchGuard({ kind: "open-file", targetPath });
           return;
         }
         setErrorMessage(getErrorMessage(err));
@@ -335,6 +359,76 @@ export function useWorkspace(): UseWorkspaceResult {
     },
     [],
   );
+
+  const createFile = useCallback(
+    async (
+      parentDir?: string,
+      options?: { discardDirty?: boolean },
+    ): Promise<string | null> => {
+      const api = window.saphren;
+      if (!api) {
+        return null;
+      }
+      if (inFlightRenamePromiseRef.current) {
+        await inFlightRenamePromiseRef.current.promise;
+      }
+      const current = openFileRef.current;
+      if (current && current.isDirty && !options?.discardDirty) {
+        setUnsavedSwitchGuard({ kind: "create-file", parentDir });
+        return null;
+      }
+
+      setErrorMessage(null);
+      try {
+        bufferSyncSeqRef.current += 1;
+        const result = await api.file.create({
+          parentDir,
+          discardDirty: options?.discardDirty,
+        });
+        openFileRef.current = result.buffer;
+        filesRef.current = result.files;
+        setFiles(result.files);
+        setFolders(result.folders);
+        setOpenFile(result.buffer);
+        setDocumentId((id) => id + 1);
+        setAutoFocusTitle(true);
+        setUnsavedSwitchGuard(null);
+        setExternalConflict(null);
+        lastSeenProposalIdForActiveRef.current = null;
+        setProposalViewMode("diff");
+        return result.path;
+      } catch (err) {
+        if (isUnsavedChangesError(err)) {
+          setUnsavedSwitchGuard({ kind: "create-file", parentDir });
+          return null;
+        }
+        setErrorMessage(getErrorMessage(err));
+        return null;
+      }
+    },
+    [],
+  );
+
+  const createFolder = useCallback(async (parentDir?: string): Promise<string | null> => {
+    const api = window.saphren;
+    if (!api) {
+      return null;
+    }
+    if (inFlightRenamePromiseRef.current) {
+      await inFlightRenamePromiseRef.current.promise;
+    }
+    setErrorMessage(null);
+    try {
+      const result = await api.folder.create(parentDir);
+      filesRef.current = result.files;
+      setFiles(result.files);
+      setFolders(result.folders);
+      return result.path;
+    } catch (err) {
+      setErrorMessage(getErrorMessage(err));
+      return null;
+    }
+  }, []);
 
   const updateContent = useCallback((content: string) => {
     const api = window.saphren;
@@ -450,6 +544,7 @@ export function useWorkspace(): UseWorkspaceResult {
       lastSeenProposalIdForActiveRef.current = null;
       setOpenFile(null);
       setDocumentId((id) => id + 1);
+      setAutoFocusTitle(false);
       setExternalConflict(null);
       setUnsavedSwitchGuard(null);
     } catch (err) {
@@ -495,6 +590,7 @@ export function useWorkspace(): UseWorkspaceResult {
         filesRef.current = result.files;
         setOpenFile(result.buffer);
         setFiles(result.files);
+        setFolders(result.folders);
         setExternalConflict((prev) =>
           prev && prev.path === result.oldPath ? { ...prev, path: result.buffer.path } : prev,
         );
@@ -545,30 +641,123 @@ export function useWorkspace(): UseWorkspaceResult {
     }
   }, []);
 
+  const renameFolder = useCallback(
+    async (oldPath: string, rawName: string): Promise<RenameFolderOutcome> => {
+      const api = window.saphren;
+      if (!api) {
+        return { ok: false, error: "Workspace API is unavailable." };
+      }
+      if (inFlightRenamePromiseRef.current) {
+        await inFlightRenamePromiseRef.current.promise;
+      }
+
+      const trimmed = rawName.trim();
+      if (trimmed.length === 0) {
+        return { ok: false, error: "Folder name cannot be empty." };
+      }
+
+      const slashIndex = oldPath.lastIndexOf("/");
+      const currentName = slashIndex === -1 ? oldPath : oldPath.slice(slashIndex + 1);
+      if (trimmed === currentName) {
+        return { ok: true, newPath: oldPath };
+      }
+
+      inFlightFolderRenameFromRef.current = oldPath;
+      try {
+        if (
+          pendingBufferSyncRef.current &&
+          openFileRef.current?.path.startsWith(`${oldPath}/`)
+        ) {
+          await pendingBufferSyncRef.current;
+        }
+        const result = await api.folder.rename(oldPath, trimmed);
+        const oldPrefix = `${result.oldPath}/`;
+        const remapPath = (targetPath: string): string =>
+          targetPath.startsWith(oldPrefix)
+            ? `${result.newPath}${targetPath.slice(result.oldPath.length)}`
+            : targetPath;
+
+        filesRef.current = result.files;
+        setFiles(result.files);
+        setFolders(result.folders);
+        if (result.activeFile) {
+          bufferSyncSeqRef.current += 1;
+          openFileRef.current = result.activeFile;
+          setOpenFile(result.activeFile);
+        }
+        setExternalConflict((prev) => {
+          if (!prev || !prev.path.startsWith(oldPrefix)) {
+            return prev;
+          }
+          return { ...prev, path: remapPath(prev.path) };
+        });
+        setStaleConflicts((prev) => {
+          let changed = false;
+          const next = new Map<string, StaleProposalConflict>();
+          for (const [id, conflict] of prev) {
+            if (conflict.path.startsWith(oldPrefix)) {
+              next.set(id, { ...conflict, path: remapPath(conflict.path) });
+              changed = true;
+            } else {
+              next.set(id, conflict);
+            }
+          }
+          return changed ? next : prev;
+        });
+        setAcceptAllNotice((prev) => {
+          if (!prev || !prev.conflictedPaths.some((p) => p.startsWith(oldPrefix))) {
+            return prev;
+          }
+          return {
+            ...prev,
+            conflictedPaths: prev.conflictedPaths.map(remapPath),
+          };
+        });
+        return { ok: true, newPath: result.newPath };
+      } catch (err) {
+        return { ok: false, error: getErrorMessage(err) };
+      } finally {
+        if (inFlightFolderRenameFromRef.current === oldPath) {
+          inFlightFolderRenameFromRef.current = null;
+        }
+      }
+    },
+    [],
+  );
+
   const cancelUnsavedSwitch = useCallback(() => {
     setUnsavedSwitchGuard(null);
   }, []);
 
   const confirmDiscardAndSwitch = useCallback(async () => {
-    const target = unsavedSwitchGuard?.targetPath;
+    const guard = unsavedSwitchGuard;
     setUnsavedSwitchGuard(null);
-    if (!target) {
+    if (!guard) {
       return;
     }
-    await selectFile(target, { discardDirty: true });
-  }, [unsavedSwitchGuard, selectFile]);
+    if (guard.kind === "create-file") {
+      await createFile(guard.parentDir, { discardDirty: true });
+    } else {
+      await selectFile(guard.targetPath, { discardDirty: true });
+    }
+  }, [unsavedSwitchGuard, createFile, selectFile]);
 
   const confirmSaveAndSwitch = useCallback(async () => {
-    const target = unsavedSwitchGuard?.targetPath;
+    const guard = unsavedSwitchGuard;
     setUnsavedSwitchGuard(null);
-    if (!target) {
+    if (!guard) {
       return;
     }
     const saved = await saveFile();
-    if (saved) {
-      await selectFile(target);
+    if (!saved) {
+      return;
     }
-  }, [unsavedSwitchGuard, saveFile, selectFile]);
+    if (guard.kind === "create-file") {
+      await createFile(guard.parentDir);
+    } else {
+      await selectFile(guard.targetPath);
+    }
+  }, [unsavedSwitchGuard, saveFile, createFile, selectFile]);
 
   const acceptProposal = useCallback(async (id: string, force = false) => {
     const api = window.saphren;
@@ -758,9 +947,11 @@ export function useWorkspace(): UseWorkspaceResult {
     appInfo,
     workspaceRoot,
     files,
+    folders,
     openFile,
     documentId,
     reloadVersion,
+    autoFocusTitle,
     proposals,
     proposalsByPath,
     activeProposal,
@@ -782,11 +973,14 @@ export function useWorkspace(): UseWorkspaceResult {
     clearError,
     openFolder,
     selectFile,
+    createFile,
+    createFolder,
     updateContent,
     saveFile,
     reloadFileFromDisk,
     closeFile,
     renameFile,
+    renameFolder,
     acceptProposal,
     rejectProposal,
     acceptAllProposals,

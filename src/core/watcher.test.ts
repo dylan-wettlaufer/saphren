@@ -413,4 +413,41 @@ describe("WorkspaceWatcher", () => {
     expect(detectedConflict.hasExternalConflict).toBe(true);
     expect(detectedTree.files).toEqual([]);
   });
+
+  it("emits workspace:tree-updated with folders on external folder creation/deletion and suppresses in-app folder renames", async () => {
+    const dir = makeTempDir();
+    fs.mkdirSync(path.join(dir, "Drafts"), { recursive: true });
+    fs.writeFileSync(path.join(dir, "Drafts/note.md"), "# Note\n");
+
+    const state = WorkspaceState.open(dir);
+    state.openFile("Drafts/note.md");
+    state.updateBuffer("Drafts/note.md", "# Unsaved edit\n");
+
+    const watcher = createWatcher(state, 30);
+    await watcher.start();
+
+    // External empty folder creation emits tree-updated with the new folder.
+    const addDirEventPromise = waitForEvent(watcher, "workspace:tree-updated");
+    fs.mkdirSync(path.join(dir, "EmptyDir"));
+    const addDirEvent = await addDirEventPromise;
+    expect(addDirEvent.folders).toEqual(["Drafts", "EmptyDir"]);
+
+    // External empty folder removal emits tree-updated without it.
+    const rmDirEventPromise = waitForEvent(watcher, "workspace:tree-updated");
+    fs.rmdirSync(path.join(dir, "EmptyDir"));
+    const rmDirEvent = await rmDirEventPromise;
+    expect(rmDirEvent.folders).toEqual(["Drafts"]);
+
+    // Suppressed in-app folder rename containing a dirty open file causes zero spurious conflicts.
+    const conflicts: OpenFileBuffer[] = [];
+    watcher.on("file:external-conflict", (buf) => conflicts.push(buf));
+    watcher.suppressFolderRename("Drafts", "Projects");
+    state.renameFolder("Drafts", "Projects");
+    await delay(250);
+
+    expect(conflicts).toEqual([]);
+    expect(state.activeFile?.path).toBe("Projects/note.md");
+    expect(state.activeFile?.isDirty).toBe(true);
+    expect(state.activeFile?.hasExternalConflict).toBe(false);
+  });
 });
