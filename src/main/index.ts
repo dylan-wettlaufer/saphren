@@ -1,6 +1,7 @@
 import { join } from "node:path";
 import { app, BrowserWindow, dialog, ipcMain, shell } from "electron";
 import { WorkspaceRegistry } from "@core/index";
+import { McpConfigStore } from "@mcp/index";
 import {
   IPC_CHANNELS,
   type AcceptProposalOptions,
@@ -45,9 +46,13 @@ async function pickFolder(): Promise<string | null> {
 let controller: AppController | null = null;
 
 function createAppController(): AppController {
+  const userDataDir = app.getPath("userData");
   const registry = new WorkspaceRegistry({
-    registryFilePath: join(app.getPath("userData"), "workspaces.json"),
+    registryFilePath: join(userDataDir, "workspaces.json"),
     defaultWorkspacesDir: join(app.getPath("home"), "Saphren"),
+  });
+  const mcpConfigStore = new McpConfigStore({
+    configFilePath: join(userDataDir, "mcp.json"),
   });
 
   return new AppController({
@@ -56,6 +61,7 @@ function createAppController(): AppController {
       shell.showItemInFolder(targetPath);
     },
     registry,
+    mcpConfigStore,
     emit: broadcastEvent,
     onWatcherError: (error) => {
       console.error("[saphren] workspace watcher error:", error);
@@ -132,6 +138,7 @@ function registerIpcHandlers(appController: AppController): void {
   ipcMain.handle(IPC_CHANNELS.MCP_START, () => appController.startMcp());
   ipcMain.handle(IPC_CHANNELS.MCP_STOP, () => appController.stopMcp());
   ipcMain.handle(IPC_CHANNELS.MCP_GET_STATUS, () => appController.getMcpStatus());
+  ipcMain.handle(IPC_CHANNELS.MCP_REGENERATE_TOKEN, () => appController.regenerateMcpToken());
 
   ipcMain.handle(IPC_CHANNELS.SHELL_OPEN_EXTERNAL, async (_event, rawUrl: unknown) => {
     if (typeof rawUrl !== "string") {
@@ -201,6 +208,7 @@ void app.whenReady().then(() => {
   controller = createAppController();
   registerIpcHandlers(controller);
   createWindow();
+  void controller.bootstrapMcp();
 
   app.on("activate", () => {
     if (BrowserWindow.getAllWindows().length === 0) {

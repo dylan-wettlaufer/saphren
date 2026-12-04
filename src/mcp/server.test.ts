@@ -1,5 +1,10 @@
 import * as fs from "node:fs";
-import { createServer as createHttpServer, type Server as HttpServer } from "node:http";
+import {
+  createServer as createHttpServer,
+  request as httpRequest,
+  type Server as HttpServer,
+} from "node:http";
+import type { AddressInfo } from "node:net";
 import * as os from "node:os";
 import * as path from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
@@ -8,8 +13,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { hashContent, WorkspaceState, type PendingChange } from "@core/index";
 import {
   DEFAULT_BIND_HOST,
-  DEFAULT_BIND_PORT,
   MCP_PATH,
+  McpPortInUseError,
   SaphrenMcpServer,
   type McpServerStatus,
 } from "./index";
@@ -42,6 +47,41 @@ function getToolErrorText(result: Awaited<ReturnType<Client["callTool"]>>): stri
   const content = result.content as Array<{ type: string; text?: string }>;
   expect(content.length).toBeGreaterThan(0);
   return content[0]?.text ?? "";
+}
+
+function sendRawHttpRequest(options: {
+  port: number;
+  path: string;
+  method?: string;
+  headers?: Record<string, string>;
+  body?: string;
+}): Promise<{ statusCode: number; body: string }> {
+  return new Promise((resolve, reject) => {
+    const req = httpRequest(
+      {
+        host: DEFAULT_BIND_HOST,
+        port: options.port,
+        path: options.path,
+        method: options.method ?? "POST",
+        headers: options.headers,
+      },
+      (res) => {
+        const chunks: Buffer[] = [];
+        res.on("data", (chunk: Buffer) => chunks.push(chunk));
+        res.on("end", () => {
+          resolve({
+            statusCode: res.statusCode ?? 0,
+            body: Buffer.concat(chunks).toString("utf8"),
+          });
+        });
+      },
+    );
+    req.on("error", reject);
+    if (options.body) {
+      req.write(options.body);
+    }
+    req.end();
+  });
 }
 
 async function connectClient(status: McpServerStatus): Promise<ConnectedClient> {
@@ -198,13 +238,15 @@ describe("SaphrenMcpServer", () => {
       expect(s2).toEqual(s1);
       expect(s1.token).toBe("custom-secret-token");
 
-      // Explicit port conflict fails fast
+      // Explicit port conflict fails with McpPortInUseError without hopping to a random port
       const conflicting = new SaphrenMcpServer({
         getWorkspaceState: () => null,
         port: s1.port!,
+        bindRetryAttempts: 1,
+        bindRetryDelayMs: 10,
       });
       servers.push(conflicting);
-      await expect(conflicting.start()).rejects.toThrow();
+      await expect(conflicting.start()).rejects.toBeInstanceOf(McpPortInUseError);
 
       await server.stop();
       expect(server.getStatus()).toEqual({
@@ -221,31 +263,163 @@ describe("SaphrenMcpServer", () => {
       expect(restarted.port).toBeGreaterThan(0);
     });
 
-    it("falls back to an ephemeral port on EADDRINUSE when default port 4721 is occupied", async () => {
+    it("enforces explicit Host and Origin allowlists for DNS-rebinding protection", async () => {
+      const server = new SaphrenMcpServer({
+        getWorkspaceState: () => null,
+        port: 0,
+      });
+      servers.push(server);
+
+      const status = await server.start();
+      const port = status.port!;
+      const authHeaders = {
+        Authorization: `Bearer ${status.token}`,
+        "Content-Type": "application/json",
+      };
+
+      // Disallowed Host header is rejected with 403 even with valid Bearer token
+      const evilHost = await sendRawHttpRequest({
+        port,
+        path: MCP_PATH,
+        headers: { ...authHeaders, Host: `evil.example:${port}` },
+        body: "{}",
+      });
+      expect(evilHost.statusCode).toBe(403);
+
+      // Wrong port in Host header is rejected with 403
+      const wrongPortHost = await sendRawHttpRequest({
+        port,
+        path: MCP_PATH,
+        headers: { ...authHeaders, Host: `127.0.0.1:${port === 65535 ? 65534 : port + 1}` },
+        body: "{}",
+      });
+      expect(wrongPortHost.statusCode).toBe(403);
+
+      // Matching evil Host and Origin are STILL rejected (never compared against each other)
+      const matchingEvil = await sendRawHttpRequest({
+        port,
+        path: MCP_PATH,
+        headers: {
+          ...authHeaders,
+          Host: `rebind.attacker.test:${port}`,
+          Origin: `http://rebind.attacker.test:${port}`,
+        },
+        body: "{}",
+      });
+      expect(matchingEvil.statusCode).toBe(403);
+
+      // Disallowed Origin header with valid Host + valid Bearer token returns 403
+      const evilOrigin = await fetch(status.url!, {
+        method: "POST",
+        headers: {
+          ...authHeaders,
+          Origin: "https://evil.example",
+        },
+        body: "{}",
+      });
+      expect(evilOrigin.status).toBe(403);
+
+      // Different localhost port Origin returns 403
+      const otherPortOrigin = await fetch(status.url!, {
+        method: "POST",
+        headers: {
+          ...authHeaders,
+          Origin: `http://localhost:${port === 65535 ? 65534 : port + 1}`,
+        },
+        body: "{}",
+      });
+      expect(otherPortOrigin.status).toBe(403);
+
+      // Allowed localhost Host + absent Origin proceeds to Bearer auth (401 without token)
+      const localhostNoToken = await sendRawHttpRequest({
+        port,
+        path: MCP_PATH,
+        headers: {
+          Host: `localhost:${port}`,
+          "Content-Type": "application/json",
+        },
+        body: "{}",
+      });
+      expect(localhostNoToken.statusCode).toBe(401);
+
+      // Allowed Origin proceeds to Bearer auth (401 without token, 405 on PUT with valid token)
+      const allowedOriginNoToken = await fetch(status.url!, {
+        method: "PUT",
+        headers: { Origin: `http://localhost:${port}` },
+      });
+      expect(allowedOriginNoToken.status).toBe(401);
+
+      const allowedOriginValidToken = await fetch(status.url!, {
+        method: "PUT",
+        headers: {
+          Authorization: `Bearer ${status.token}`,
+          Origin: `http://127.0.0.1:${port}`,
+        },
+      });
+      expect(allowedOriginValidToken.status).toBe(405);
+    });
+
+    it("retries binding during the EADDRINUSE grace period and succeeds once the port frees", async () => {
       const blocker = createHttpServer((_req, res) => {
         res.writeHead(200);
         res.end("busy");
       });
       extraHttpServers.push(blocker);
 
-      const occupied = await new Promise<boolean>((resolve) => {
-        blocker.once("error", () => resolve(false));
-        blocker.once("listening", () => resolve(true));
-        blocker.listen(DEFAULT_BIND_PORT, DEFAULT_BIND_HOST);
+      const busyPort = await new Promise<number>((resolve, reject) => {
+        blocker.once("error", reject);
+        blocker.once("listening", () => {
+          resolve((blocker.address() as AddressInfo).port);
+        });
+        blocker.listen(0, DEFAULT_BIND_HOST);
       });
 
-      // Whether our blocker or an existing local process holds 4721, default server must still bind.
       const server = new SaphrenMcpServer({
         getWorkspaceState: () => null,
+        port: busyPort,
+        bindRetryAttempts: 5,
+        bindRetryDelayMs: 40,
       });
       servers.push(server);
 
+      // Release the blocking socket partway through the retry grace period.
+      setTimeout(() => {
+        blocker.close();
+        blocker.closeAllConnections();
+      }, 60);
+
       const status = await server.start();
       expect(status.running).toBe(true);
-      expect(status.port).toBeGreaterThan(0);
-      if (occupied) {
-        expect(status.port).not.toBe(DEFAULT_BIND_PORT);
-      }
+      expect(status.port).toBe(busyPort);
+    });
+
+    it("throws McpPortInUseError without hopping ports if EADDRINUSE persists past retries", async () => {
+      const blocker = createHttpServer((_req, res) => {
+        res.writeHead(200);
+        res.end("busy");
+      });
+      extraHttpServers.push(blocker);
+
+      const busyPort = await new Promise<number>((resolve, reject) => {
+        blocker.once("error", reject);
+        blocker.once("listening", () => {
+          resolve((blocker.address() as AddressInfo).port);
+        });
+        blocker.listen(0, DEFAULT_BIND_HOST);
+      });
+
+      const server = new SaphrenMcpServer({
+        getWorkspaceState: () => null,
+        port: busyPort,
+        bindRetryAttempts: 2,
+        bindRetryDelayMs: 20,
+      });
+      servers.push(server);
+
+      await expect(server.start()).rejects.toSatisfy(
+        (err: unknown) => err instanceof McpPortInUseError && err.port === busyPort,
+      );
+      expect(server.getStatus().running).toBe(false);
     });
   });
 

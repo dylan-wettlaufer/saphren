@@ -12,6 +12,7 @@ interface StatusBarProps {
   editorMode: EditorMode;
   cursor: CursorPosition;
   onToggleMcp: () => void;
+  onRegenerateMcpToken: () => void;
   onToggleEditorMode: () => void;
 }
 
@@ -25,6 +26,7 @@ export function StatusBar({
   editorMode,
   cursor,
   onToggleMcp,
+  onRegenerateMcpToken,
   onToggleEditorMode,
 }: StatusBarProps) {
   const [popoverOpen, setPopoverOpen] = useState(false);
@@ -66,7 +68,17 @@ export function StatusBar({
     ? `${mcpStatus.connectedClients} ${
         mcpStatus.connectedClients === 1 ? "client" : "clients"
       } connected`
-    : "Off";
+    : mcpStatus.error?.code === "PortInUse"
+      ? `Port ${mcpStatus.error.port ?? mcpStatus.configuredPort} busy`
+      : mcpStatus.error
+        ? "Error"
+        : "Off";
+
+  const statusDotClass = mcpStatus.running
+    ? "bg-diff-add"
+    : mcpStatus.error
+      ? "bg-conflict"
+      : "bg-text-faint";
 
   const mcpClientConfig =
     mcpStatus.running && mcpStatus.url && mcpStatus.token
@@ -113,28 +125,18 @@ export function StatusBar({
           onClick={() => setPopoverOpen((prev) => !prev)}
           className="flex items-center gap-1.5 rounded-sm px-1 py-0.5 transition-colors duration-150 hover:bg-surface-sidebar"
         >
-          <span
-            className={
-              mcpStatus.running
-                ? "size-1.5 shrink-0 rounded-full bg-diff-add"
-                : "size-1.5 shrink-0 rounded-full bg-text-faint"
-            }
-          />
+          <span className={`size-1.5 shrink-0 rounded-full ${statusDotClass}`} />
           <span className="text-text-secondary">MCP</span>
-          <span className="text-text-muted">{connectedLabel}</span>
+          <span className={mcpStatus.error && !mcpStatus.running ? "text-conflict" : "text-text-muted"}>
+            {connectedLabel}
+          </span>
         </button>
 
         {popoverOpen && (
           <div className="absolute bottom-8 left-0 z-30 w-80 max-w-[calc(100vw-2rem)] rounded-md border border-border-control bg-surface-elevated p-3.5 text-xs shadow-xl sm:w-88">
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2">
-                <span
-                  className={
-                    mcpStatus.running
-                      ? "size-2 rounded-full bg-diff-add"
-                      : "size-2 rounded-full bg-text-faint"
-                  }
-                />
+                <span className={`size-2 rounded-full ${statusDotClass}`} />
                 <span className="font-medium text-text-primary">Local MCP server</span>
               </div>
               <button
@@ -147,7 +149,13 @@ export function StatusBar({
                     : "rounded-[5px] bg-accent px-2.5 py-1 text-xs font-medium text-accent-ink transition-colors duration-150 hover:bg-accent-hover disabled:opacity-50"
                 }
               >
-                {mcpBusy ? "Working…" : mcpStatus.running ? "Stop" : "Start"}
+                {mcpBusy
+                  ? "Working…"
+                  : mcpStatus.running
+                    ? "Stop"
+                    : mcpStatus.error
+                      ? "Retry"
+                      : "Start"}
               </button>
             </div>
 
@@ -172,13 +180,23 @@ export function StatusBar({
                 <div>
                   <div className="mb-1 flex items-center justify-between text-[11px] text-text-muted">
                     <span>Bearer token</span>
-                    <button
-                      type="button"
-                      onClick={() => copyText("token", mcpStatus.token!)}
-                      className="text-text-secondary hover:text-text-primary"
-                    >
-                      {copiedField === "token" ? "Copied" : "Copy"}
-                    </button>
+                    <div className="flex items-center gap-2.5">
+                      <button
+                        type="button"
+                        disabled={mcpBusy}
+                        onClick={onRegenerateMcpToken}
+                        className="text-text-secondary hover:text-text-primary disabled:opacity-50"
+                      >
+                        Regenerate
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => copyText("token", mcpStatus.token!)}
+                        className="text-text-secondary hover:text-text-primary"
+                      >
+                        {copiedField === "token" ? "Copied" : "Copy"}
+                      </button>
+                    </div>
                   </div>
                   <div className="truncate rounded border border-border bg-surface px-2 py-1 font-mono text-[11px] text-text-body select-all">
                     {mcpStatus.token}
@@ -195,6 +213,8 @@ export function StatusBar({
                   </button>
                 )}
               </div>
+            ) : mcpStatus.error ? (
+              <p className="mt-2.5 text-xs/5 text-conflict-text">{mcpStatus.error.message}</p>
             ) : (
               <p className="mt-2.5 text-xs/5 text-text-muted">
                 Start the local Streamable HTTP server to let AI CLI agents read files and propose

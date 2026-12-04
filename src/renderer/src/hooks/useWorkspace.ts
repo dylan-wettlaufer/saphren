@@ -19,10 +19,13 @@ import { formatWorkspaceRoot } from "../utils/file-tree";
 
 const INITIAL_MCP_STATUS: McpStatus = {
   running: false,
+  enabled: true,
   url: null,
   port: null,
+  configuredPort: 4721,
   token: null,
   connectedClients: 0,
+  error: null,
 };
 
 function getErrorMessage(err: unknown): string {
@@ -117,6 +120,8 @@ export interface UseWorkspaceResult {
   acceptAllProposals: () => Promise<void>;
   jumpToNextPending: () => Promise<void>;
   toggleMcp: () => Promise<void>;
+  retryMcp: () => Promise<void>;
+  regenerateMcpToken: () => Promise<void>;
 }
 
 /**
@@ -1280,6 +1285,40 @@ export function useWorkspace(): UseWorkspaceResult {
     }
   }, [mcpBusy, mcpStatus.running]);
 
+  const retryMcp = useCallback(async () => {
+    const api = window.saphren;
+    if (!api || mcpBusy) {
+      return;
+    }
+    setMcpBusy(true);
+    setErrorMessage(null);
+    try {
+      const next = await api.mcp.start();
+      setMcpStatus(next);
+    } catch (err) {
+      setErrorMessage(getErrorMessage(err));
+    } finally {
+      setMcpBusy(false);
+    }
+  }, [mcpBusy]);
+
+  const regenerateMcpToken = useCallback(async () => {
+    const api = window.saphren;
+    if (!api || mcpBusy) {
+      return;
+    }
+    setMcpBusy(true);
+    setErrorMessage(null);
+    try {
+      const next = await api.mcp.regenerateToken();
+      setMcpStatus(next);
+    } catch (err) {
+      setErrorMessage(getErrorMessage(err));
+    } finally {
+      setMcpBusy(false);
+    }
+  }, [mcpBusy]);
+
   const dismissAcceptAllNotice = useCallback(() => {
     setAcceptAllNotice(null);
   }, []);
@@ -1348,5 +1387,7 @@ export function useWorkspace(): UseWorkspaceResult {
     acceptAllProposals,
     jumpToNextPending,
     toggleMcp,
+    retryMcp,
+    regenerateMcpToken,
   };
 }
