@@ -12,6 +12,7 @@ import {
   type DeleteEntryOptions,
   type IpcEventChannel,
   type IpcEventPayloadMap,
+  type McpInstallableAgentId,
   type OpenFileOptions,
   type SaveActiveFileOptions,
   type TreeContextMenuAction,
@@ -228,6 +229,10 @@ function registerIpcHandlers(appController: AppController): void {
   ipcMain.handle(IPC_CHANNELS.MCP_STOP, () => appController.stopMcp());
   ipcMain.handle(IPC_CHANNELS.MCP_GET_STATUS, () => appController.getMcpStatus());
   ipcMain.handle(IPC_CHANNELS.MCP_REGENERATE_TOKEN, () => appController.regenerateMcpToken());
+  ipcMain.handle(IPC_CHANNELS.MCP_GET_AGENTS, () => appController.getMcpAgents());
+  ipcMain.handle(IPC_CHANNELS.MCP_INSTALL_AGENT, (_event, agentId: McpInstallableAgentId) =>
+    appController.installMcpAgent(agentId),
+  );
 
   ipcMain.handle(IPC_CHANNELS.SHELL_OPEN_EXTERNAL, async (_event, rawUrl: unknown) => {
     if (typeof rawUrl !== "string") {

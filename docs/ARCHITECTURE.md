@@ -104,6 +104,8 @@ All IPC channel names, command signatures, and event payloads live in `src/share
 - `acceptAllProposals(): Promise<BatchAcceptResult>`
 - `getMcpStatus(): Promise<McpStatus>` _(returns `{ running, enabled, url, port, configuredPort, token, connectedClients, error }`)_
 - `regenerateMcpToken(): Promise<McpStatus>` _(rotates the persisted Bearer token atomically and restarts the server to invalidate prior sessions)_
+- `getMcpAgents(): Promise<McpAgentsSnapshot>` _(inspects allowlisted local agent configs for installed, configured, and stale-token status plus manual setup snippets)_
+- `installMcpAgent(agentId: McpInstallableAgentId): Promise<McpInstallAgentResult>` _(atomically merges Saphren's Streamable HTTP config into the allowlisted agent config file)_
 
 ### Events (Main → Renderer via `webContents.send`)
 
