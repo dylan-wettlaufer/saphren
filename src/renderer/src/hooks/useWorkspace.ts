@@ -7,6 +7,12 @@ import type {
   WorkspaceListItem,
   WorkspaceSnapshot,
 } from "@shared/ipc";
+import {
+  MAX_RECENT_FILES,
+  recordRecentFile,
+  remapRecentFilesOnFileRename,
+  remapRecentFilesOnFolderRename,
+} from "@shared/quick-switcher";
 import type { CreateWorkspaceOutcome } from "../components/NewWorkspaceModal";
 import type {
   AcceptAllNotice,
@@ -24,6 +30,44 @@ const INITIAL_MCP_STATUS: McpStatus = {
   token: null,
   connectedClients: 0,
 };
+
+const RECENT_FILES_STORAGE_PREFIX = "saphren:recent-files:";
+
+function recentFilesStorageKey(root: string): string {
+  return `${RECENT_FILES_STORAGE_PREFIX}${root.replace(/[\\/]+$/, "")}`;
+}
+
+function loadRecentFiles(root: string): string[] {
+  try {
+    const raw = window.localStorage.getItem(recentFilesStorageKey(root));
+    if (!raw) {
+      return [];
+    }
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) {
+      return [];
+    }
+    return parsed
+      .filter((entry): entry is string => typeof entry === "string" && entry.length > 0)
+      .slice(0, MAX_RECENT_FILES);
+  } catch {
+    return [];
+  }
+}
+
+function saveRecentFiles(root: string | null, recent: readonly string[]): void {
+  if (!root) {
+    return;
+  }
+  try {
+    window.localStorage.setItem(
+      recentFilesStorageKey(root),
+      JSON.stringify(recent.slice(0, MAX_RECENT_FILES)),
+    );
+  } catch {
+    // Ignore storage write errors (e.g. quota exceeded or disabled storage).
+  }
+}
 
 function getErrorMessage(err: unknown): string {
   if (err instanceof Error) {
@@ -73,6 +117,7 @@ export interface UseWorkspaceResult {
   dismissWorkspaceNotice: () => void;
   files: readonly string[];
   folders: readonly string[];
+  recentFiles: readonly string[];
   openFile: OpenFileBuffer | null;
   documentId: number;
   reloadVersion: number;
@@ -134,6 +179,7 @@ export function useWorkspace(): UseWorkspaceResult {
   const [workspaceNotice, setWorkspaceNotice] = useState<string | null>(null);
   const [files, setFiles] = useState<readonly string[]>([]);
   const [folders, setFolders] = useState<readonly string[]>([]);
+  const [recentFiles, setRecentFiles] = useState<readonly string[]>([]);
   const [openFile, setOpenFile] = useState<OpenFileBuffer | null>(null);
   const [documentId, setDocumentId] = useState(0);
   const [reloadVersion, setReloadVersion] = useState(0);
@@ -217,6 +263,18 @@ export function useWorkspace(): UseWorkspaceResult {
       );
       setFiles(snapshot?.files ?? []);
       setFolders(snapshot?.folders ?? []);
+      if (snapshot) {
+        const stored = loadRecentFiles(snapshot.root);
+        const nextRecent = initialOpenFile
+          ? recordRecentFile(stored, initialOpenFile.path)
+          : stored;
+        setRecentFiles(nextRecent);
+        if (initialOpenFile) {
+          saveRecentFiles(snapshot.root, nextRecent);
+        }
+      } else {
+        setRecentFiles([]);
+      }
       setOpenFile(initialOpenFile);
       setDocumentId((id) => id + 1);
       setAutoFocusTitle(false);
@@ -655,6 +713,11 @@ export function useWorkspace(): UseWorkspaceResult {
         bufferSyncSeqRef.current += 1;
         const buffer = await api.file.open(targetPath, options);
         setOpenFile(buffer);
+        setRecentFiles((prev) => {
+          const next = recordRecentFile(prev, buffer.path);
+          saveRecentFiles(workspaceRootRef.current, next);
+          return next;
+        });
         setDocumentId((id) => id + 1);
         setAutoFocusTitle(false);
         setUnsavedSwitchGuard(null);
@@ -707,6 +770,11 @@ export function useWorkspace(): UseWorkspaceResult {
         setFiles(result.files);
         setFolders(result.folders);
         setOpenFile(result.buffer);
+        setRecentFiles((prev) => {
+          const next = recordRecentFile(prev, result.buffer.path);
+          saveRecentFiles(workspaceRootRef.current, next);
+          return next;
+        });
         setDocumentId((id) => id + 1);
         setAutoFocusTitle(true);
         setUnsavedSwitchGuard(null);
@@ -908,6 +976,11 @@ export function useWorkspace(): UseWorkspaceResult {
         setOpenFile(result.buffer);
         setFiles(result.files);
         setFolders(result.folders);
+        setRecentFiles((prev) => {
+          const next = remapRecentFilesOnFileRename(prev, result.oldPath, result.buffer.path);
+          saveRecentFiles(workspaceRootRef.current, next);
+          return next;
+        });
         setExternalConflict((prev) =>
           prev && prev.path === result.oldPath ? { ...prev, path: result.buffer.path } : prev,
         );
@@ -997,6 +1070,11 @@ export function useWorkspace(): UseWorkspaceResult {
         filesRef.current = result.files;
         setFiles(result.files);
         setFolders(result.folders);
+        setRecentFiles((prev) => {
+          const next = remapRecentFilesOnFolderRename(prev, result.oldPath, result.newPath);
+          saveRecentFiles(workspaceRootRef.current, next);
+          return next;
+        });
         if (result.activeFile) {
           bufferSyncSeqRef.current += 1;
           openFileRef.current = result.activeFile;
@@ -1304,6 +1382,7 @@ export function useWorkspace(): UseWorkspaceResult {
     dismissWorkspaceNotice,
     files,
     folders,
+    recentFiles,
     openFile,
     documentId,
     reloadVersion,
