@@ -3,6 +3,7 @@ import FolderPlusIcon from "@hugeicons/core-free-icons/FolderPlusIcon";
 import PencilEdit02Icon from "@hugeicons/core-free-icons/PencilEdit02Icon";
 import { HugeiconsIcon } from "@hugeicons/react";
 import type { PendingChange, WorkspaceListItem } from "@shared/ipc";
+import type { SidebarResizeState } from "../hooks/useSidebarWidth";
 import type { RenameFolderOutcome } from "../hooks/useWorkspace";
 import type { FileTreeNode, StaleProposalConflict } from "../types";
 import { buildFileTree, getAncestorFolderPaths, isMacPlatform } from "../utils/file-tree";
@@ -19,6 +20,7 @@ interface SidebarProps {
   selectedFolderPath: string | null;
   proposalsByPath: ReadonlyMap<string, PendingChange>;
   staleConflicts: ReadonlyMap<string, StaleProposalConflict>;
+  sidebarResize: SidebarResizeState;
   onSelectFile: (relPath: string) => void;
   onSelectFolder: (folderPath: string | null) => void;
   onCreateFile: (parentDir?: string) => Promise<string | null>;
@@ -67,6 +69,7 @@ export function Sidebar({
   selectedFolderPath,
   proposalsByPath,
   staleConflicts,
+  sidebarResize,
   onSelectFile,
   onSelectFolder,
   onCreateFile,
@@ -464,7 +467,7 @@ export function Sidebar({
     });
 
   return (
-    <aside className="flex w-62 shrink-0 flex-col border-r border-border bg-surface-sidebar select-none max-sm:absolute max-sm:inset-y-10 max-sm:left-0 max-sm:z-20 max-sm:shadow-xl">
+    <aside className="relative flex w-(--sidebar-width) shrink-0 flex-col border-r border-border bg-surface-sidebar select-none max-sm:absolute max-sm:inset-y-10 max-sm:left-0 max-sm:z-20 max-sm:max-w-[calc(100vw-2rem)] max-sm:shadow-xl">
       {workspaceRoot && (
         <div
           role="toolbar"
@@ -530,6 +533,33 @@ export function Sidebar({
         onRevealWorkspace={onRevealWorkspace}
         onRemoveWorkspace={onRemoveWorkspace}
       />
+
+      <div
+        role="separator"
+        aria-orientation="vertical"
+        aria-label="Resize sidebar"
+        aria-valuemin={sidebarResize.minWidth}
+        aria-valuemax={sidebarResize.maxWidth}
+        aria-valuenow={sidebarResize.width}
+        tabIndex={0}
+        title="Drag to resize sidebar (double-click to reset)"
+        onPointerDown={sidebarResize.onResizePointerDown}
+        onDoubleClick={sidebarResize.onResizeDoubleClick}
+        onKeyDown={sidebarResize.onResizeKeyDown}
+        onPointerEnter={() => sidebarResize.onHandleHoverChange(true)}
+        onPointerLeave={() => sidebarResize.onHandleHoverChange(false)}
+        className="group absolute inset-y-0 -right-1 z-10 w-2 cursor-col-resize focus:outline-none"
+      >
+        <span
+          className={
+            sidebarResize.isResizing
+              ? "pointer-events-none absolute inset-y-0 right-[3px] w-[2px] bg-accent/80"
+              : sidebarResize.isHandleHovered
+                ? "pointer-events-none absolute inset-y-0 right-[3px] w-[2px] bg-border-control-hover transition-colors duration-150 group-focus-visible:bg-accent/80"
+                : "pointer-events-none absolute inset-y-0 right-[3px] w-[2px] bg-transparent transition-colors duration-150 group-focus-visible:bg-accent/80"
+          }
+        />
+      </div>
     </aside>
   );
 }
