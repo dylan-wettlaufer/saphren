@@ -10,6 +10,7 @@ import { EmptyWorkspace } from "./components/EmptyWorkspace";
 import { MarkdownEditor } from "./components/MarkdownEditor";
 import { NewWorkspaceModal } from "./components/NewWorkspaceModal";
 import { ProposalBanner } from "./components/ProposalBanner";
+import { QuickSwitcherModal } from "./components/QuickSwitcherModal";
 import { Sidebar } from "./components/Sidebar";
 import { StatusBar } from "./components/StatusBar";
 import { Titlebar } from "./components/Titlebar";
@@ -40,6 +41,7 @@ export default function App() {
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [selectedFolderPath, setSelectedFolderPath] = useState<string | null>(null);
   const [newWorkspaceModalOpen, setNewWorkspaceModalOpen] = useState(false);
+  const [quickSwitcherOpen, setQuickSwitcherOpen] = useState(false);
   const [mcpErrorBannerDismissed, setMcpErrorBannerDismissed] = useState(false);
   const [editorMode, setEditorMode] = useState<EditorMode>(loadInitialEditorMode);
   const sidebarResize = useSidebarWidth(
@@ -49,6 +51,7 @@ export default function App() {
 
   useEffect(() => {
     setSelectedFolderPath(null);
+    setQuickSwitcherOpen(false);
   }, [workspace.workspaceRoot]);
 
   useEffect(() => {
@@ -88,9 +91,9 @@ export default function App() {
     rejectProposal,
   } = workspace;
 
-  // Global keyboard shortcuts: Cmd/Ctrl+O to open folder, Cmd/Ctrl+N to create a new file,
-  // Cmd/Ctrl+S to save, Cmd/Ctrl+E to toggle Live Preview / Source mode, and
-  // Cmd/Ctrl+Enter & Backspace in diff view.
+  // Global keyboard shortcuts: Cmd/Ctrl+P for Quick Switcher, Cmd/Ctrl+O to open folder,
+  // Cmd/Ctrl+N to create a new file, Cmd/Ctrl+S to save, Cmd/Ctrl+E to toggle Live Preview /
+  // Source mode, and Cmd/Ctrl+Enter & Backspace in diff view.
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
       if (unsavedSwitchGuard || deleteConfirmGuard || newWorkspaceModalOpen) {
@@ -102,6 +105,21 @@ export default function App() {
       }
 
       const key = event.key.toLowerCase();
+      const isPrimaryMod = isMacPlatform()
+        ? event.metaKey && !event.ctrlKey
+        : event.ctrlKey && !event.metaKey;
+
+      if (key === "p" && isPrimaryMod && !event.shiftKey) {
+        event.preventDefault();
+        if (workspaceRoot) {
+          setQuickSwitcherOpen((prev) => !prev);
+        }
+        return;
+      }
+
+      if (quickSwitcherOpen) {
+        return;
+      }
       if (key === "o") {
         event.preventDefault();
         void openFolder();
@@ -124,9 +142,6 @@ export default function App() {
         return;
       }
 
-      const isPrimaryMod = isMacPlatform()
-        ? event.metaKey && !event.ctrlKey
-        : event.ctrlKey && !event.metaKey;
       if (
         key === "e" &&
         isPrimaryMod &&
@@ -172,6 +187,7 @@ export default function App() {
     unsavedSwitchGuard,
     deleteConfirmGuard,
     newWorkspaceModalOpen,
+    quickSwitcherOpen,
     proposalBusy,
     openFolder,
     createFile,
@@ -225,6 +241,7 @@ export default function App() {
             onSelectFolder={setSelectedFolderPath}
             onCreateFile={(parentDir) => workspace.createFile(parentDir)}
             onCreateFolder={(parentDir) => workspace.createFolder(parentDir)}
+            onOpenQuickSwitcher={() => setQuickSwitcherOpen(true)}
             onRenameFileAtPath={workspace.renameFileAtPath}
             onRenameFolder={workspace.renameFolder}
             onMoveFile={workspace.moveFile}
@@ -403,6 +420,21 @@ export default function App() {
         onRegenerateMcpToken={() => void workspace.regenerateMcpToken()}
         onToggleEditorMode={toggleEditorMode}
       />
+
+      {quickSwitcherOpen && workspace.workspaceRoot && (
+        <QuickSwitcherModal
+          files={workspace.files}
+          recentFiles={workspace.recentFiles}
+          activePath={workspace.openFile?.path ?? null}
+          proposalsByPath={workspace.proposalsByPath}
+          staleConflicts={workspace.staleConflicts}
+          onSelectFile={(relPath) => {
+            setSelectedFolderPath(null);
+            void workspace.selectFile(relPath);
+          }}
+          onClose={() => setQuickSwitcherOpen(false)}
+        />
+      )}
 
       {newWorkspaceModalOpen && (
         <NewWorkspaceModal

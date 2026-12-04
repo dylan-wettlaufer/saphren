@@ -26,5 +26,6 @@
     "src/shared/**/*.ts",
     "src/renderer/src/**/*.ts",
     "src/renderer/src/**/*.tsx"
-  ]
+  ],
+  "exclude": ["src/shared/**/*.test.ts"]
 }
