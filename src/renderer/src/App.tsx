@@ -4,6 +4,7 @@ import {
   ExternalConflictBanner,
   StaleProposalConflictBanner,
 } from "./components/ConflictBanner";
+import { DeleteConfirmDialog } from "./components/DeleteConfirmDialog";
 import { DiffView } from "./components/DiffView";
 import { EmptyWorkspace } from "./components/EmptyWorkspace";
 import { MarkdownEditor } from "./components/MarkdownEditor";
@@ -65,6 +66,7 @@ export default function App() {
     activeProposal,
     proposalViewMode,
     unsavedSwitchGuard,
+    deleteConfirmGuard,
     proposalBusy,
     openFolder,
     createFile,
@@ -78,7 +80,7 @@ export default function App() {
   // Cmd/Ctrl+Enter & Backspace in diff view.
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (unsavedSwitchGuard || newWorkspaceModalOpen) {
+      if (unsavedSwitchGuard || deleteConfirmGuard || newWorkspaceModalOpen) {
         return;
       }
       const mod = event.metaKey || event.ctrlKey;
@@ -155,6 +157,7 @@ export default function App() {
     activeProposal,
     proposalViewMode,
     unsavedSwitchGuard,
+    deleteConfirmGuard,
     newWorkspaceModalOpen,
     proposalBusy,
     openFolder,
@@ -203,7 +206,11 @@ export default function App() {
             onSelectFolder={setSelectedFolderPath}
             onCreateFile={(parentDir) => workspace.createFile(parentDir)}
             onCreateFolder={(parentDir) => workspace.createFolder(parentDir)}
+            onRenameFileAtPath={workspace.renameFileAtPath}
             onRenameFolder={workspace.renameFolder}
+            onMoveFile={workspace.moveFile}
+            onMoveFolder={workspace.moveFolder}
+            onDeleteEntry={workspace.requestDeleteEntry}
             onRefreshWorkspaces={() => void workspace.refreshWorkspaces()}
             onSwitchWorkspace={(id) => void workspace.switchWorkspace(id)}
             onNewWorkspace={() => setNewWorkspaceModalOpen(true)}
@@ -366,6 +373,15 @@ export default function App() {
           onCancel={workspace.cancelUnsavedSwitch}
           onDiscard={() => void workspace.confirmDiscardAndSwitch()}
           onSaveAndSwitch={() => void workspace.confirmSaveAndSwitch()}
+        />
+      )}
+
+      {workspace.deleteConfirmGuard && (
+        <DeleteConfirmDialog
+          guard={workspace.deleteConfirmGuard}
+          busy={workspace.deleteBusy}
+          onCancel={workspace.cancelDeleteConfirm}
+          onConfirm={(options) => void workspace.confirmDeleteEntry(options)}
         />
       )}
     </div>

@@ -2,11 +2,28 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import FolderPlusIcon from "@hugeicons/core-free-icons/FolderPlusIcon";
 import PencilEdit02Icon from "@hugeicons/core-free-icons/PencilEdit02Icon";
 import { HugeiconsIcon } from "@hugeicons/react";
-import type { PendingChange, WorkspaceListItem } from "@shared/ipc";
-import type { RenameFolderOutcome } from "../hooks/useWorkspace";
+import type { DeleteEntryKind, PendingChange, WorkspaceListItem } from "@shared/ipc";
+import type {
+  MoveEntryOutcome,
+  RenameFileOutcome,
+  RenameFolderOutcome,
+} from "../hooks/useWorkspace";
 import type { FileTreeNode, StaleProposalConflict } from "../types";
 import { buildFileTree, getAncestorFolderPaths, isMacPlatform } from "../utils/file-tree";
 import { WorkspaceSwitcher } from "./WorkspaceSwitcher";
+
+const TREE_ITEM_MIME = "application/x-saphren-tree-item";
+const HOVER_EXPAND_DELAY_MS = 500;
+
+interface DraggedTreeItem {
+  readonly kind: DeleteEntryKind;
+  readonly path: string;
+}
+
+interface RenamingTreeEntry {
+  readonly kind: DeleteEntryKind;
+  readonly path: string;
+}
 
 interface SidebarProps {
   workspaceRoot: string | null;
@@ -23,7 +40,11 @@ interface SidebarProps {
   onSelectFolder: (folderPath: string | null) => void;
   onCreateFile: (parentDir?: string) => Promise<string | null>;
   onCreateFolder: (parentDir?: string) => Promise<string | null>;
+  onRenameFileAtPath: (oldPath: string, newName: string) => Promise<RenameFileOutcome>;
   onRenameFolder: (oldPath: string, newName: string) => Promise<RenameFolderOutcome>;
+  onMoveFile: (oldPath: string, destParentDir: string) => Promise<MoveEntryOutcome>;
+  onMoveFolder: (oldPath: string, destParentDir: string) => Promise<MoveEntryOutcome>;
+  onDeleteEntry: (relPath: string, kind: DeleteEntryKind) => Promise<void>;
   onRefreshWorkspaces: () => void;
   onSwitchWorkspace: (id: string) => void;
   onNewWorkspace: () => void;
@@ -44,6 +65,55 @@ function collectAllFolderPaths(nodes: readonly FileTreeNode[], out: Set<string>)
 function getBaseName(relPath: string): string {
   const slashIndex = relPath.lastIndexOf("/");
   return slashIndex === -1 ? relPath : relPath.slice(slashIndex + 1);
+}
+
+function getParentDir(relPath: string): string {
+  const slashIndex = relPath.lastIndexOf("/");
+  return slashIndex === -1 ? "" : relPath.slice(0, slashIndex);
+}
+
+function hasEntryCollision(
+  destParentDir: string,
+  entryName: string,
+  files: readonly string[],
+  folders: readonly string[],
+): boolean {
+  const needleLower = entryName.toLowerCase();
+  for (const filePath of files) {
+    if (getParentDir(filePath) === destParentDir && getBaseName(filePath).toLowerCase() === needleLower) {
+      return true;
+    }
+  }
+  for (const folderPath of folders) {
+    if (
+      getParentDir(folderPath) === destParentDir &&
+      getBaseName(folderPath).toLowerCase() === needleLower
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function canDropTreeItem(
+  dragged: DraggedTreeItem,
+  destParentDir: string,
+  files: readonly string[],
+  folders: readonly string[],
+): boolean {
+  if (getParentDir(dragged.path) === destParentDir) {
+    return false;
+  }
+  if (
+    dragged.kind === "folder" &&
+    (destParentDir === dragged.path || destParentDir.startsWith(`${dragged.path}/`))
+  ) {
+    return false;
+  }
+  if (hasEntryCollision(destParentDir, getBaseName(dragged.path), files, folders)) {
+    return false;
+  }
+  return true;
 }
 
 function remapFolderPrefix(targetPath: string, oldPrefix: string, newPrefix: string): string {
@@ -71,7 +141,11 @@ export function Sidebar({
   onSelectFolder,
   onCreateFile,
   onCreateFolder,
+  onRenameFileAtPath,
   onRenameFolder,
+  onMoveFile,
+  onMoveFolder,
+  onDeleteEntry,
   onRefreshWorkspaces,
   onSwitchWorkspace,
   onNewWorkspace,
@@ -82,36 +156,69 @@ export function Sidebar({
   const isMac = useMemo(() => isMacPlatform(), []);
   const tree = useMemo(() => buildFileTree(files, folders), [files, folders]);
   const [expandedFolders, setExpandedFolders] = useState<Set<string>>(() => new Set());
-  const [renamingFolderPath, setRenamingFolderPath] = useState<string | null>(null);
+  const [renamingEntry, setRenamingEntry] = useState<RenamingTreeEntry | null>(null);
   const [renameDraft, setRenameDraft] = useState("");
   const [renameError, setRenameError] = useState<string | null>(null);
   const [renameSubmitting, setRenameSubmitting] = useState(false);
+  const [contextMenuTargetPath, setContextMenuTargetPath] = useState<string | null>(null);
+  const [draggedItem, setDraggedItem] = useState<DraggedTreeItem | null>(null);
+  const [dropTargetDir, setDropTargetDir] = useState<string | null>(null);
 
   const renameInputRef = useRef<HTMLInputElement | null>(null);
   const committingRenameRef = useRef(false);
   const skipNextBlurRef = useRef(false);
+  const draggedItemRef = useRef<DraggedTreeItem | null>(null);
+  const hoverExpandTimerRef = useRef<{
+    readonly folderPath: string;
+    readonly timerId: number;
+  } | null>(null);
 
-  // Expand all folders and clear transient rename state when switching workspaces.
+  const clearHoverExpandTimer = () => {
+    if (hoverExpandTimerRef.current !== null) {
+      window.clearTimeout(hoverExpandTimerRef.current.timerId);
+      hoverExpandTimerRef.current = null;
+    }
+  };
+
+  // Expand all folders and clear transient rename, menu, and drag state when switching workspaces.
   useEffect(() => {
     const next = new Set<string>();
     collectAllFolderPaths(tree, next);
     setExpandedFolders(next);
-    setRenamingFolderPath(null);
+    setRenamingEntry(null);
     setRenameDraft("");
     setRenameError(null);
+    setContextMenuTargetPath(null);
+    setDraggedItem(null);
+    draggedItemRef.current = null;
+    setDropTargetDir(null);
+    clearHoverExpandTimer();
   }, [workspaceRoot]);
 
-  // Clear selected or renaming folder if it disappears from the tree.
+  useEffect(() => {
+    return () => {
+      clearHoverExpandTimer();
+    };
+  }, []);
+
+  // Clear selected or renaming entry if it disappears from the tree.
   useEffect(() => {
     const folderSet = new Set(folders);
+    const fileSet = new Set(files);
     if (selectedFolderPath && !folderSet.has(selectedFolderPath)) {
       onSelectFolder(null);
     }
-    if (renamingFolderPath && !folderSet.has(renamingFolderPath)) {
-      setRenamingFolderPath(null);
-      setRenameError(null);
+    if (renamingEntry) {
+      const stillExists =
+        renamingEntry.kind === "folder"
+          ? folderSet.has(renamingEntry.path)
+          : fileSet.has(renamingEntry.path);
+      if (!stillExists) {
+        setRenamingEntry(null);
+        setRenameError(null);
+      }
     }
-  }, [folders, selectedFolderPath, renamingFolderPath, onSelectFolder]);
+  }, [files, folders, selectedFolderPath, renamingEntry, onSelectFolder]);
 
   // Auto-expand ancestor folders when a file is selected or receives a proposal.
   useEffect(() => {
@@ -142,20 +249,25 @@ export function Sidebar({
     });
   }, [activePath, proposalsByPath]);
 
-  // Focus and select text whenever a folder enters inline rename mode.
+  // Focus and select text (stem only for `.md` files) whenever an entry enters inline rename mode.
   useEffect(() => {
-    if (!renamingFolderPath) {
+    if (!renamingEntry) {
       return;
     }
     const rafId = window.requestAnimationFrame(() => {
       const input = renameInputRef.current;
-      if (input) {
-        input.focus();
+      if (!input) {
+        return;
+      }
+      input.focus();
+      if (renamingEntry.kind === "file" && /\.md$/i.test(input.value)) {
+        input.setSelectionRange(0, input.value.length - 3);
+      } else {
         input.select();
       }
     });
     return () => window.cancelAnimationFrame(rafId);
-  }, [renamingFolderPath]);
+  }, [renamingEntry]);
 
   const foldersWithPending = useMemo(() => {
     const set = new Set<string>();
@@ -209,44 +321,68 @@ export function Sidebar({
     });
   };
 
-  const startFolderRename = (folderPath: string, currentName: string) => {
-    setRenamingFolderPath(folderPath);
+  const startEntryRename = (kind: DeleteEntryKind, entryPath: string, currentName: string) => {
+    setRenamingEntry({ kind, path: entryPath });
     setRenameDraft(currentName);
     setRenameError(null);
   };
 
-  const cancelFolderRename = () => {
-    setRenamingFolderPath(null);
+  const cancelEntryRename = () => {
+    setRenamingEntry(null);
     setRenameDraft("");
     setRenameError(null);
   };
 
-  const commitFolderRename = async (options: { revertIfBlank: boolean }) => {
-    if (committingRenameRef.current || !renamingFolderPath) {
+  const commitEntryRename = async (options: { revertIfBlank: boolean }) => {
+    if (committingRenameRef.current || !renamingEntry) {
       return;
     }
 
-    const oldPath = renamingFolderPath;
+    const { kind, path: oldPath } = renamingEntry;
     const currentName = getBaseName(oldPath);
     const trimmed = renameDraft.trim();
 
     if (trimmed.length === 0) {
       if (options.revertIfBlank) {
-        cancelFolderRename();
+        cancelEntryRename();
       } else {
-        setRenameError("Folder name cannot be empty.");
+        setRenameError(kind === "folder" ? "Folder name cannot be empty." : "File name cannot be empty.");
       }
       return;
     }
 
-    if (trimmed === currentName) {
-      cancelFolderRename();
+    if (kind === "file") {
+      const stem = trimmed.replace(/\.md$/i, "").trim();
+      if (stem.length === 0) {
+        if (options.revertIfBlank) {
+          cancelEntryRename();
+        } else {
+          setRenameError("File name cannot be empty.");
+        }
+        return;
+      }
+      if (`${stem}.md` === currentName) {
+        cancelEntryRename();
+        return;
+      }
+    } else if (trimmed === currentName) {
+      cancelEntryRename();
       return;
     }
 
     committingRenameRef.current = true;
     setRenameSubmitting(true);
     try {
+      if (kind === "file") {
+        const outcome = await onRenameFileAtPath(oldPath, trimmed);
+        if (outcome.ok) {
+          cancelEntryRename();
+        } else {
+          setRenameError(outcome.error ?? "Could not rename file.");
+        }
+        return;
+      }
+
       const outcome = await onRenameFolder(oldPath, trimmed);
       if (outcome.ok) {
         const nextPath = outcome.newPath ?? oldPath;
@@ -265,7 +401,7 @@ export function Sidebar({
             }
           }
         }
-        cancelFolderRename();
+        cancelEntryRename();
       } else {
         setRenameError(outcome.error ?? "Could not rename folder.");
       }
@@ -275,8 +411,7 @@ export function Sidebar({
     }
   };
 
-  const handleCreateFileClick = async () => {
-    const parentDir = selectedFolderPath ?? undefined;
+  const handleCreateFileInDir = async (parentDir?: string) => {
     const createdPath = await onCreateFile(parentDir);
     if (createdPath) {
       expandAncestors(createdPath);
@@ -284,13 +419,203 @@ export function Sidebar({
     }
   };
 
-  const handleCreateFolderClick = async () => {
-    const parentDir = selectedFolderPath ?? undefined;
+  const handleCreateFolderInDir = async (parentDir?: string) => {
     const createdPath = await onCreateFolder(parentDir);
     if (createdPath) {
       expandAncestors(createdPath);
       onSelectFolder(createdPath);
-      startFolderRename(createdPath, getBaseName(createdPath));
+      startEntryRename("folder", createdPath, getBaseName(createdPath));
+    }
+  };
+
+  const handleCreateFileClick = async () => {
+    await handleCreateFileInDir(selectedFolderPath ?? undefined);
+  };
+
+  const handleCreateFolderClick = async () => {
+    await handleCreateFolderInDir(selectedFolderPath ?? undefined);
+  };
+
+  const openContextMenu = async (
+    event: React.MouseEvent,
+    kind: DeleteEntryKind,
+    relPath: string,
+    name: string,
+  ) => {
+    event.preventDefault();
+    event.stopPropagation();
+    const api = window.saphren;
+    if (!api) {
+      return;
+    }
+    setContextMenuTargetPath(relPath);
+    try {
+      const action = await api.entry.showContextMenu(relPath, kind);
+      setContextMenuTargetPath(null);
+      if (!action) {
+        return;
+      }
+      switch (action) {
+        case "new-file":
+          void handleCreateFileInDir(relPath);
+          break;
+        case "new-folder":
+          void handleCreateFolderInDir(relPath);
+          break;
+        case "rename":
+          startEntryRename(kind, relPath, name);
+          break;
+        case "delete":
+          void onDeleteEntry(relPath, kind);
+          break;
+      }
+    } catch {
+      setContextMenuTargetPath(null);
+    }
+  };
+
+  const handleTreeItemKeyDown = (
+    event: React.KeyboardEvent,
+    kind: DeleteEntryKind,
+    relPath: string,
+  ) => {
+    const isDeleteShortcut = isMac
+      ? event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey && event.key === "Backspace"
+      : !event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey && event.key === "Delete";
+    if (!isDeleteShortcut) {
+      return;
+    }
+    event.preventDefault();
+    event.stopPropagation();
+    void onDeleteEntry(relPath, kind);
+  };
+
+  const resetDragState = () => {
+    clearHoverExpandTimer();
+    draggedItemRef.current = null;
+    setDraggedItem(null);
+    setDropTargetDir(null);
+  };
+
+  const handleDragStart = (
+    event: React.DragEvent,
+    kind: DeleteEntryKind,
+    relPath: string,
+  ) => {
+    if (renamingEntry) {
+      event.preventDefault();
+      return;
+    }
+    const payload: DraggedTreeItem = { kind, path: relPath };
+    draggedItemRef.current = payload;
+    setDraggedItem(payload);
+    setDropTargetDir(null);
+    event.dataTransfer.effectAllowed = "move";
+    event.dataTransfer.setData(TREE_ITEM_MIME, JSON.stringify(payload));
+    event.dataTransfer.setData("text/plain", relPath);
+  };
+
+  const scheduleFolderAutoExpand = (folderPath: string) => {
+    if (expandedFolders.has(folderPath)) {
+      clearHoverExpandTimer();
+      return;
+    }
+    if (hoverExpandTimerRef.current?.folderPath === folderPath) {
+      return;
+    }
+    clearHoverExpandTimer();
+    const timerId = window.setTimeout(() => {
+      hoverExpandTimerRef.current = null;
+      setExpandedFolders((prev) => {
+        if (prev.has(folderPath)) {
+          return prev;
+        }
+        const next = new Set(prev);
+        next.add(folderPath);
+        return next;
+      });
+    }, HOVER_EXPAND_DELAY_MS);
+    hoverExpandTimerRef.current = { folderPath, timerId };
+  };
+
+  const handleDragOverTarget = (
+    event: React.DragEvent,
+    destParentDir: string,
+    autoExpandFolderPath: string | null,
+  ) => {
+    const dragged = draggedItemRef.current;
+    if (!dragged) {
+      return;
+    }
+    event.stopPropagation();
+    if (!canDropTreeItem(dragged, destParentDir, files, folders)) {
+      clearHoverExpandTimer();
+      event.dataTransfer.dropEffect = "none";
+      if (dropTargetDir !== null) {
+        setDropTargetDir(null);
+      }
+      return;
+    }
+    event.preventDefault();
+    event.dataTransfer.dropEffect = "move";
+    if (dropTargetDir !== destParentDir) {
+      setDropTargetDir(destParentDir);
+    }
+    if (autoExpandFolderPath) {
+      scheduleFolderAutoExpand(autoExpandFolderPath);
+    } else {
+      clearHoverExpandTimer();
+    }
+  };
+
+  const handleDropOnTarget = async (event: React.DragEvent, destParentDir: string) => {
+    event.preventDefault();
+    event.stopPropagation();
+    const dragged = draggedItemRef.current;
+    resetDragState();
+    if (!dragged) {
+      return;
+    }
+    if (getParentDir(dragged.path) === destParentDir) {
+      return;
+    }
+    if (
+      dragged.kind === "folder" &&
+      (destParentDir === dragged.path || destParentDir.startsWith(`${dragged.path}/`))
+    ) {
+      return;
+    }
+
+    if (dragged.kind === "file") {
+      const outcome = await onMoveFile(dragged.path, destParentDir);
+      if (outcome.ok && outcome.changed && destParentDir) {
+        expandAncestors(destParentDir, true);
+      }
+      return;
+    }
+
+    const outcome = await onMoveFolder(dragged.path, destParentDir);
+    if (outcome.ok && outcome.changed) {
+      const nextPath = outcome.newPath ?? dragged.path;
+      setExpandedFolders((prev) => {
+        const next = new Set<string>();
+        for (const folder of prev) {
+          next.add(remapFolderPrefix(folder, dragged.path, nextPath));
+        }
+        if (destParentDir) {
+          for (const ancestor of getAncestorFolderPaths(destParentDir)) {
+            next.add(ancestor);
+          }
+          next.add(destParentDir);
+        }
+        return next;
+      });
+      if (selectedFolderPath) {
+        const remappedSelected = remapFolderPrefix(selectedFolderPath, dragged.path, nextPath);
+        if (remappedSelected !== selectedFolderPath) {
+          onSelectFolder(remappedSelected);
+        }
+      }
     }
   };
 
@@ -299,7 +624,10 @@ export function Sidebar({
       if (node.kind === "folder") {
         const isExpanded = expandedFolders.has(node.path);
         const isSelected = selectedFolderPath === node.path;
-        const isRenaming = renamingFolderPath === node.path;
+        const isRenaming = renamingEntry?.kind === "folder" && renamingEntry.path === node.path;
+        const isContextTarget = contextMenuTargetPath === node.path;
+        const isDraggingSelf = draggedItem?.kind === "folder" && draggedItem.path === node.path;
+        const isDropTarget = dropTargetDir === node.path;
         const hasHiddenPending = !isExpanded && foldersWithPending.has(node.path);
         const paddingLeft = 8 + depth * 12;
 
@@ -348,13 +676,13 @@ export function Sidebar({
                       if (event.key === "Enter") {
                         event.preventDefault();
                         skipNextBlurRef.current = true;
-                        void commitFolderRename({ revertIfBlank: false }).finally(() => {
+                        void commitEntryRename({ revertIfBlank: false }).finally(() => {
                           skipNextBlurRef.current = false;
                         });
                       } else if (event.key === "Escape") {
                         event.preventDefault();
                         skipNextBlurRef.current = true;
-                        cancelFolderRename();
+                        cancelEntryRename();
                       }
                     }}
                     onBlur={() => {
@@ -362,7 +690,7 @@ export function Sidebar({
                         skipNextBlurRef.current = false;
                         return;
                       }
-                      void commitFolderRename({ revertIfBlank: true });
+                      void commitEntryRename({ revertIfBlank: true });
                     }}
                     className="min-w-0 grow bg-transparent text-[13px]/4 text-text-primary focus:outline-none"
                   />
@@ -380,17 +708,28 @@ export function Sidebar({
             ) : (
               <button
                 type="button"
+                draggable={!renamingEntry}
                 onClick={() => toggleFolder(node.path)}
                 onDoubleClick={(event) => {
                   event.stopPropagation();
-                  startFolderRename(node.path, node.name);
+                  startEntryRename("folder", node.path, node.name);
                 }}
+                onContextMenu={(event) => void openContextMenu(event, "folder", node.path, node.name)}
+                onKeyDown={(event) => handleTreeItemKeyDown(event, "folder", node.path)}
+                onDragStart={(event) => handleDragStart(event, "folder", node.path)}
+                onDragEnd={resetDragState}
+                onDragOver={(event) => handleDragOverTarget(event, node.path, node.path)}
+                onDrop={(event) => void handleDropOnTarget(event, node.path)}
                 style={{ paddingLeft }}
-                className={
-                  isSelected
-                    ? "flex h-7 shrink-0 items-center gap-1.5 rounded-[5px] bg-surface-selected pr-2 text-left text-[13px]/4 font-medium text-text-primary"
-                    : "flex h-7 shrink-0 items-center gap-1.5 rounded-[5px] pr-2 text-left text-[13px]/4 text-text-secondary transition-colors duration-150 hover:bg-surface-sidebar-hover hover:text-text-primary"
-                }
+                className={`${
+                  isDropTarget
+                    ? "flex h-7 shrink-0 items-center gap-1.5 rounded-[5px] bg-accent/15 pr-2 text-left text-[13px]/4 font-medium text-text-primary ring-1 ring-inset ring-accent/70"
+                    : isContextTarget
+                      ? "flex h-7 shrink-0 items-center gap-1.5 rounded-[5px] bg-surface-selected pr-2 text-left text-[13px]/4 font-medium text-text-primary ring-1 ring-inset ring-border-control-hover"
+                      : isSelected
+                        ? "flex h-7 shrink-0 items-center gap-1.5 rounded-[5px] bg-surface-selected pr-2 text-left text-[13px]/4 font-medium text-text-primary"
+                        : "flex h-7 shrink-0 items-center gap-1.5 rounded-[5px] pr-2 text-left text-[13px]/4 text-text-secondary transition-colors duration-150 hover:bg-surface-sidebar-hover hover:text-text-primary"
+                }${isDraggingSelf ? " opacity-45" : ""}`}
               >
                 <span className="flex w-3 shrink-0 justify-center text-text-muted">
                   <svg
@@ -425,24 +764,97 @@ export function Sidebar({
       }
 
       const isSelected = activePath === node.path;
+      const isRenamingFile = renamingEntry?.kind === "file" && renamingEntry.path === node.path;
+      const isContextTarget = contextMenuTargetPath === node.path;
+      const isDraggingSelf = draggedItem?.kind === "file" && draggedItem.path === node.path;
       const hasPending = proposalsByPath.has(node.path);
       const hasConflict = conflictedPaths.has(node.path);
       const paddingLeft = 26 + depth * 12;
+      const fileParentDir = getParentDir(node.path);
+
+      if (isRenamingFile) {
+        return (
+          <div key={node.path} className="flex flex-col">
+            <div
+              style={{ paddingLeft }}
+              className={`flex h-7 shrink-0 items-center rounded-[5px] bg-surface-selected pr-2 ring-1 ${
+                renameError ? "ring-danger-border" : "ring-border-control-hover"
+              }`}
+            >
+              <input
+                ref={renameInputRef}
+                type="text"
+                value={renameDraft}
+                readOnly={renameSubmitting}
+                aria-label="File name"
+                aria-invalid={renameError !== null}
+                spellCheck={false}
+                autoComplete="off"
+                onChange={(event) => {
+                  setRenameDraft(event.target.value);
+                  if (renameError) {
+                    setRenameError(null);
+                  }
+                }}
+                onKeyDown={(event) => {
+                  if (event.key === "Enter") {
+                    event.preventDefault();
+                    skipNextBlurRef.current = true;
+                    void commitEntryRename({ revertIfBlank: false }).finally(() => {
+                      skipNextBlurRef.current = false;
+                    });
+                  } else if (event.key === "Escape") {
+                    event.preventDefault();
+                    skipNextBlurRef.current = true;
+                    cancelEntryRename();
+                  }
+                }}
+                onBlur={() => {
+                  if (skipNextBlurRef.current) {
+                    skipNextBlurRef.current = false;
+                    return;
+                  }
+                  void commitEntryRename({ revertIfBlank: true });
+                }}
+                className="min-w-0 grow bg-transparent text-[13px]/4 text-text-primary focus:outline-none"
+              />
+            </div>
+            {renameError && (
+              <p
+                role="alert"
+                style={{ paddingLeft }}
+                className="py-1 pr-2 text-[11px]/3.5 text-danger-text"
+              >
+                {renameError}
+              </p>
+            )}
+          </div>
+        );
+      }
 
       return (
         <button
           key={node.path}
           type="button"
+          draggable={!renamingEntry}
           onClick={() => {
             onSelectFolder(null);
             onSelectFile(node.path);
           }}
+          onContextMenu={(event) => void openContextMenu(event, "file", node.path, node.name)}
+          onKeyDown={(event) => handleTreeItemKeyDown(event, "file", node.path)}
+          onDragStart={(event) => handleDragStart(event, "file", node.path)}
+          onDragEnd={resetDragState}
+          onDragOver={(event) => handleDragOverTarget(event, fileParentDir, null)}
+          onDrop={(event) => void handleDropOnTarget(event, fileParentDir)}
           style={{ paddingLeft }}
-          className={
-            isSelected
-              ? "flex h-7 shrink-0 items-center gap-1.5 rounded-[5px] bg-surface-selected pr-2 text-left text-[13px]/4 font-medium text-text-primary"
-              : "flex h-7 shrink-0 items-center gap-1.5 rounded-[5px] pr-2 text-left text-[13px]/4 text-text-secondary transition-colors duration-150 hover:bg-surface-sidebar-hover hover:text-text-primary"
-          }
+          className={`${
+            isContextTarget
+              ? "flex h-7 shrink-0 items-center gap-1.5 rounded-[5px] bg-surface-selected pr-2 text-left text-[13px]/4 font-medium text-text-primary ring-1 ring-inset ring-border-control-hover"
+              : isSelected
+                ? "flex h-7 shrink-0 items-center gap-1.5 rounded-[5px] bg-surface-selected pr-2 text-left text-[13px]/4 font-medium text-text-primary"
+                : "flex h-7 shrink-0 items-center gap-1.5 rounded-[5px] pr-2 text-left text-[13px]/4 text-text-secondary transition-colors duration-150 hover:bg-surface-sidebar-hover hover:text-text-primary"
+          }${isDraggingSelf ? " opacity-45" : ""}`}
         >
           <span className="min-w-0 grow truncate">{node.name}</span>
           <span className="flex shrink-0 items-center justify-end gap-1">
@@ -502,7 +914,17 @@ export function Sidebar({
             onSelectFolder(null);
           }
         }}
-        className="flex min-h-0 grow flex-col gap-px overflow-y-auto px-2 pt-1 pb-2"
+        onDragOver={(event) => handleDragOverTarget(event, "", null)}
+        onDragLeave={(event) => {
+          if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
+            clearHoverExpandTimer();
+            setDropTargetDir(null);
+          }
+        }}
+        onDrop={(event) => void handleDropOnTarget(event, "")}
+        className={`flex min-h-0 grow flex-col gap-px overflow-y-auto px-2 pt-1 pb-2 transition-colors duration-150 ${
+          dropTargetDir === "" ? "bg-accent/5 ring-1 ring-inset ring-accent/40" : ""
+        }`}
       >
         {!workspaceRoot ? (
           <div className="flex grow flex-col items-center justify-center px-4 text-center">
@@ -514,7 +936,22 @@ export function Sidebar({
             file or folder above.
           </div>
         ) : (
-          renderNodes(tree, 0)
+          <>
+            {renderNodes(tree, 0)}
+            {draggedItem && draggedItem.path.includes("/") && (
+              <div
+                onDragOver={(event) => handleDragOverTarget(event, "", null)}
+                onDrop={(event) => void handleDropOnTarget(event, "")}
+                className={`mt-2 flex min-h-9 shrink-0 items-center justify-center rounded-[5px] border border-dashed px-2 text-[11px]/4 transition-colors duration-150 ${
+                  dropTargetDir === ""
+                    ? "border-accent/80 bg-accent/12 text-text-primary"
+                    : "border-border-control text-text-muted"
+                }`}
+              >
+                Drop to move to workspace root
+              </div>
+            )}
+          </>
         )}
       </div>
 
