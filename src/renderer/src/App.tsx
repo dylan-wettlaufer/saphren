@@ -35,8 +35,13 @@ export default function App() {
   const workspace = useWorkspace();
   const [cursor, setCursor] = useState<CursorPosition>({ line: 1, column: 1 });
   const [sidebarOpen, setSidebarOpen] = useState(true);
+  const [selectedFolderPath, setSelectedFolderPath] = useState<string | null>(null);
   const [newWorkspaceModalOpen, setNewWorkspaceModalOpen] = useState(false);
   const [editorMode, setEditorMode] = useState<EditorMode>(loadInitialEditorMode);
+
+  useEffect(() => {
+    setSelectedFolderPath(null);
+  }, [workspace.workspaceRoot]);
 
   const toggleEditorMode = useCallback(() => {
     setEditorMode((prev) => {
@@ -55,19 +60,22 @@ export default function App() {
   }, []);
 
   const {
+    workspaceRoot,
     openFile,
     activeProposal,
     proposalViewMode,
     unsavedSwitchGuard,
     proposalBusy,
     openFolder,
+    createFile,
     saveFile,
     acceptProposal,
     rejectProposal,
   } = workspace;
 
-  // Global keyboard shortcuts: Cmd/Ctrl+O to open folder, Cmd/Ctrl+S to save,
-  // Cmd/Ctrl+E to toggle Live Preview / Source mode, and Cmd/Ctrl+Enter & Backspace in diff view.
+  // Global keyboard shortcuts: Cmd/Ctrl+O to open folder, Cmd/Ctrl+N to create a new file,
+  // Cmd/Ctrl+S to save, Cmd/Ctrl+E to toggle Live Preview / Source mode, and
+  // Cmd/Ctrl+Enter & Backspace in diff view.
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
       if (unsavedSwitchGuard || newWorkspaceModalOpen) {
@@ -82,6 +90,16 @@ export default function App() {
       if (key === "o") {
         event.preventDefault();
         void openFolder();
+        return;
+      }
+
+      if (key === "n" && !event.shiftKey && workspaceRoot) {
+        event.preventDefault();
+        void createFile(selectedFolderPath ?? undefined).then((createdPath) => {
+          if (createdPath) {
+            setSelectedFolderPath(null);
+          }
+        });
         return;
       }
 
@@ -131,6 +149,8 @@ export default function App() {
       window.removeEventListener("keydown", handleKeyDown);
     };
   }, [
+    workspaceRoot,
+    selectedFolderPath,
     openFile,
     activeProposal,
     proposalViewMode,
@@ -138,6 +158,7 @@ export default function App() {
     newWorkspaceModalOpen,
     proposalBusy,
     openFolder,
+    createFile,
     saveFile,
     acceptProposal,
     rejectProposal,
@@ -173,10 +194,16 @@ export default function App() {
             activeWorkspaceName={workspace.activeWorkspaceName}
             workspaces={workspace.workspaces}
             files={workspace.files}
+            folders={workspace.folders}
             activePath={workspace.openFile?.path ?? null}
+            selectedFolderPath={selectedFolderPath}
             proposalsByPath={workspace.proposalsByPath}
             staleConflicts={workspace.staleConflicts}
             onSelectFile={(path) => void workspace.selectFile(path)}
+            onSelectFolder={setSelectedFolderPath}
+            onCreateFile={(parentDir) => workspace.createFile(parentDir)}
+            onCreateFolder={(parentDir) => workspace.createFolder(parentDir)}
+            onRenameFolder={workspace.renameFolder}
             onRefreshWorkspaces={() => void workspace.refreshWorkspaces()}
             onSwitchWorkspace={(id) => void workspace.switchWorkspace(id)}
             onNewWorkspace={() => setNewWorkspaceModalOpen(true)}
@@ -271,6 +298,7 @@ export default function App() {
                 content={workspace.openFile.content}
                 reloadVersion={workspace.reloadVersion}
                 mode={editorMode}
+                autoFocusTitle={workspace.autoFocusTitle}
                 renameDisabled={activeExternalConflict?.deletedOnDisk === true}
                 onChange={workspace.updateContent}
                 onSave={() => void workspace.saveFile()}

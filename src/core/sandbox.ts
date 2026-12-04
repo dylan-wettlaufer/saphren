@@ -285,12 +285,64 @@ export function validateRenameFileName(rawName: string): string {
 }
 
 /**
+ * Validates a single-segment directory name for folder creation or in-place rename.
+ *
+ * Rejects empty/whitespace names, `.`, `..`, hidden dotfiles, path separators,
+ * colons, NUL bytes, and ASCII control characters.
+ */
+export function validateFolderName(rawName: string): string {
+  const trimmed = rawName.trim();
+  if (trimmed.length === 0) {
+    throw WorkspaceError.invalidFileName(rawName, "folder name cannot be empty");
+  }
+
+  if (trimmed === "." || trimmed === "..") {
+    throw WorkspaceError.invalidFileName(rawName, "folder name cannot be '.' or '..'");
+  }
+
+  if (/[\\/:]/.test(trimmed)) {
+    throw WorkspaceError.invalidFileName(rawName, "folder name cannot contain '/', '\\', or ':'");
+  }
+
+  // eslint-disable-next-line no-control-regex
+  if (/[\x00-\x1f\x7f]/.test(trimmed)) {
+    throw WorkspaceError.invalidFileName(rawName, "folder name contains control characters");
+  }
+
+  if (trimmed.startsWith(".")) {
+    throw WorkspaceError.invalidFileName(rawName, "folder name cannot start with '.'");
+  }
+
+  return trimmed;
+}
+
+/**
  * Computes the forward-slash workspace-relative path resulting from an in-place
  * rename of `oldRelPath` to `newFileName`, validating both inputs.
  */
 export function computeRenamedRelativePath(oldRelPath: string, newFileName: string): string {
   const normalizedOld = normalizeRelative(oldRelPath).split(path.sep).join("/");
   const validatedName = validateRenameFileName(newFileName);
+  const slashIndex = normalizedOld.lastIndexOf("/");
+  if (slashIndex === -1) {
+    return validatedName;
+  }
+  return `${normalizedOld.slice(0, slashIndex)}/${validatedName}`;
+}
+
+/**
+ * Computes the forward-slash workspace-relative path resulting from an in-place
+ * rename of directory `oldRelDir` to `newFolderName`, validating both inputs.
+ */
+export function computeRenamedFolderRelativePath(
+  oldRelDir: string,
+  newFolderName: string,
+): string {
+  const normalizedOld = normalizeRelative(oldRelDir).split(path.sep).join("/");
+  if (normalizedOld.length === 0) {
+    throw WorkspaceError.invalidFileName(oldRelDir, "cannot rename workspace root");
+  }
+  const validatedName = validateFolderName(newFolderName);
   const slashIndex = normalizedOld.lastIndexOf("/");
   if (slashIndex === -1) {
     return validatedName;

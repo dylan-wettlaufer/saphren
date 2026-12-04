@@ -1,4 +1,5 @@
 import {
+  computeRenamedFolderRelativePath,
   computeRenamedRelativePath,
   CORE_VERSION,
   isSameWorkspacePath,
@@ -23,6 +24,9 @@ import {
   type AppInfo,
   type BootstrapWorkspaceResult,
   type CloseActiveFileOptions,
+  type CreateFileOptions,
+  type CreateFileResult,
+  type CreateFolderResult,
   type CreateWorkspaceInput,
   type IpcEventChannel,
   type IpcEventPayloadMap,
@@ -32,6 +36,7 @@ import {
   type PendingChange,
   type RemoveWorkspaceResult,
   type RenameFileResult,
+  type RenameFolderResult,
   type SaveActiveFileOptions,
   type SaveActiveFileResult,
   type WorkspaceRegistrySnapshot,
@@ -54,6 +59,8 @@ export type ControllerWatcher = Pick<
   | "removeAllListeners"
   | "suppressRename"
   | "clearSuppressedRename"
+  | "suppressFolderRename"
+  | "clearSuppressedFolderRename"
 >;
 
 /** Minimal MCP server interface owned by `AppController` (defaults to `SaphrenMcpServer`). */
@@ -337,11 +344,11 @@ export class AppController {
             kind: removal.nextValid.kind,
           });
         } catch {
-          this.emit(IPC_CHANNELS.EVENT_TREE_UPDATED, { files: [] });
+          this.emit(IPC_CHANNELS.EVENT_TREE_UPDATED, { files: [], folders: [] });
           this.emit(IPC_CHANNELS.EVENT_PROPOSALS_UPDATED, []);
         }
       } else {
-        this.emit(IPC_CHANNELS.EVENT_TREE_UPDATED, { files: [] });
+        this.emit(IPC_CHANNELS.EVENT_TREE_UPDATED, { files: [], folders: [] });
         this.emit(IPC_CHANNELS.EVENT_PROPOSALS_UPDATED, []);
       }
     }
@@ -447,6 +454,7 @@ export class AppController {
           ...(meta ? { id: meta.id, name: meta.name, kind: meta.kind } : {}),
           root: nextState.root,
           files: [],
+          folders: [],
         }
       );
     }
@@ -487,7 +495,7 @@ export class AppController {
       }
       nextWatcher.removeAllListeners();
       await nextWatcher.stop().catch(() => {});
-      this.emit(IPC_CHANNELS.EVENT_TREE_UPDATED, { files: [] });
+      this.emit(IPC_CHANNELS.EVENT_TREE_UPDATED, { files: [], folders: [] });
       this.emit(IPC_CHANNELS.EVENT_PROPOSALS_UPDATED, []);
       throw err;
     }
@@ -503,6 +511,7 @@ export class AppController {
           ...(meta ? { id: meta.id, name: meta.name, kind: meta.kind } : {}),
           root: nextState.root,
           files: [],
+          folders: [],
         }
       );
     }
@@ -510,14 +519,15 @@ export class AppController {
     this.workspaceState = nextState;
     this.activeWorkspaceMeta = meta ?? null;
 
-    const files = nextState.listFiles();
-    this.emit(IPC_CHANNELS.EVENT_TREE_UPDATED, { files });
+    const tree = nextState.listTree();
+    this.emit(IPC_CHANNELS.EVENT_TREE_UPDATED, tree);
     this.emit(IPC_CHANNELS.EVENT_PROPOSALS_UPDATED, []);
 
     return {
       ...(meta ? { id: meta.id, name: meta.name, kind: meta.kind } : {}),
       root: nextState.root,
-      files,
+      files: tree.files,
+      folders: tree.folders,
     };
   }
 
@@ -533,10 +543,12 @@ export class AppController {
       return null;
     }
     const meta = this.activeWorkspaceMeta;
+    const tree = this.workspaceState.listTree();
     return {
       ...(meta ? { id: meta.id, name: meta.name, kind: meta.kind } : {}),
       root: this.workspaceState.root,
-      files: this.workspaceState.listFiles(),
+      files: tree.files,
+      folders: tree.folders,
     };
   }
 
@@ -636,9 +648,9 @@ export class AppController {
       throw err;
     }
 
-    const files = state.listFiles();
+    const tree = state.listTree();
     if (result.changed) {
-      this.emit(IPC_CHANNELS.EVENT_TREE_UPDATED, { files });
+      this.emit(IPC_CHANNELS.EVENT_TREE_UPDATED, tree);
       if (result.migratedProposal) {
         this.pushProposalsUpdated();
       }
@@ -647,8 +659,88 @@ export class AppController {
     return {
       oldPath: result.oldPath,
       buffer: result.buffer,
-      files,
+      files: tree.files,
+      folders: tree.folders,
       migratedProposal: result.migratedProposal,
+    };
+  }
+
+  /**
+   * Immediately creates an empty `Untitled.md` (or `Untitled N.md`) file inside
+   * `options.parentDir` (defaults to workspace root), opens it in the editor,
+   * and pushes an updated tree snapshot to the renderer.
+   */
+  createFile(options?: CreateFileOptions): CreateFileResult {
+    const state = this.requireWorkspace();
+    const created = state.createUntitledFile(options?.parentDir, {
+      discardDirty: options?.discardDirty,
+    });
+    const tree = state.listTree();
+    this.emit(IPC_CHANNELS.EVENT_TREE_UPDATED, tree);
+    return {
+      path: created.path,
+      buffer: created.buffer,
+      files: tree.files,
+      folders: tree.folders,
+    };
+  }
+
+  /**
+   * Immediately creates an empty `Untitled` (or `Untitled N`) folder inside
+   * `parentDir` (defaults to workspace root) and pushes an updated tree snapshot.
+   */
+  createFolder(parentDir?: string): CreateFolderResult {
+    const state = this.requireWorkspace();
+    const created = state.createUntitledFolder(parentDir);
+    const tree = state.listTree();
+    this.emit(IPC_CHANNELS.EVENT_TREE_UPDATED, tree);
+    return {
+      path: created.path,
+      files: tree.files,
+      folders: tree.folders,
+    };
+  }
+
+  /**
+   * Renames an existing folder in place within its parent directory, suppressing
+   * self-initiated file watcher events and pushing tree and migrated-proposal
+   * updates to the renderer.
+   */
+  renameFolder(oldPath: string, newFolderName: string): RenameFolderResult {
+    const state = this.requireWorkspace();
+    const normalizedOld = oldPath.replace(/\\/g, "/");
+    const expectedNewPath = computeRenamedFolderRelativePath(oldPath, newFolderName);
+    const willChange = expectedNewPath !== normalizedOld;
+
+    if (willChange) {
+      this.watcher?.suppressFolderRename(normalizedOld, expectedNewPath);
+    }
+
+    let result;
+    try {
+      result = state.renameFolder(oldPath, newFolderName);
+    } catch (err) {
+      if (willChange) {
+        this.watcher?.clearSuppressedFolderRename(normalizedOld, expectedNewPath);
+      }
+      throw err;
+    }
+
+    const tree = state.listTree();
+    if (result.changed) {
+      this.emit(IPC_CHANNELS.EVENT_TREE_UPDATED, tree);
+      if (result.migratedProposals.length > 0) {
+        this.pushProposalsUpdated();
+      }
+    }
+
+    return {
+      oldPath: result.oldPath,
+      newPath: result.newPath,
+      activeFile: result.activeFile,
+      files: tree.files,
+      folders: tree.folders,
+      migratedProposals: result.migratedProposals,
     };
   }
 

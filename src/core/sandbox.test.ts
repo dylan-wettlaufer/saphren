@@ -2,9 +2,11 @@ import * as path from "node:path";
 import { describe, expect, it } from "vitest";
 import { WorkspaceError } from "./error";
 import {
+  computeRenamedFolderRelativePath,
   computeRenamedRelativePath,
   isMarkdownPath,
   normalizeRelative,
+  validateFolderName,
   validateRenameFileName,
 } from "./sandbox";
 
@@ -65,5 +67,27 @@ describe("sandbox path utilities", () => {
 
     expect(computeRenamedRelativePath("notes.md", "plan.md")).toBe("plan.md");
     expect(computeRenamedRelativePath("docs/sub/notes.md", "plan.md")).toBe("docs/sub/plan.md");
+  });
+
+  it("validates single-segment folder names and computes renamed folder paths", () => {
+    expect(validateFolderName("Projects")).toBe("Projects");
+    expect(validateFolderName("  2026 Notes  ")).toBe("2026 Notes");
+
+    expectErrorCode(() => validateFolderName(""), "InvalidFileName");
+    expectErrorCode(() => validateFolderName("   "), "InvalidFileName");
+    expectErrorCode(() => validateFolderName("."), "InvalidFileName");
+    expectErrorCode(() => validateFolderName(".."), "InvalidFileName");
+    expectErrorCode(() => validateFolderName(".hidden"), "InvalidFileName");
+    expectErrorCode(() => validateFolderName("a/b"), "InvalidFileName");
+    expectErrorCode(() => validateFolderName("a\\b"), "InvalidFileName");
+    expectErrorCode(() => validateFolderName("foo:bar"), "InvalidFileName");
+    expectErrorCode(() => validateFolderName("bad\0dir"), "InvalidFileName");
+    expectErrorCode(() => validateFolderName("bad\ndir"), "InvalidFileName");
+
+    expect(computeRenamedFolderRelativePath("Projects", "Archive")).toBe("Archive");
+    expect(computeRenamedFolderRelativePath("Projects/Q1", "Q2")).toBe("Projects/Q2");
+    expectErrorCode(() => computeRenamedFolderRelativePath("", "Archive"), "InvalidFileName");
+    expectErrorCode(() => computeRenamedFolderRelativePath(".", "Archive"), "InvalidFileName");
+    expectErrorCode(() => computeRenamedFolderRelativePath("../out", "Archive"), "PathOutsideRoot");
   });
 });

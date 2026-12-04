@@ -25,11 +25,15 @@ export interface ExternalConflictState {
   readonly deletedOnDisk: boolean;
 }
 
-/** Pending file or workspace transition paused while confirming unsaved edits or proposals. */
+/** Pending file, file-creation, or workspace transition paused while confirming unsaved edits or proposals. */
 export type UnsavedSwitchGuard =
   | {
       readonly kind: "file";
       readonly targetPath: string;
+    }
+  | {
+      readonly kind: "create-file";
+      readonly parentDir?: string;
     }
   | {
       readonly kind: "workspace-switch";

@@ -36,18 +36,19 @@ function finalizeFolder(folder: MutableFolderNode): readonly FileTreeNode[] {
   return [...sortedFolders, ...sortedFiles];
 }
 
-/** Converts flat forward-slash relative paths into a sorted nested folder/file tree. */
-export function buildFileTree(files: readonly string[]): readonly FileTreeNode[] {
+/**
+ * Converts flat forward-slash relative file and folder paths into a sorted nested
+ * folder/file tree, preserving empty folders alongside populated ones.
+ */
+export function buildFileTree(
+  files: readonly string[],
+  folders: readonly string[] = [],
+): readonly FileTreeNode[] {
   const root = createFolderNode("", "");
 
-  for (const relPath of files) {
-    const segments = relPath.split("/").filter(Boolean);
-    if (segments.length === 0) {
-      continue;
-    }
-
+  const ensureFolder = (segments: readonly string[]): MutableFolderNode => {
     let current = root;
-    for (let i = 0; i < segments.length - 1; i += 1) {
+    for (let i = 0; i < segments.length; i += 1) {
       const segment = segments[i]!;
       const folderPath = segments.slice(0, i + 1).join("/");
       let next = current.folders.get(segment);
@@ -57,9 +58,25 @@ export function buildFileTree(files: readonly string[]): readonly FileTreeNode[]
       }
       current = next;
     }
+    return current;
+  };
 
+  for (const relFolder of folders) {
+    const segments = relFolder.split("/").filter(Boolean);
+    if (segments.length > 0) {
+      ensureFolder(segments);
+    }
+  }
+
+  for (const relPath of files) {
+    const segments = relPath.split("/").filter(Boolean);
+    if (segments.length === 0) {
+      continue;
+    }
+
+    const parent = ensureFolder(segments.slice(0, -1));
     const fileName = segments[segments.length - 1]!;
-    current.files.push({
+    parent.files.push({
       kind: "file",
       name: fileName,
       path: relPath,

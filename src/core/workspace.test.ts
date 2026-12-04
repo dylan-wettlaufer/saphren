@@ -325,4 +325,117 @@ describe("Workspace", () => {
       expect(ws.readFile("renamed-alias.md")).toBe("# Real\n");
     },
   );
+
+  it("lists empty folders and files via listTree while skipping hidden dirs, node_modules, and outside symlinks", () => {
+    const dir = makeTempDir();
+    const outside = makeTempDir();
+    fs.mkdirSync(path.join(dir, "EmptyFolder"), { recursive: true });
+    fs.mkdirSync(path.join(dir, "Projects/SubEmpty"), { recursive: true });
+    fs.mkdirSync(path.join(dir, ".hidden-dir"), { recursive: true });
+    fs.mkdirSync(path.join(dir, "node_modules/pkg"), { recursive: true });
+    fs.writeFileSync(path.join(dir, "Projects/readme.md"), "# Hi\n");
+    fs.writeFileSync(path.join(dir, "node_modules/pkg/README.md"), "# Ignored\n");
+    if (process.platform !== "win32") {
+      fs.symlinkSync(outside, path.join(dir, "escape_dir"));
+      fs.symlinkSync(dir, path.join(dir, "Projects/loop_root"));
+    }
+
+    const ws = Workspace.open(dir);
+    expect(ws.listTree()).toEqual({
+      files: ["Projects/readme.md"],
+      folders: ["EmptyFolder", "Projects", "Projects/SubEmpty"],
+    });
+  });
+
+  it("creates untitled files and folders with case-insensitive collision increments and sandbox checks", () => {
+    const dir = makeTempDir();
+    fs.mkdirSync(path.join(dir, "Projects"), { recursive: true });
+    fs.writeFileSync(path.join(dir, "notes.md"), "# Existing\n");
+
+    const ws = Workspace.open(dir);
+
+    // Root untitled files increment cleanly: Untitled.md -> Untitled 1.md -> Untitled 2.md.
+    const f0 = ws.createUntitledFile();
+    expect(f0.path).toBe("Untitled.md");
+    expect(ws.readFile("Untitled.md")).toBe("");
+
+    const f1 = ws.createUntitledFile();
+    expect(f1.path).toBe("Untitled 1.md");
+
+    // Case-insensitive collision avoidance: pre-creating lowercase `untitled 2.md` skips to `Untitled 3.md`.
+    fs.writeFileSync(path.join(dir, "untitled 2.md"), "existing lowercase");
+    const f3 = ws.createUntitledFile();
+    expect(f3.path).toBe("Untitled 3.md");
+    expect(ws.readFile("untitled 2.md")).toBe("existing lowercase");
+
+    // Nested parent directory creation.
+    const nestedFile = ws.createUntitledFile("Projects");
+    expect(nestedFile.path).toBe("Projects/Untitled.md");
+    expect(ws.readFile("Projects/Untitled.md")).toBe("");
+
+    // Root and nested untitled folders increment cleanly.
+    const d0 = ws.createUntitledFolder();
+    expect(d0.path).toBe("Untitled");
+    expect(fs.statSync(path.join(dir, "Untitled")).isDirectory()).toBe(true);
+
+    const d1 = ws.createUntitledFolder();
+    expect(d1.path).toBe("Untitled 1");
+
+    const nestedDir = ws.createUntitledFolder("Projects");
+    expect(nestedDir.path).toBe("Projects/Untitled");
+    expect(fs.statSync(path.join(dir, "Projects/Untitled")).isDirectory()).toBe(true);
+
+    // Sandbox & validation checks.
+    expectErrorCode(() => ws.createUntitledFile("../outside"), "PathOutsideRoot");
+    expectErrorCode(() => ws.createUntitledFolder("../outside"), "PathOutsideRoot");
+    expectErrorCode(() => ws.createUntitledFile("missing-dir"), "NotFound");
+    expectErrorCode(() => ws.createUntitledFolder("missing-dir"), "NotFound");
+    expectErrorCode(() => ws.createUntitledFile("notes.md"), "NotADirectory");
+    expectErrorCode(() => ws.createUntitledFolder("notes.md"), "NotADirectory");
+  });
+
+  it("renames folders in place while enforcing collisions, case-only renames, and sandbox rules", () => {
+    const dir = makeTempDir();
+    fs.mkdirSync(path.join(dir, "Untitled"), { recursive: true });
+    fs.mkdirSync(path.join(dir, "Other"), { recursive: true });
+    fs.mkdirSync(path.join(dir, "Projects/Draft"), { recursive: true });
+    fs.writeFileSync(path.join(dir, "Projects/Draft/spec.md"), "# Spec\n");
+
+    const ws = Workspace.open(dir);
+
+    // Identical name is a no-op.
+    const noop = ws.renameFolder("Untitled", "Untitled");
+    expect(noop.changed).toBe(false);
+    expect(noop.newPath).toBe("Untitled");
+
+    // Rename root folder.
+    const renamedRoot = ws.renameFolder("Untitled", "Notes");
+    expect(renamedRoot.changed).toBe(true);
+    expect(renamedRoot.oldPath).toBe("Untitled");
+    expect(renamedRoot.newPath).toBe("Notes");
+    expect(fs.existsSync(path.join(dir, "Untitled"))).toBe(false);
+    expect(fs.statSync(path.join(dir, "Notes")).isDirectory()).toBe(true);
+
+    // Case-only rename succeeds and updates directory listing casing.
+    const caseOnly = ws.renameFolder("Notes", "notes");
+    expect(caseOnly.changed).toBe(true);
+    expect(caseOnly.newPath).toBe("notes");
+    expect(fs.readdirSync(dir)).toContain("notes");
+    expect(fs.readdirSync(dir)).not.toContain("Notes");
+
+    // Rename nested folder preserves files inside.
+    const nested = ws.renameFolder("Projects/Draft", "Final");
+    expect(nested.changed).toBe(true);
+    expect(nested.newPath).toBe("Projects/Final");
+    expect(ws.readFile("Projects/Final/spec.md")).toBe("# Spec\n");
+
+    // Collisions & invalid names rejected.
+    expectErrorCode(() => ws.renameFolder("notes", "Other"), "AlreadyExists");
+    expectErrorCode(() => ws.renameFolder("", "Renamed"), "InvalidFileName");
+    expectErrorCode(() => ws.renameFolder("notes", "../escape"), "InvalidFileName");
+    expectErrorCode(() => ws.renameFolder("notes", "sub/nested"), "InvalidFileName");
+    expectErrorCode(() => ws.renameFolder("notes", ".hidden"), "InvalidFileName");
+    expectErrorCode(() => ws.renameFolder("Projects/Final/spec.md", "NotADir"), "NotADirectory");
+    expectErrorCode(() => ws.renameFolder("missing", "Renamed"), "NotFound");
+  });
 });

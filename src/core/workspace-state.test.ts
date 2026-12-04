@@ -796,4 +796,70 @@ describe("WorkspaceState proposals", () => {
     expect(state.activeFile?.path).toBe("renamed.md");
     expect(state.activeFile?.content).toBe("local dirty\n");
   });
+
+  it("creates untitled files and folders while respecting the dirty-buffer guard", () => {
+    const dir = makeTempDir();
+    fs.writeFileSync(path.join(dir, "existing.md"), "# Existing\n");
+
+    const state = WorkspaceState.open(dir);
+    state.openFile("existing.md");
+    state.updateBuffer("existing.md", "# Dirty unsaved edit\n");
+
+    // Creating a folder must not disturb the dirty active buffer.
+    const folder = state.createUntitledFolder();
+    expect(folder.path).toBe("Untitled");
+    expect(state.activeFile?.path).toBe("existing.md");
+    expect(state.activeFile?.isDirty).toBe(true);
+
+    // Creating a file while active buffer is dirty throws UnsavedChanges without leaving an orphan file.
+    expectErrorCode(() => state.createUntitledFile("Untitled"), "UnsavedChanges");
+    expect(fs.readdirSync(path.join(dir, "Untitled"))).toEqual([]);
+
+    // Passing discardDirty: true creates and opens the new clean empty file.
+    const created = state.createUntitledFile("Untitled", { discardDirty: true });
+    expect(created.path).toBe("Untitled/Untitled.md");
+    expect(created.buffer.path).toBe("Untitled/Untitled.md");
+    expect(created.buffer.content).toBe("");
+    expect(created.buffer.isDirty).toBe(false);
+    expect(state.activeFile).toEqual(created.buffer);
+  });
+
+  it("renames a folder, updating an open dirty active file and migrating pending proposals inside it", () => {
+    const dir = makeTempDir();
+    fs.mkdirSync(path.join(dir, "Drafts/Nested"), { recursive: true });
+    fs.writeFileSync(path.join(dir, "Drafts/Nested/spec.md"), "v1\n");
+    fs.writeFileSync(path.join(dir, "Drafts/other.md"), "other v1\n");
+    fs.writeFileSync(path.join(dir, "root.md"), "root v1\n");
+
+    const state = WorkspaceState.open(dir);
+    state.openFile("Drafts/Nested/spec.md");
+    state.updateBuffer("Drafts/Nested/spec.md", "v1\nlocal edit\n");
+
+    const pNested = state.proposeEdit("Drafts/Nested/spec.md", "v1\nlocal edit\nagent\n", "Edit 1");
+    const pOther = state.proposeEdit("Drafts/other.md", "other v2\n", "Edit 2");
+    const pRoot = state.proposeEdit("root.md", "root v2\n", "Edit 3");
+
+    const renamed = state.renameFolder("Drafts", "Projects");
+    expect(renamed.changed).toBe(true);
+    expect(renamed.oldPath).toBe("Drafts");
+    expect(renamed.newPath).toBe("Projects");
+    expect(renamed.activeFile?.path).toBe("Projects/Nested/spec.md");
+    expect(renamed.activeFile?.content).toBe("v1\nlocal edit\n");
+    expect(renamed.activeFile?.isDirty).toBe(true);
+    expect(renamed.migratedProposals.map((p) => p.path).sort()).toEqual([
+      "Projects/Nested/spec.md",
+      "Projects/other.md",
+    ]);
+
+    expect(state.getProposal(pNested.id)?.path).toBe("Projects/Nested/spec.md");
+    expect(state.getProposal(pOther.id)?.path).toBe("Projects/other.md");
+    expect(state.getProposal(pRoot.id)?.path).toBe("root.md");
+    expect(state.getProposalForPath("Projects/Nested/spec.md")?.id).toBe(pNested.id);
+    expect(state.getProposalForPath("Projects/other.md")?.id).toBe(pOther.id);
+
+    // Accepting a migrated proposal writes cleanly to the renamed path.
+    const accepted = state.acceptProposal(pOther.id);
+    expect(accepted.status).toBe("accepted");
+    expect(fs.readFileSync(path.join(dir, "Projects/other.md"), "utf8")).toBe("other v2\n");
+  });
 });

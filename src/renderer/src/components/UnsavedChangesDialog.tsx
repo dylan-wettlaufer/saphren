@@ -29,7 +29,7 @@ export function UnsavedChangesDialog({
     };
   }, [onCancel]);
 
-  if (guard.kind === "file") {
+  if (guard.kind === "file" || guard.kind === "create-file") {
     return (
       <div
         role="dialog"
@@ -39,11 +39,17 @@ export function UnsavedChangesDialog({
       >
         <div className="w-full max-w-md rounded-lg border border-border-control bg-surface-elevated p-5 shadow-2xl">
           <h2 id="unsaved-dialog-title" className="text-sm font-medium text-text-primary">
-            Unsaved changes in {activePath}
+            Unsaved changes in {activePath ?? "active file"}
           </h2>
           <p className="mt-2 text-xs/5 text-text-secondary">
-            Save your changes before opening{" "}
-            <span className="font-mono text-text-primary">{guard.targetPath}</span>?
+            {guard.kind === "create-file" ? (
+              <>Save your changes before creating a new file?</>
+            ) : (
+              <>
+                Save your changes before opening{" "}
+                <span className="font-mono text-text-primary">{guard.targetPath}</span>?
+              </>
+            )}
           </p>
           <div className="mt-5 flex flex-wrap items-center justify-end gap-2">
             <button

@@ -6,6 +6,8 @@ import * as sandbox from "./sandbox";
 
 let tempFileCounter = 0;
 const utf8Decoder = new TextDecoder("utf-8", { fatal: true });
+const IGNORED_DIR_NAMES = new Set(["node_modules"]);
+const UNTITLED_BASE_NAME = "Untitled";
 
 /** A single line match returned by a case-insensitive workspace search. */
 export interface SearchMatch {
@@ -17,6 +19,28 @@ export interface SearchMatch {
   snippet: string;
 }
 
+/** Sorted workspace-relative `.md` files and directories (including empty directories). */
+export interface WorkspaceTree {
+  readonly files: string[];
+  readonly folders: string[];
+}
+
+/** Result returned by `Workspace.createUntitledFile`. */
+export interface CreateWorkspaceFileResult {
+  /** Forward-slash path relative to the workspace root. */
+  readonly path: string;
+  /** Canonical OS path of the created file inside the workspace root. */
+  readonly canonicalPath: string;
+}
+
+/** Result returned by `Workspace.createUntitledFolder`. */
+export interface CreateWorkspaceFolderResult {
+  /** Forward-slash path relative to the workspace root. */
+  readonly path: string;
+  /** Canonical OS path of the created folder inside the workspace root. */
+  readonly canonicalPath: string;
+}
+
 /** Result returned by `Workspace.renameFile`. */
 export interface RenameWorkspaceFileResult {
   /** Previous forward-slash path relative to the workspace root. */
@@ -24,6 +48,18 @@ export interface RenameWorkspaceFileResult {
   /** New forward-slash path relative to the workspace root. */
   readonly newPath: string;
   /** Canonical OS path of the renamed file inside the workspace root. */
+  readonly canonicalPath: string;
+  /** Whether a rename was actually performed on disk (`false` for identical-name no-ops). */
+  readonly changed: boolean;
+}
+
+/** Result returned by `Workspace.renameFolder`. */
+export interface RenameWorkspaceFolderResult {
+  /** Previous forward-slash path relative to the workspace root. */
+  readonly oldPath: string;
+  /** New forward-slash path relative to the workspace root. */
+  readonly newPath: string;
+  /** Canonical OS path of the renamed folder inside the workspace root. */
   readonly canonicalPath: string;
   /** Whether a rename was actually performed on disk (`false` for identical-name no-ops). */
   readonly changed: boolean;
@@ -102,10 +138,11 @@ export class Workspace {
   }
 
   /**
-   * Lists all `.md` files under the workspace (or an optional `subpath`),
-   * returning sorted, forward-slash paths relative to `root`.
+   * Lists all `.md` files and subdirectories (including empty directories) under
+   * the workspace (or an optional `subpath`), returning sorted forward-slash
+   * paths relative to `root`.
    */
-  listFiles(subpath?: string): string[] {
+  listTree(subpath?: string): WorkspaceTree {
     let startDir: string;
     if (!subpath || subpath === ".") {
       startDir = this.root;
@@ -119,9 +156,21 @@ export class Workspace {
 
     const visitedDirs = new Set<string>([startDir]);
     const files = new Set<string>();
-    this.walkMarkdownFiles(startDir, visitedDirs, files);
+    const folders = new Set<string>();
+    this.walkTree(startDir, visitedDirs, files, folders);
 
-    return Array.from(files).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+    return {
+      files: Array.from(files).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0)),
+      folders: Array.from(folders).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0)),
+    };
+  }
+
+  /**
+   * Lists all `.md` files under the workspace (or an optional `subpath`),
+   * returning sorted, forward-slash paths relative to `root`.
+   */
+  listFiles(subpath?: string): string[] {
+    return this.listTree(subpath).files;
   }
 
   /** Performs a case-insensitive substring search across all `.md` files in the workspace. */
@@ -369,10 +418,243 @@ export class Workspace {
     };
   }
 
-  private walkMarkdownFiles(
+  /**
+   * Immediately creates an empty `.md` file named `Untitled.md` (or `Untitled 1.md`,
+   * `Untitled 2.md`, ... on collision) inside `parentDir` (defaults to workspace root).
+   *
+   * Enforces workspace sandbox boundaries and uses exclusive creation (`wx`) so an
+   * existing file is never overwritten.
+   */
+  createUntitledFile(parentDir?: string): CreateWorkspaceFileResult {
+    const { parentRel, canonicalParent } = this.resolveParentDirectory(parentDir);
+
+    let entries: string[];
+    try {
+      entries = fs.readdirSync(canonicalParent);
+    } catch (err) {
+      throw WorkspaceError.io(canonicalParent, err);
+    }
+    const existingLower = new Set(entries.map((entry) => entry.toLowerCase()));
+
+    for (let suffix = 0; ; suffix += 1) {
+      const fileName =
+        suffix === 0 ? `${UNTITLED_BASE_NAME}.md` : `${UNTITLED_BASE_NAME} ${suffix}.md`;
+      if (existingLower.has(fileName.toLowerCase())) {
+        continue;
+      }
+
+      const candidatePath = path.join(canonicalParent, fileName);
+      let fd: number;
+      try {
+        fd = fs.openSync(candidatePath, "wx");
+      } catch (err) {
+        if (getErrnoCode(err) === "EEXIST") {
+          existingLower.add(fileName.toLowerCase());
+          continue;
+        }
+        throw WorkspaceError.io(candidatePath, err);
+      }
+
+      try {
+        fs.closeSync(fd);
+      } catch (err) {
+        throw WorkspaceError.io(candidatePath, err);
+      }
+
+      const relPath = parentRel ? `${parentRel}/${fileName}` : fileName;
+      const canonicalPath = sandbox.resolveExisting(this.root, relPath);
+      return { path: relPath, canonicalPath };
+    }
+  }
+
+  /**
+   * Immediately creates an empty directory named `Untitled` (or `Untitled 1`,
+   * `Untitled 2`, ... on collision) inside `parentDir` (defaults to workspace root).
+   */
+  createUntitledFolder(parentDir?: string): CreateWorkspaceFolderResult {
+    const { parentRel, canonicalParent } = this.resolveParentDirectory(parentDir);
+
+    let entries: string[];
+    try {
+      entries = fs.readdirSync(canonicalParent);
+    } catch (err) {
+      throw WorkspaceError.io(canonicalParent, err);
+    }
+    const existingLower = new Set(entries.map((entry) => entry.toLowerCase()));
+
+    for (let suffix = 0; ; suffix += 1) {
+      const folderName = suffix === 0 ? UNTITLED_BASE_NAME : `${UNTITLED_BASE_NAME} ${suffix}`;
+      if (existingLower.has(folderName.toLowerCase())) {
+        continue;
+      }
+
+      const candidatePath = path.join(canonicalParent, folderName);
+      try {
+        fs.mkdirSync(candidatePath);
+      } catch (err) {
+        if (getErrnoCode(err) === "EEXIST") {
+          existingLower.add(folderName.toLowerCase());
+          continue;
+        }
+        throw WorkspaceError.io(candidatePath, err);
+      }
+
+      const relPath = parentRel ? `${parentRel}/${folderName}` : folderName;
+      const canonicalPath = sandbox.resolveExisting(this.root, relPath);
+      return { path: relPath, canonicalPath };
+    }
+  }
+
+  /**
+   * Renames an existing directory in place within its parent directory inside
+   * the workspace sandbox.
+   *
+   * Rejects workspace root, invalid names, cross-directory paths, and collisions
+   * with other existing entries while supporting case-only renames on
+   * case-insensitive filesystems.
+   */
+  renameFolder(oldRelDir: string, newFolderName: string): RenameWorkspaceFolderResult {
+    const normalizedOld = sandbox.normalizeRelative(oldRelDir).split(path.sep).join("/");
+    if (normalizedOld.length === 0) {
+      throw WorkspaceError.invalidFileName(oldRelDir, "cannot rename workspace root");
+    }
+
+    const canonicalSource = sandbox.resolveExisting(this.root, oldRelDir);
+    if (!fs.statSync(canonicalSource).isDirectory()) {
+      throw WorkspaceError.notADirectory(oldRelDir);
+    }
+
+    const validatedName = sandbox.validateFolderName(newFolderName);
+    const slashIndex = normalizedOld.lastIndexOf("/");
+    const oldDirRel = slashIndex === -1 ? "" : normalizedOld.slice(0, slashIndex);
+    const oldFolderName = slashIndex === -1 ? normalizedOld : normalizedOld.slice(slashIndex + 1);
+    const newRelPath = oldDirRel ? `${oldDirRel}/${validatedName}` : validatedName;
+
+    if (oldFolderName === validatedName) {
+      return {
+        oldPath: normalizedOld,
+        newPath: normalizedOld,
+        canonicalPath: canonicalSource,
+        changed: false,
+      };
+    }
+
+    const canonicalParent = oldDirRel
+      ? sandbox.resolveExisting(this.root, oldDirRel)
+      : this.root;
+    const sourcePath = path.join(canonicalParent, oldFolderName);
+    const destPath = path.join(canonicalParent, validatedName);
+
+    let sourceStat: fs.Stats;
+    try {
+      sourceStat = fs.lstatSync(sourcePath);
+    } catch (err) {
+      if (getErrnoCode(err) === "ENOENT") {
+        throw WorkspaceError.notFound(oldRelDir);
+      }
+      throw WorkspaceError.io(sourcePath, err);
+    }
+
+    let entries: string[];
+    try {
+      entries = fs.readdirSync(canonicalParent);
+    } catch (err) {
+      throw WorkspaceError.io(canonicalParent, err);
+    }
+
+    if (entries.includes(validatedName)) {
+      throw WorkspaceError.alreadyExists(newRelPath);
+    }
+
+    const isCaseOnlyNameChange = oldFolderName.toLowerCase() === validatedName.toLowerCase();
+
+    let destStat: fs.Stats | null = null;
+    try {
+      destStat = fs.lstatSync(destPath);
+    } catch (err) {
+      if (getErrnoCode(err) !== "ENOENT") {
+        throw WorkspaceError.io(destPath, err);
+      }
+    }
+
+    if (destStat !== null) {
+      const sameDirOnCaseInsensitiveFs =
+        isCaseOnlyNameChange &&
+        destStat.dev === sourceStat.dev &&
+        destStat.ino === sourceStat.ino;
+      if (!sameDirOnCaseInsensitiveFs) {
+        throw WorkspaceError.alreadyExists(newRelPath);
+      }
+    }
+
+    try {
+      fs.renameSync(sourcePath, destPath);
+    } catch (err) {
+      throw WorkspaceError.io(destPath, err);
+    }
+
+    // Some case-insensitive filesystems treat a direct case-only rename as a no-op;
+    // verify the directory listing and fall back to a two-step rename via a hidden sibling.
+    if (isCaseOnlyNameChange) {
+      let updatedEntries: string[];
+      try {
+        updatedEntries = fs.readdirSync(canonicalParent);
+      } catch (err) {
+        throw WorkspaceError.io(canonicalParent, err);
+      }
+
+      if (!updatedEntries.includes(validatedName)) {
+        const tmpPath = reserveTempSiblingPath(canonicalParent, ".saphren-rename-");
+        try {
+          fs.renameSync(sourcePath, tmpPath);
+        } catch (err) {
+          throw WorkspaceError.io(tmpPath, err);
+        }
+        try {
+          fs.renameSync(tmpPath, destPath);
+        } catch (err) {
+          try {
+            fs.renameSync(tmpPath, sourcePath);
+          } catch {
+            // Best-effort rollback if second rename fails.
+          }
+          throw WorkspaceError.io(destPath, err);
+        }
+      }
+    }
+
+    const canonicalDest = sandbox.resolveExisting(this.root, newRelPath);
+    return {
+      oldPath: normalizedOld,
+      newPath: newRelPath,
+      canonicalPath: canonicalDest,
+      changed: true,
+    };
+  }
+
+  private resolveParentDirectory(parentDir?: string): {
+    parentRel: string;
+    canonicalParent: string;
+  } {
+    if (!parentDir || parentDir === ".") {
+      return { parentRel: "", canonicalParent: this.root };
+    }
+    const normalized = sandbox.normalizeRelative(parentDir).split(path.sep).join("/");
+    if (normalized.length === 0) {
+      return { parentRel: "", canonicalParent: this.root };
+    }
+    const canonicalParent = sandbox.resolveExisting(this.root, parentDir);
+    if (!fs.statSync(canonicalParent).isDirectory()) {
+      throw WorkspaceError.notADirectory(parentDir);
+    }
+    return { parentRel: normalized, canonicalParent };
+  }
+
+  private walkTree(
     dir: string,
     visitedDirs: Set<string>,
     files: Set<string>,
+    folders: Set<string>,
   ): void {
     let entries: fs.Dirent[];
     try {
@@ -408,11 +690,18 @@ export class Workspace {
       }
 
       if (stat.isDirectory()) {
+        if (IGNORED_DIR_NAMES.has(entry.name)) {
+          continue;
+        }
         // Recurse on canonical path and track visited dirs to prevent symlink
         // cycles and keep yielded relative paths deterministic.
         if (!visitedDirs.has(canonical)) {
           visitedDirs.add(canonical);
-          this.walkMarkdownFiles(canonical, visitedDirs, files);
+          const rel = sandbox.toRelativeString(this.root, entryPath);
+          if (rel !== null) {
+            folders.add(rel);
+          }
+          this.walkTree(canonical, visitedDirs, files, folders);
         }
       } else if (
         stat.isFile() &&

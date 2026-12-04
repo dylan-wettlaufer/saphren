@@ -7,6 +7,9 @@ import {
   type AppInfo,
   type BootstrapWorkspaceResult,
   type CloseActiveFileOptions,
+  type CreateFileOptions,
+  type CreateFileResult,
+  type CreateFolderResult,
   type CreateWorkspaceInput,
   type IpcEventChannel,
   type IpcEventPayloadMap,
@@ -16,6 +19,7 @@ import {
   type PendingChange,
   type RemoveWorkspaceResult,
   type RenameFileResult,
+  type RenameFolderResult,
   type SaphrenApi,
   type SaveActiveFileOptions,
   type SaveActiveFileResult,
@@ -78,6 +82,19 @@ const api: SaphrenApi = {
       ipcRenderer.invoke(IPC_CHANNELS.FILE_RELOAD_FROM_DISK) as Promise<OpenFileBuffer>,
     rename: (newFileName: string) =>
       ipcRenderer.invoke(IPC_CHANNELS.FILE_RENAME, newFileName) as Promise<RenameFileResult>,
+    create: (options?: CreateFileOptions) =>
+      ipcRenderer.invoke(IPC_CHANNELS.FILE_CREATE, options) as Promise<CreateFileResult>,
+  },
+
+  folder: {
+    create: (parentDir?: string) =>
+      ipcRenderer.invoke(IPC_CHANNELS.FOLDER_CREATE, parentDir) as Promise<CreateFolderResult>,
+    rename: (oldPath: string, newFolderName: string) =>
+      ipcRenderer.invoke(
+        IPC_CHANNELS.FOLDER_RENAME,
+        oldPath,
+        newFolderName,
+      ) as Promise<RenameFolderResult>,
   },
 
   proposals: {
