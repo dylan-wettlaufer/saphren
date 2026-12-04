@@ -15,12 +15,17 @@ import {
 } from "@core/index";
 import {
   DEFAULT_BIND_ADDR,
+  DEFAULT_BIND_HOST,
   DEFAULT_BIND_PORT,
+  detectMcpAgents,
   generateMcpToken,
+  installMcpAgentConfig,
+  isInstallableMcpAgentId,
   MCP_PATH,
   McpConfigStore,
   McpPortInUseError,
   SaphrenMcpServer,
+  type McpAgentEnvironmentOptions,
   type SaphrenMcpServerOptions,
 } from "@mcp/index";
 import {
@@ -41,6 +46,9 @@ import {
   type DeleteImpactView,
   type IpcEventChannel,
   type IpcEventPayloadMap,
+  type McpAgentsSnapshot,
+  type McpInstallAgentResult,
+  type McpInstallableAgentId,
   type McpStatus,
   type McpStatusError,
   type MoveFileResult,
@@ -111,6 +119,8 @@ export interface AppControllerOptions {
   ) => ControllerWatcher;
   /** Optional factory override for constructing an MCP server instance. */
   createMcpServer?: (options: SaphrenMcpServerOptions) => ControllerMcpServer;
+  /** Optional environment overrides for MCP agent config detection/install (used in tests). */
+  agentEnvironment?: McpAgentEnvironmentOptions;
   /** Optional callback for non-fatal background watcher errors. */
   onWatcherError?: (error: Error) => void;
 }
@@ -144,6 +154,7 @@ export class AppController {
     options?: WorkspaceWatcherOptions,
   ) => ControllerWatcher;
   private readonly createMcpServerFn: (options: SaphrenMcpServerOptions) => ControllerMcpServer;
+  private readonly agentEnvironment?: McpAgentEnvironmentOptions;
   private readonly onWatcherError?: (error: Error) => void;
 
   private workspaceState: WorkspaceState | null = null;
@@ -176,6 +187,7 @@ export class AppController {
     this.createWatcherFn =
       options.createWatcher ?? ((state, opts) => new WorkspaceWatcher(state, opts));
     this.createMcpServerFn = options.createMcpServer ?? ((opts) => new SaphrenMcpServer(opts));
+    this.agentEnvironment = options.agentEnvironment;
     this.onWatcherError = options.onWatcherError;
   }
 
@@ -1153,6 +1165,35 @@ export class AppController {
     return task;
   }
 
+  /** Inspects allowlisted local agent configs and returns detection/stale status. */
+  getMcpAgents(): McpAgentsSnapshot {
+    this.assertNotDisposed();
+    return detectMcpAgents(this.resolveMcpConnectionTarget(), this.agentEnvironment);
+  }
+
+  /** Atomically installs or updates Saphren's MCP entry for an allowlisted agent ID. */
+  installMcpAgent(agentId: McpInstallableAgentId): McpInstallAgentResult {
+    this.assertNotDisposed();
+    if (!isInstallableMcpAgentId(agentId)) {
+      throw new Error(`Unsupported MCP agent: ${String(agentId)}`);
+    }
+
+    const target = this.resolveMcpConnectionTarget();
+    if (!target.url || !target.token) {
+      throw new Error("Start the local MCP server before adding Saphren to an agent.");
+    }
+
+    const outcome = installMcpAgentConfig(
+      agentId,
+      { url: target.url, token: target.token },
+      this.agentEnvironment,
+    );
+    return {
+      ...outcome,
+      agents: this.getMcpAgents(),
+    };
+  }
+
   /**
    * Cleanly shuts down the active file watcher and local MCP server without altering
    * persisted `mcp.json` enabled state so MCP restarts automatically on next launch.
@@ -1381,6 +1422,28 @@ export class AppController {
       this.inMemoryMcpToken = generateMcpToken();
     }
     return this.inMemoryMcpToken;
+  }
+
+  private peekMcpToken(): string | null {
+    if (this.mcpOptions?.token !== undefined) {
+      return this.mcpOptions.token;
+    }
+    if (this.mcpConfigStore) {
+      return this.mcpConfigStore.getConfig().token;
+    }
+    return this.inMemoryMcpToken;
+  }
+
+  private resolveMcpConnectionTarget(): { readonly url: string | null; readonly token: string | null } {
+    const live = this.mcpServer?.getStatus();
+    if (live?.running && live.url) {
+      return { url: live.url, token: live.token };
+    }
+    const configuredPort = this.resolveConfiguredMcpPort();
+    const url =
+      configuredPort > 0 ? `http://${DEFAULT_BIND_HOST}:${configuredPort}${MCP_PATH}` : null;
+    const token = this.peekMcpToken();
+    return { url, token };
   }
 
   private async stopWatcher(): Promise<void> {

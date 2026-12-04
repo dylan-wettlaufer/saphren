@@ -123,6 +123,7 @@ describe("AppController", () => {
     registry?: WorkspaceRegistry;
     mcpConfigStore?: McpConfigStore;
     mcpOptions?: AppControllerOptions["mcpOptions"];
+    agentEnvironment?: AppControllerOptions["agentEnvironment"];
     createWatcher?: AppControllerOptions["createWatcher"];
   }): { controller: AppController; events: EmittedEvent[] } {
     const events: EmittedEvent[] = [];
@@ -132,6 +133,7 @@ describe("AppController", () => {
       trashItem: options?.trashItem,
       registry: options?.registry,
       mcpConfigStore: options?.mcpConfigStore,
+      agentEnvironment: options?.agentEnvironment,
       createWatcher: options?.createWatcher,
       emit: (channel, payload) => {
         events.push({ channel, payload });
@@ -1072,5 +1074,56 @@ describe("AppController", () => {
       fs.realpathSync(path.join(dir, "Docs/updated.md")),
       fs.realpathSync(path.join(dir, "Docs")),
     ]);
+  });
+
+  it("detects, installs, flags stale configs on token rotation, and rejects unsupported agent IDs", async () => {
+    const userDataDir = makeTempDir("saphren-ctrl-agents-data-");
+    const homeDir = makeTempDir("saphren-ctrl-agents-home-");
+    tempDirs.push(userDataDir, homeDir);
+
+    const store = new McpConfigStore({ configFilePath: path.join(userDataDir, "mcp.json") });
+    const { controller } = createController({
+      mcpConfigStore: store,
+      mcpOptions: { port: 0 },
+      agentEnvironment: { homeDir, platform: "darwin" },
+    });
+
+    const mcpStatus = await controller.bootstrapMcp();
+    expect(mcpStatus.running).toBe(true);
+
+    const before = controller.getMcpAgents();
+    expect(before.url).toBe(mcpStatus.url);
+    expect(before.token).toBe(mcpStatus.token);
+    expect(before.genericJsonConfig).toContain(mcpStatus.token!);
+    expect(before.agents.every((a) => !a.configured && !a.stale)).toBe(true);
+
+    // Install Claude Code and Codex through controller.
+    const claudeInstall = controller.installMcpAgent("claude-code");
+    expect(claudeInstall.action).toBe("added");
+    expect(claudeInstall.configPathDisplay).toBe("~/.claude.json");
+
+    const codexInstall = controller.installMcpAgent("codex");
+    expect(codexInstall.action).toBe("added");
+    expect(codexInstall.agents.agents.find((a) => a.id === "claude-code")?.upToDate).toBe(true);
+    expect(codexInstall.agents.agents.find((a) => a.id === "codex")?.upToDate).toBe(true);
+
+    // Rotating the MCP token immediately marks configured agents stale.
+    const rotated = await controller.regenerateMcpToken();
+    expect(rotated.token).not.toBe(mcpStatus.token);
+
+    const afterRotate = controller.getMcpAgents();
+    expect(afterRotate.agents.find((a) => a.id === "claude-code")?.stale).toBe(true);
+    expect(afterRotate.agents.find((a) => a.id === "codex")?.stale).toBe(true);
+
+    // Updating Claude Code clears its stale flag while Codex remains stale.
+    const claudeUpdated = controller.installMcpAgent("claude-code");
+    expect(claudeUpdated.action).toBe("updated");
+    expect(claudeUpdated.agents.agents.find((a) => a.id === "claude-code")?.upToDate).toBe(true);
+    expect(claudeUpdated.agents.agents.find((a) => a.id === "codex")?.stale).toBe(true);
+
+    // Reject arbitrary or non-allowlisted agent IDs cleanly.
+    expect(() =>
+      controller.installMcpAgent("../etc/passwd" as unknown as Parameters<typeof controller.installMcpAgent>[0]),
+    ).toThrow(/Unsupported MCP agent/);
   });
 });

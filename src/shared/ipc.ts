@@ -40,6 +40,8 @@ export const IPC_CHANNELS = {
   MCP_STOP: "mcp:stop",
   MCP_GET_STATUS: "mcp:get-status",
   MCP_REGENERATE_TOKEN: "mcp:regenerate-token",
+  MCP_GET_AGENTS: "mcp:get-agents",
+  MCP_INSTALL_AGENT: "mcp:install-agent",
 
   SHELL_OPEN_EXTERNAL: "shell:open-external",
 
@@ -325,6 +327,55 @@ export interface McpStatus {
   readonly error: McpStatusError | null;
 }
 
+/** Supported installable MCP client agent IDs. */
+export type McpInstallableAgentId =
+  | "claude-code"
+  | "cursor"
+  | "codex"
+  | "vscode"
+  | "antigravity";
+
+/** All agent rail entries, including the generic Streamable HTTP option. */
+export type McpAgentId = McpInstallableAgentId | "other";
+
+/** Manual installation snippet metadata for a supported agent. */
+export interface McpAgentManualConfig {
+  readonly format: "json" | "toml";
+  readonly configPathDisplay: string;
+  readonly configSnippet: string;
+  readonly cliCommand: string | null;
+}
+
+/** Detection and config-sync state for one supported MCP client agent. */
+export interface McpAgentStatus {
+  readonly id: McpInstallableAgentId;
+  readonly name: string;
+  readonly installed: boolean;
+  readonly configured: boolean;
+  readonly upToDate: boolean;
+  readonly stale: boolean;
+  readonly format: "json" | "toml";
+  readonly configPathDisplay: string;
+  readonly configError: string | null;
+  readonly manual: McpAgentManualConfig;
+}
+
+/** Snapshot returned by `mcp.getAgents()`. */
+export interface McpAgentsSnapshot {
+  readonly url: string | null;
+  readonly token: string | null;
+  readonly genericJsonConfig: string | null;
+  readonly agents: readonly McpAgentStatus[];
+}
+
+/** Result returned by `mcp.installAgent()`. */
+export interface McpInstallAgentResult {
+  readonly agentId: McpInstallableAgentId;
+  readonly action: "added" | "updated" | "unchanged";
+  readonly configPathDisplay: string;
+  readonly agents: McpAgentsSnapshot;
+}
+
 /** Payload pushed on `workspace:tree-updated`. */
 export interface TreeUpdatedEvent {
   readonly files: readonly string[];
@@ -401,6 +452,8 @@ export interface SaphrenApi {
     stop: () => Promise<McpStatus>;
     getStatus: () => Promise<McpStatus>;
     regenerateToken: () => Promise<McpStatus>;
+    getAgents: () => Promise<McpAgentsSnapshot>;
+    installAgent: (agentId: McpInstallableAgentId) => Promise<McpInstallAgentResult>;
   };
   shell: {
     openExternal: (url: string) => Promise<boolean>;

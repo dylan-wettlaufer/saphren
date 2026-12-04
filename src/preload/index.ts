@@ -17,6 +17,9 @@ import {
   type DeleteImpactView,
   type IpcEventChannel,
   type IpcEventPayloadMap,
+  type McpAgentsSnapshot,
+  type McpInstallAgentResult,
+  type McpInstallableAgentId,
   type McpStatus,
   type MoveFileResult,
   type MoveFolderResult,
@@ -164,6 +167,9 @@ const api: SaphrenApi = {
     getStatus: () => ipcRenderer.invoke(IPC_CHANNELS.MCP_GET_STATUS) as Promise<McpStatus>,
     regenerateToken: () =>
       ipcRenderer.invoke(IPC_CHANNELS.MCP_REGENERATE_TOKEN) as Promise<McpStatus>,
+    getAgents: () => ipcRenderer.invoke(IPC_CHANNELS.MCP_GET_AGENTS) as Promise<McpAgentsSnapshot>,
+    installAgent: (agentId: McpInstallableAgentId) =>
+      ipcRenderer.invoke(IPC_CHANNELS.MCP_INSTALL_AGENT, agentId) as Promise<McpInstallAgentResult>,
   },
 
   shell: {

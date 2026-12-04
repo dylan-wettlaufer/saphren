@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
 import * as fs from "node:fs";
-import * as path from "node:path";
+import { writeFileAtomically } from "./atomic-file";
 
 /** Default local loopback host for the Saphren MCP server. */
 export const DEFAULT_BIND_HOST = "127.0.0.1";
@@ -15,7 +15,6 @@ export const DEFAULT_BIND_ADDR = `${DEFAULT_BIND_HOST}:${DEFAULT_BIND_PORT}`;
 export const MCP_PATH = "/mcp";
 
 const MCP_FILE_MODE = 0o600;
-let configTempCounter = 0;
 
 /** Persisted local MCP server configuration stored in `userData/mcp.json`. */
 export interface McpConfig {
@@ -77,67 +76,6 @@ function parseMcpConfigFile(raw: string): McpConfig | null {
     port: obj["port"],
     token: obj["token"],
   };
-}
-
-function writeSecretFileAtomically(targetFilePath: string, content: string): void {
-  const parent = path.dirname(targetFilePath);
-  const baseName = path.basename(targetFilePath);
-  fs.mkdirSync(parent, { recursive: true });
-
-  const pid = process.pid;
-  let tmpPath: string;
-  let fd: number;
-
-  for (;;) {
-    const seq = configTempCounter;
-    configTempCounter += 1;
-    // Temp file lives in the same directory so rename never crosses devices (EXDEV).
-    const candidate = path.join(parent, `${baseName}.tmp-${pid}-${seq}`);
-    try {
-      fd = fs.openSync(candidate, "wx", MCP_FILE_MODE);
-      tmpPath = candidate;
-      break;
-    } catch (err) {
-      if (getErrnoCode(err) === "EEXIST") {
-        continue;
-      }
-      throw err;
-    }
-  }
-
-  try {
-    if (process.platform !== "win32") {
-      // Enforce 0600 explicitly regardless of process umask.
-      fs.fchmodSync(fd, MCP_FILE_MODE);
-    }
-    fs.writeFileSync(fd, content, "utf8");
-    fs.fsyncSync(fd);
-  } catch (err) {
-    try {
-      fs.closeSync(fd);
-    } catch {
-      // Ignore close failure during error cleanup.
-    }
-    try {
-      fs.unlinkSync(tmpPath);
-    } catch {
-      // Ignore temp cleanup failure.
-    }
-    throw err;
-  }
-
-  fs.closeSync(fd);
-
-  try {
-    fs.renameSync(tmpPath, targetFilePath);
-  } catch (err) {
-    try {
-      fs.unlinkSync(tmpPath);
-    } catch {
-      // Ignore temp cleanup failure.
-    }
-    throw err;
-  }
 }
 
 function enforceOwnerOnlyPermissions(filePath: string): void {
@@ -255,6 +193,6 @@ export class McpConfigStore {
   }
 
   private persist(config: McpConfig): void {
-    writeSecretFileAtomically(this.configFilePath, `${JSON.stringify(config, null, 2)}\n`);
+    writeFileAtomically(this.configFilePath, `${JSON.stringify(config, null, 2)}\n`, MCP_FILE_MODE);
   }
 }
