@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type CSSProperties } from "react";
 import {
   AcceptAllNoticeBanner,
   ExternalConflictBanner,
@@ -14,6 +14,7 @@ import { Sidebar } from "./components/Sidebar";
 import { StatusBar } from "./components/StatusBar";
 import { Titlebar } from "./components/Titlebar";
 import { UnsavedChangesDialog } from "./components/UnsavedChangesDialog";
+import { useSidebarWidth } from "./hooks/useSidebarWidth";
 import { useWorkspace } from "./hooks/useWorkspace";
 import type { CursorPosition, EditorMode } from "./types";
 import { isMacPlatform } from "./utils/file-tree";
@@ -34,15 +35,27 @@ function loadInitialEditorMode(): EditorMode {
 
 export default function App() {
   const workspace = useWorkspace();
+  const appContainerRef = useRef<HTMLDivElement | null>(null);
   const [cursor, setCursor] = useState<CursorPosition>({ line: 1, column: 1 });
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [selectedFolderPath, setSelectedFolderPath] = useState<string | null>(null);
   const [newWorkspaceModalOpen, setNewWorkspaceModalOpen] = useState(false);
+  const [mcpErrorBannerDismissed, setMcpErrorBannerDismissed] = useState(false);
   const [editorMode, setEditorMode] = useState<EditorMode>(loadInitialEditorMode);
+  const sidebarResize = useSidebarWidth(
+    appContainerRef,
+    Boolean(workspace.workspaceRoot && sidebarOpen),
+  );
 
   useEffect(() => {
     setSelectedFolderPath(null);
   }, [workspace.workspaceRoot]);
+
+  useEffect(() => {
+    if (workspace.mcpStatus.error) {
+      setMcpErrorBannerDismissed(false);
+    }
+  }, [workspace.mcpStatus.error]);
 
   const toggleEditorMode = useCallback(() => {
     setEditorMode((prev) => {
@@ -175,7 +188,11 @@ export default function App() {
       : null;
 
   return (
-    <div className="relative flex h-screen w-screen flex-col overflow-hidden bg-surface text-text-primary">
+    <div
+      ref={appContainerRef}
+      style={{ "--sidebar-width": `${sidebarResize.width}px` } as CSSProperties}
+      className="relative flex h-screen w-screen flex-col overflow-hidden bg-surface text-text-primary"
+    >
       <Titlebar
         workspaceRoot={workspace.workspaceRoot}
         workspaceName={workspace.activeWorkspaceName}
@@ -184,6 +201,7 @@ export default function App() {
         conflictCount={workspace.staleConflicts.size}
         proposalBusy={workspace.proposalBusy}
         sidebarOpen={sidebarOpen}
+        sidebarResize={sidebarResize}
         onToggleSidebar={() => setSidebarOpen((prev) => !prev)}
         onJumpToNextPending={() => void workspace.jumpToNextPending()}
         onAcceptAll={() => void workspace.acceptAllProposals()}
@@ -202,6 +220,7 @@ export default function App() {
             selectedFolderPath={selectedFolderPath}
             proposalsByPath={workspace.proposalsByPath}
             staleConflicts={workspace.staleConflicts}
+            sidebarResize={sidebarResize}
             onSelectFile={(path) => void workspace.selectFile(path)}
             onSelectFolder={setSelectedFolderPath}
             onCreateFile={(parentDir) => workspace.createFile(parentDir)}
@@ -221,6 +240,33 @@ export default function App() {
         )}
 
         <main className="flex min-h-0 min-w-0 grow flex-col bg-surface">
+          {workspace.mcpStatus.error && !mcpErrorBannerDismissed && (
+            <div
+              role="status"
+              className="flex shrink-0 items-center justify-between gap-3 border-b border-border bg-conflict-bg px-4 py-2 text-xs/4 text-conflict-text sm:px-6"
+            >
+              <span className="min-w-0">{workspace.mcpStatus.error.message}</span>
+              <div className="flex shrink-0 items-center gap-2">
+                <button
+                  type="button"
+                  disabled={workspace.mcpBusy}
+                  onClick={() => void workspace.retryMcp()}
+                  className="rounded-[5px] border border-conflict/40 px-2.5 py-0.5 text-xs font-medium text-conflict-title transition-colors duration-150 hover:bg-surface-hover disabled:opacity-50"
+                >
+                  {workspace.mcpBusy ? "Retrying…" : "Retry"}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setMcpErrorBannerDismissed(true)}
+                  aria-label="Dismiss MCP notice"
+                  className="rounded px-1.5 py-0.5 text-conflict-title transition-colors duration-150 hover:bg-surface-hover"
+                >
+                  ×
+                </button>
+              </div>
+            </div>
+          )}
+
           {workspace.workspaceNotice && (
             <div
               role="status"
@@ -354,6 +400,7 @@ export default function App() {
         editorMode={editorMode}
         cursor={cursor}
         onToggleMcp={() => void workspace.toggleMcp()}
+        onRegenerateMcpToken={() => void workspace.regenerateMcpToken()}
         onToggleEditorMode={toggleEditorMode}
       />
 

@@ -39,6 +39,7 @@ export const IPC_CHANNELS = {
   MCP_START: "mcp:start",
   MCP_STOP: "mcp:stop",
   MCP_GET_STATUS: "mcp:get-status",
+  MCP_REGENERATE_TOKEN: "mcp:regenerate-token",
 
   SHELL_OPEN_EXTERNAL: "shell:open-external",
 
@@ -305,13 +306,23 @@ export interface AcceptAllProposalsResult {
   readonly conflicted: readonly ConflictedProposalResult[];
 }
 
+/** Structured startup error surfaced when the local MCP server fails to bind. */
+export interface McpStatusError {
+  readonly code: "PortInUse" | "StartFailed";
+  readonly port: number | null;
+  readonly message: string;
+}
+
 /** Snapshot of the local MCP HTTP server runtime status. */
 export interface McpStatus {
   readonly running: boolean;
+  readonly enabled: boolean;
   readonly url: string | null;
   readonly port: number | null;
+  readonly configuredPort: number;
   readonly token: string | null;
   readonly connectedClients: number;
+  readonly error: McpStatusError | null;
 }
 
 /** Payload pushed on `workspace:tree-updated`. */
@@ -389,6 +400,7 @@ export interface SaphrenApi {
     start: () => Promise<McpStatus>;
     stop: () => Promise<McpStatus>;
     getStatus: () => Promise<McpStatus>;
+    regenerateToken: () => Promise<McpStatus>;
   };
   shell: {
     openExternal: (url: string) => Promise<boolean>;

@@ -70,8 +70,9 @@ saphren/
 
 ## 3. Local MCP Server (`src/mcp/`)
 
-- **Transport:** Streamable HTTP (`@modelcontextprotocol/sdk` using `McpServer` + `StreamableHTTPServerTransport` over Node's `http` server) listening strictly on `http://127.0.0.1:4721/mcp` (falls back to an ephemeral port if default port `4721` is occupied).
-- **Authentication:** Random 256-bit Bearer token (`node:crypto`) checked with `crypto.timingSafeEqual` on every `/mcp` request; missing or invalid `Authorization: Bearer <token>` returns `401 Unauthorized`.
+- **Transport:** Streamable HTTP (`@modelcontextprotocol/sdk` using `McpServer` + `StreamableHTTPServerTransport` over Node's `http` server) listening strictly on `http://127.0.0.1:4721/mcp`. On `EADDRINUSE` during startup, retries briefly (~500ms) before surfacing a non-blocking port-busy retry state rather than hopping to a random port.
+- **Persistence & Lifecycle:** Persists `{ enabled, port, token }` atomically in `<userData>/mcp.json` with `0600` permissions (`McpConfigStore`). Auto-starts on app launch when `enabled: true` and stays enabled across quit/reopen so connected agents survive restarts.
+- **Authentication & DNS-Rebinding Protection:** Validates `Host` against an explicit loopback allowlist (`127.0.0.1:<port>`, `localhost:<port>`) and rejects disallowed `Origin` headers with `403 Forbidden` (allowing absent `Origin` for CLI agents). Authenticates every `/mcp` request with a persisted 256-bit Bearer token checked via `crypto.timingSafeEqual` (`401 Unauthorized` on missing/invalid token), with on-demand token rotation (`mcp:regenerate-token`).
 - **Session Management:** In-memory session registry keyed by `mcp-session-id` so external CLI agents (Claude Code, Codex, Gemini CLI) can connect concurrently to the running desktop app.
 - **Dynamic Workspace Resolution:** Accepts `getWorkspaceState: () => WorkspaceState | null` so the server can remain running with no workspace open or across folder switches.
 - **Write Safety Rule:** MCP tools **never** write directly to disk. All edits go through `propose_edit`.
@@ -101,7 +102,8 @@ All IPC channel names, command signatures, and event payloads live in `src/share
 - `acceptProposal(id: string, forceOverwrite: boolean): Promise<AcceptResult>`
 - `rejectProposal(id: string): Promise<void>`
 - `acceptAllProposals(): Promise<BatchAcceptResult>`
-- `getMcpStatus(): Promise<McpStatus>` _(returns `{ running, url }`)_
+- `getMcpStatus(): Promise<McpStatus>` _(returns `{ running, enabled, url, port, configuredPort, token, connectedClients, error }`)_
+- `regenerateMcpToken(): Promise<McpStatus>` _(rotates the persisted Bearer token atomically and restarts the server to invalidate prior sessions)_
 
 ### Events (Main → Renderer via `webContents.send`)
 

@@ -1,10 +1,13 @@
 import * as fs from "node:fs";
+import { createServer as createHttpServer, type Server as HttpServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import * as os from "node:os";
 import * as path from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { hashContent, WELCOME_FILE_NAME, WorkspaceRegistry } from "@core/index";
+import { DEFAULT_BIND_HOST, McpConfigStore } from "@mcp/index";
 import {
   IPC_CHANNELS,
   type IpcEventChannel,
@@ -80,6 +83,7 @@ describe("AppController", () => {
   const controllers: AppController[] = [];
   const clients: ConnectedClient[] = [];
   const tempDirs: string[] = [];
+  const extraHttpServers: HttpServer[] = [];
 
   afterEach(async () => {
     while (clients.length > 0) {
@@ -89,6 +93,13 @@ describe("AppController", () => {
     while (controllers.length > 0) {
       const controller = controllers.pop()!;
       await controller.dispose().catch(() => {});
+    }
+    while (extraHttpServers.length > 0) {
+      const server = extraHttpServers.pop()!;
+      await new Promise<void>((resolve) => {
+        server.close(() => resolve());
+        server.closeAllConnections();
+      });
     }
     while (tempDirs.length > 0) {
       const dir = tempDirs.pop()!;
@@ -110,6 +121,8 @@ describe("AppController", () => {
     revealPath?: (targetPath: string) => void | Promise<void>;
     trashItem?: (targetPath: string) => Promise<void>;
     registry?: WorkspaceRegistry;
+    mcpConfigStore?: McpConfigStore;
+    mcpOptions?: AppControllerOptions["mcpOptions"];
     createWatcher?: AppControllerOptions["createWatcher"];
   }): { controller: AppController; events: EmittedEvent[] } {
     const events: EmittedEvent[] = [];
@@ -118,52 +131,199 @@ describe("AppController", () => {
       revealPath: options?.revealPath,
       trashItem: options?.trashItem,
       registry: options?.registry,
+      mcpConfigStore: options?.mcpConfigStore,
       createWatcher: options?.createWatcher,
       emit: (channel, payload) => {
         events.push({ channel, payload });
       },
       watcherOptions: { treeDebounceMs: 30 },
-      mcpOptions: { port: 0 },
+      mcpOptions: options?.mcpOptions ?? { port: 0 },
     });
     controllers.push(controller);
     return { controller, events };
   }
 
-  it("keeps MCP stopped by default and generates a fresh Bearer token on each start", async () => {
+  it("keeps MCP stopped when unconfigured and reuses its Bearer token until regenerated", async () => {
     const { controller, events } = createController();
 
     expect(controller.getMcpStatus()).toEqual({
       running: false,
+      enabled: false,
       url: null,
       port: null,
+      configuredPort: 0,
       token: null,
       connectedClients: 0,
+      error: null,
     });
     expect(controller.getMcpServer()).toBeNull();
 
     const firstStart = await controller.startMcp();
     expect(firstStart.running).toBe(true);
+    expect(firstStart.enabled).toBe(true);
     expect(firstStart.url).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/mcp$/);
     expect(firstStart.port).toBeGreaterThan(0);
     expect(firstStart.token).toMatch(/^[a-f0-9]{64}$/);
     expect(firstStart.connectedClients).toBe(0);
+    expect(firstStart.error).toBeNull();
 
     const stopped = await controller.stopMcp();
     expect(stopped).toEqual({
       running: false,
+      enabled: false,
       url: null,
       port: null,
+      configuredPort: 0,
       token: null,
       connectedClients: 0,
+      error: null,
     });
 
     const secondStart = await controller.startMcp();
     expect(secondStart.running).toBe(true);
-    expect(secondStart.token).toMatch(/^[a-f0-9]{64}$/);
-    expect(secondStart.token).not.toBe(firstStart.token);
+    expect(secondStart.token).toBe(firstStart.token);
+
+    const rotated = await controller.regenerateMcpToken();
+    expect(rotated.running).toBe(true);
+    expect(rotated.token).toMatch(/^[a-f0-9]{64}$/);
+    expect(rotated.token).not.toBe(firstStart.token);
 
     const statusEvents = events.filter((e) => e.channel === IPC_CHANNELS.EVENT_MCP_STATUS_CHANGED);
-    expect(statusEvents.map((e) => (e.payload as McpStatus).running)).toEqual([true, false, true]);
+    expect(statusEvents.map((e) => (e.payload as McpStatus).running)).toEqual([
+      true,
+      false,
+      true,
+      true,
+    ]);
+  });
+
+  it("persists MCP enabled state and token across quit/relaunch and rotates token cleanly", async () => {
+    const userDataDir = makeTempDir("saphren-mcp-userdata-");
+    tempDirs.push(userDataDir);
+    const configFilePath = path.join(userDataDir, "mcp.json");
+    const wsDir = createWorkspaceDir({ "notes.md": "# Persistent\n" });
+
+    // First launch: auto-starts via bootstrapMcp() with persisted token.
+    const store1 = new McpConfigStore({ configFilePath });
+    const { controller: controller1 } = createController({
+      mcpConfigStore: store1,
+      mcpOptions: { port: 0 },
+    });
+    await controller1.openWorkspace(wsDir);
+    const launch1 = await controller1.bootstrapMcp();
+    expect(launch1.running).toBe(true);
+    expect(launch1.enabled).toBe(true);
+    expect(launch1.token).toMatch(/^[a-f0-9]{64}$/);
+
+    const conn1 = await connectMcpClient(launch1);
+    clients.push(conn1);
+    const list1 = parseToolJson<{ files: string[] }>(
+      await conn1.client.callTool({ name: "list_files", arguments: {} }),
+    );
+    expect(list1.files).toEqual(["notes.md"]);
+
+    // Quit app (dispose) without calling stopMcp(): enabled must remain true in mcp.json.
+    await conn1.client.close();
+    clients.pop();
+    await controller1.dispose();
+    expect(new McpConfigStore({ configFilePath }).getConfig().enabled).toBe(true);
+
+    // Relaunch: auto-starts with the exact same Bearer token.
+    const store2 = new McpConfigStore({ configFilePath });
+    const { controller: controller2 } = createController({
+      mcpConfigStore: store2,
+      mcpOptions: { port: 0 },
+    });
+    await controller2.openWorkspace(wsDir);
+    const launch2 = await controller2.bootstrapMcp();
+    expect(launch2.running).toBe(true);
+    expect(launch2.token).toBe(launch1.token);
+
+    // Regenerating token immediately revokes the old token and persists the new one.
+    const rotated = await controller2.regenerateMcpToken();
+    expect(rotated.running).toBe(true);
+    expect(rotated.token).not.toBe(launch1.token);
+    expect(new McpConfigStore({ configFilePath }).getConfig().token).toBe(rotated.token);
+
+    const oldTokenRes = await fetch(rotated.url!, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${launch1.token}`,
+        "Content-Type": "application/json",
+      },
+      body: "{}",
+    });
+    expect(oldTokenRes.status).toBe(401);
+
+    const conn2 = await connectMcpClient(rotated);
+    clients.push(conn2);
+    const list2 = parseToolJson<{ files: string[] }>(
+      await conn2.client.callTool({ name: "list_files", arguments: {} }),
+    );
+    expect(list2.files).toEqual(["notes.md"]);
+
+    // Explicitly stopping persists enabled: false so next launch stays stopped.
+    await controller2.stopMcp();
+    await controller2.dispose();
+
+    const store3 = new McpConfigStore({ configFilePath });
+    const { controller: controller3 } = createController({
+      mcpConfigStore: store3,
+      mcpOptions: { port: 0 },
+    });
+    const launch3 = await controller3.bootstrapMcp();
+    expect(launch3.running).toBe(false);
+    expect(launch3.enabled).toBe(false);
+  });
+
+  it("surfaces a non-blocking PortInUse error on startup and recovers on retry once the port frees", async () => {
+    const userDataDir = makeTempDir("saphren-mcp-busy-");
+    tempDirs.push(userDataDir);
+    const configFilePath = path.join(userDataDir, "mcp.json");
+
+    const blocker = createHttpServer((_req, res) => {
+      res.writeHead(200);
+      res.end("busy");
+    });
+    extraHttpServers.push(blocker);
+
+    const busyPort = await new Promise<number>((resolve, reject) => {
+      blocker.once("error", reject);
+      blocker.once("listening", () => {
+        resolve((blocker.address() as AddressInfo).port);
+      });
+      blocker.listen(0, DEFAULT_BIND_HOST);
+    });
+
+    const store = new McpConfigStore({ configFilePath });
+    const { controller, events } = createController({
+      mcpConfigStore: store,
+      mcpOptions: { port: busyPort, bindRetryAttempts: 1, bindRetryDelayMs: 15 },
+    });
+
+    const failed = await controller.bootstrapMcp();
+    expect(failed.running).toBe(false);
+    expect(failed.enabled).toBe(true);
+    expect(failed.error?.code).toBe("PortInUse");
+    expect(failed.error?.port).toBe(busyPort);
+
+    // Free the port and retry via startMcp().
+    await new Promise<void>((resolve) => {
+      blocker.close(() => resolve());
+      blocker.closeAllConnections();
+    });
+
+    const recovered = await controller.startMcp();
+    expect(recovered.running).toBe(true);
+    expect(recovered.port).toBe(busyPort);
+    expect(recovered.error).toBeNull();
+
+    const mcpEvents = events
+      .filter((e) => e.channel === IPC_CHANNELS.EVENT_MCP_STATUS_CHANGED)
+      .map((e) => e.payload as McpStatus);
+    expect(mcpEvents[0]?.error?.code).toBe("PortInUse");
+    expect(mcpEvents[mcpEvents.length - 1]?.running).toBe(true);
+    expect(mcpEvents[mcpEvents.length - 1]?.error).toBeNull();
   });
 
   it("switches workspaces by stopping the previous watcher and pointing getWorkspaceState() at the new folder", async () => {
@@ -417,10 +577,13 @@ describe("AppController", () => {
     expect(controller.getWorkspaceState()).toBeNull();
     expect(controller.getMcpStatus()).toEqual({
       running: false,
+      enabled: true,
       url: null,
       port: null,
+      configuredPort: 0,
       token: null,
       connectedClients: 0,
+      error: null,
     });
 
     await expect(

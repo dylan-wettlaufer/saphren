@@ -127,3 +127,9 @@
 .titlebar-no-drag {
   -webkit-app-region: no-drag;
 }
+
+.is-resizing-sidebar,
+.is-resizing-sidebar * {
+  cursor: col-resize !important;
+  user-select: none !important;
+}

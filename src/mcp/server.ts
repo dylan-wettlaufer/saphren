@@ -1,26 +1,37 @@
-import { randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
+import { randomUUID, timingSafeEqual } from "node:crypto";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { isInitializeRequest } from "@modelcontextprotocol/sdk/types.js";
 import { CORE_VERSION, type PendingChange } from "@core/index";
+import {
+  DEFAULT_BIND_ADDR,
+  DEFAULT_BIND_HOST,
+  DEFAULT_BIND_PORT,
+  generateMcpToken,
+  MCP_PATH,
+} from "./config-store";
 import { registerSaphrenTools, type WorkspaceStateGetter } from "./tools";
 
-/** Default local loopback host for the Saphren MCP server. */
-export const DEFAULT_BIND_HOST = "127.0.0.1";
-
-/** Default local TCP port for the Saphren MCP server. */
-export const DEFAULT_BIND_PORT = 4721;
-
-/** Default local bind address for the Saphren MCP server. */
-export const DEFAULT_BIND_ADDR = `${DEFAULT_BIND_HOST}:${DEFAULT_BIND_PORT}`;
-
-/** HTTP path where the Streamable HTTP MCP endpoint is mounted. */
-export const MCP_PATH = "/mcp";
+export { DEFAULT_BIND_ADDR, DEFAULT_BIND_HOST, DEFAULT_BIND_PORT, MCP_PATH };
 
 const MAX_REQUEST_BODY_BYTES = 4 * 1024 * 1024;
 const BEARER_PREFIX = "bearer ";
+const DEFAULT_BIND_RETRY_ATTEMPTS = 3;
+const DEFAULT_BIND_RETRY_DELAY_MS = 170;
+
+/** Error thrown when the configured local MCP TCP port remains occupied after retries. */
+export class McpPortInUseError extends Error {
+  readonly code = "EADDRINUSE" as const;
+  readonly port: number;
+
+  constructor(port: number) {
+    super(`Port ${port} on ${DEFAULT_BIND_HOST} is already in use`);
+    this.name = "McpPortInUseError";
+    this.port = port;
+  }
+}
 
 /** Configuration options for `SaphrenMcpServer`. */
 export interface SaphrenMcpServerOptions {
@@ -33,13 +44,17 @@ export interface SaphrenMcpServerOptions {
   /**
    * TCP port to bind on `127.0.0.1`.
    *
-   * Defaults to `4721` with automatic fallback to an ephemeral port (`0`) on `EADDRINUSE`.
-   * Passing an explicit port (including `0` for tests) disables fallback and binds strictly
-   * to that port.
+   * Defaults to `4721`. On `EADDRINUSE` for a non-zero port, retries binding briefly
+   * before failing with `McpPortInUseError` rather than hopping to a random port.
+   * Pass `0` in tests to bind an ephemeral port cleanly.
    */
   port?: number;
   /** Optional explicit Bearer token; when omitted, a random 256-bit hex token is generated. */
   token?: string;
+  /** Number of `EADDRINUSE` retries after the initial bind attempt (default: `3`). */
+  bindRetryAttempts?: number;
+  /** Delay in milliseconds between `EADDRINUSE` bind retries (default: `170`). */
+  bindRetryDelayMs?: number;
 }
 
 /** Snapshot of the MCP HTTP server runtime status for main/UI reporting. */
@@ -69,6 +84,29 @@ function getErrnoCode(err: unknown): string | undefined {
     return typeof code === "string" ? code : undefined;
   }
   return undefined;
+}
+
+function isAllowedHost(hostHeader: string | string[] | undefined, boundPort: number): boolean {
+  if (typeof hostHeader !== "string") {
+    return false;
+  }
+  const normalized = hostHeader.trim().toLowerCase();
+  return normalized === `${DEFAULT_BIND_HOST}:${boundPort}` || normalized === `localhost:${boundPort}`;
+}
+
+function isAllowedOrigin(originHeader: string | string[] | undefined, boundPort: number): boolean {
+  if (originHeader === undefined) {
+    // Non-browser CLI agents (Claude Code, Codex, etc.) normally omit Origin.
+    return true;
+  }
+  if (typeof originHeader !== "string") {
+    return false;
+  }
+  const normalized = originHeader.trim().toLowerCase();
+  return (
+    normalized === `http://${DEFAULT_BIND_HOST}:${boundPort}` ||
+    normalized === `http://localhost:${boundPort}`
+  );
 }
 
 function isAuthorized(authHeader: string | string[] | undefined, expectedToken: string): boolean {
@@ -198,23 +236,46 @@ function listenOnce(server: Server, port: number): Promise<number> {
   });
 }
 
+function waitWithAbort(ms: number, signal: AbortSignal): Promise<boolean> {
+  if (signal.aborted) {
+    return Promise.resolve(false);
+  }
+  if (ms <= 0) {
+    return Promise.resolve(true);
+  }
+  return new Promise((resolve) => {
+    const onAbort = (): void => {
+      clearTimeout(timer);
+      resolve(false);
+    };
+    const timer = setTimeout(() => {
+      signal.removeEventListener("abort", onAbort);
+      resolve(true);
+    }, ms);
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
 /**
  * Local Streamable HTTP MCP server for Saphren.
  *
- * Binds strictly to `127.0.0.1`, authenticates every request with a constant-time
- * Bearer token check, manages concurrent MCP sessions in memory, and evaluates
- * workspace state dynamically per tool call.
+ * Binds strictly to `127.0.0.1`, validates `Host` and `Origin` headers against an explicit
+ * loopback allowlist, authenticates every request with a constant-time Bearer token check,
+ * manages concurrent MCP sessions in memory, and evaluates workspace state dynamically per tool call.
  */
 export class SaphrenMcpServer {
   private readonly getWorkspaceState: WorkspaceStateGetter;
   private readonly onProposalCreated?: (proposal: PendingChange) => void;
   private readonly onClientsChanged?: (connectedClients: number) => void;
-  private readonly configuredPort?: number;
+  private readonly configuredPort: number;
   private readonly token: string;
+  private readonly bindRetryAttempts: number;
+  private readonly bindRetryDelayMs: number;
 
   private httpServer: Server | null = null;
   private boundPort: number | null = null;
   private startPromise: Promise<McpServerStatus> | null = null;
+  private startAbortController: AbortController | null = null;
   private readonly sessions = new Map<string, ActiveSession>();
 
   constructor(options: SaphrenMcpServerOptions) {
@@ -227,12 +288,26 @@ export class SaphrenMcpServer {
     ) {
       throw new RangeError(`Invalid MCP server port: ${options.port}`);
     }
+    if (
+      options.bindRetryAttempts !== undefined &&
+      (!Number.isInteger(options.bindRetryAttempts) || options.bindRetryAttempts < 0)
+    ) {
+      throw new RangeError(`Invalid MCP bindRetryAttempts: ${options.bindRetryAttempts}`);
+    }
+    if (
+      options.bindRetryDelayMs !== undefined &&
+      (!Number.isFinite(options.bindRetryDelayMs) || options.bindRetryDelayMs < 0)
+    ) {
+      throw new RangeError(`Invalid MCP bindRetryDelayMs: ${options.bindRetryDelayMs}`);
+    }
 
     this.getWorkspaceState = options.getWorkspaceState;
     this.onProposalCreated = options.onProposalCreated;
     this.onClientsChanged = options.onClientsChanged;
-    this.configuredPort = options.port;
-    this.token = options.token ?? randomBytes(32).toString("hex");
+    this.configuredPort = options.port ?? DEFAULT_BIND_PORT;
+    this.token = options.token ?? generateMcpToken();
+    this.bindRetryAttempts = options.bindRetryAttempts ?? DEFAULT_BIND_RETRY_ATTEMPTS;
+    this.bindRetryDelayMs = options.bindRetryDelayMs ?? DEFAULT_BIND_RETRY_DELAY_MS;
   }
 
   /** Returns the current running status, bound URL/port, Bearer token, and active client count. */
@@ -256,7 +331,12 @@ export class SaphrenMcpServer {
       return this.startPromise;
     }
 
-    this.startPromise = this.startInternal().finally(() => {
+    const abortController = new AbortController();
+    this.startAbortController = abortController;
+    this.startPromise = this.startInternal(abortController.signal).finally(() => {
+      if (this.startAbortController === abortController) {
+        this.startAbortController = null;
+      }
       this.startPromise = null;
     });
     return this.startPromise;
@@ -264,6 +344,9 @@ export class SaphrenMcpServer {
 
   /** Closes all active MCP sessions and stops listening on the local TCP port. */
   async stop(): Promise<void> {
+    if (this.startAbortController) {
+      this.startAbortController.abort();
+    }
     if (this.startPromise !== null) {
       try {
         await this.startPromise;
@@ -310,31 +393,43 @@ export class SaphrenMcpServer {
     });
   }
 
-  private async startInternal(): Promise<McpServerStatus> {
-    const targetPort = this.configuredPort ?? DEFAULT_BIND_PORT;
-    let server = this.createHttpServer();
+  private async startInternal(signal: AbortSignal): Promise<McpServerStatus> {
+    const targetPort = this.configuredPort;
+    const maxRetries = targetPort === 0 ? 0 : this.bindRetryAttempts;
 
-    try {
-      const boundPort = await listenOnce(server, targetPort);
-      this.httpServer = server;
-      this.boundPort = boundPort;
-      return this.getStatus();
-    } catch (err) {
-      server.close();
-      if (this.configuredPort === undefined && getErrnoCode(err) === "EADDRINUSE") {
-        server = this.createHttpServer();
-        try {
-          const boundPort = await listenOnce(server, 0);
-          this.httpServer = server;
-          this.boundPort = boundPort;
-          return this.getStatus();
-        } catch (fallbackErr) {
-          server.close();
-          throw fallbackErr;
-        }
+    for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
+      if (signal.aborted) {
+        throw new Error("MCP server startup aborted");
       }
-      throw err;
+
+      const server = this.createHttpServer();
+      try {
+        const boundPort = await listenOnce(server, targetPort);
+        if (signal.aborted) {
+          server.close();
+          server.closeAllConnections();
+          throw new Error("MCP server startup aborted");
+        }
+        this.httpServer = server;
+        this.boundPort = boundPort;
+        return this.getStatus();
+      } catch (err) {
+        server.close();
+        if (getErrnoCode(err) !== "EADDRINUSE") {
+          throw err;
+        }
+        if (attempt < maxRetries) {
+          const shouldContinue = await waitWithAbort(this.bindRetryDelayMs, signal);
+          if (!shouldContinue) {
+            throw new Error("MCP server startup aborted");
+          }
+          continue;
+        }
+        throw new McpPortInUseError(targetPort);
+      }
     }
+
+    throw new McpPortInUseError(targetPort);
   }
 
   private createProtocolServer(): McpServer {
@@ -350,6 +445,17 @@ export class SaphrenMcpServer {
   }
 
   private async handleHttpRequest(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    const boundPort = this.boundPort;
+    if (boundPort === null || !isAllowedHost(req.headers.host, boundPort)) {
+      sendJson(res, 403, { error: "Forbidden: Invalid Host header" });
+      return;
+    }
+
+    if (!isAllowedOrigin(req.headers.origin, boundPort)) {
+      sendJson(res, 403, { error: "Forbidden: Origin not allowed" });
+      return;
+    }
+
     const pathname = new URL(req.url ?? "/", `http://${DEFAULT_BIND_HOST}`).pathname;
     if (pathname !== MCP_PATH) {
       sendJson(res, 404, { error: "Not Found" });
