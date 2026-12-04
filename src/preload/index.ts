@@ -114,6 +114,8 @@ const api: SaphrenApi = {
     start: () => ipcRenderer.invoke(IPC_CHANNELS.MCP_START) as Promise<McpStatus>,
     stop: () => ipcRenderer.invoke(IPC_CHANNELS.MCP_STOP) as Promise<McpStatus>,
     getStatus: () => ipcRenderer.invoke(IPC_CHANNELS.MCP_GET_STATUS) as Promise<McpStatus>,
+    regenerateToken: () =>
+      ipcRenderer.invoke(IPC_CHANNELS.MCP_REGENERATE_TOKEN) as Promise<McpStatus>,
   },
 
   shell: {

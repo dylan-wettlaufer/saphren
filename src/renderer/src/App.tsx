@@ -39,6 +39,7 @@ export default function App() {
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [selectedFolderPath, setSelectedFolderPath] = useState<string | null>(null);
   const [newWorkspaceModalOpen, setNewWorkspaceModalOpen] = useState(false);
+  const [mcpErrorBannerDismissed, setMcpErrorBannerDismissed] = useState(false);
   const [editorMode, setEditorMode] = useState<EditorMode>(loadInitialEditorMode);
   const sidebarResize = useSidebarWidth(
     appContainerRef,
@@ -48,6 +49,12 @@ export default function App() {
   useEffect(() => {
     setSelectedFolderPath(null);
   }, [workspace.workspaceRoot]);
+
+  useEffect(() => {
+    if (workspace.mcpStatus.error) {
+      setMcpErrorBannerDismissed(false);
+    }
+  }, [workspace.mcpStatus.error]);
 
   const toggleEditorMode = useCallback(() => {
     setEditorMode((prev) => {
@@ -226,6 +233,33 @@ export default function App() {
         )}
 
         <main className="flex min-h-0 min-w-0 grow flex-col bg-surface">
+          {workspace.mcpStatus.error && !mcpErrorBannerDismissed && (
+            <div
+              role="status"
+              className="flex shrink-0 items-center justify-between gap-3 border-b border-border bg-conflict-bg px-4 py-2 text-xs/4 text-conflict-text sm:px-6"
+            >
+              <span className="min-w-0">{workspace.mcpStatus.error.message}</span>
+              <div className="flex shrink-0 items-center gap-2">
+                <button
+                  type="button"
+                  disabled={workspace.mcpBusy}
+                  onClick={() => void workspace.retryMcp()}
+                  className="rounded-[5px] border border-conflict/40 px-2.5 py-0.5 text-xs font-medium text-conflict-title transition-colors duration-150 hover:bg-surface-hover disabled:opacity-50"
+                >
+                  {workspace.mcpBusy ? "Retrying…" : "Retry"}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setMcpErrorBannerDismissed(true)}
+                  aria-label="Dismiss MCP notice"
+                  className="rounded px-1.5 py-0.5 text-conflict-title transition-colors duration-150 hover:bg-surface-hover"
+                >
+                  ×
+                </button>
+              </div>
+            </div>
+          )}
+
           {workspace.workspaceNotice && (
             <div
               role="status"
@@ -359,6 +393,7 @@ export default function App() {
         editorMode={editorMode}
         cursor={cursor}
         onToggleMcp={() => void workspace.toggleMcp()}
+        onRegenerateMcpToken={() => void workspace.regenerateMcpToken()}
         onToggleEditorMode={toggleEditorMode}
       />
 
