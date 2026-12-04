@@ -450,4 +450,31 @@ describe("WorkspaceWatcher", () => {
     expect(state.activeFile?.isDirty).toBe(true);
     expect(state.activeFile?.hasExternalConflict).toBe(false);
   });
+
+  it("suppresses in-app delete events for dirty files and folders so no spurious external conflict fires", async () => {
+    const dir = makeTempDir();
+    fs.mkdirSync(path.join(dir, "Docs"), { recursive: true });
+    fs.writeFileSync(path.join(dir, "Docs/note.md"), "# Note\n");
+
+    const state = WorkspaceState.open(dir);
+    state.openFile("Docs/note.md");
+    state.updateBuffer("Docs/note.md", "# Unsaved edit\n");
+
+    const watcher = createWatcher(state, 30);
+    await watcher.start();
+
+    const conflicts: OpenFileBuffer[] = [];
+    const treeUpdates: WorkspaceTreeUpdatedEvent[] = [];
+    watcher.on("file:external-conflict", (buf) => conflicts.push(buf));
+    watcher.on("workspace:tree-updated", (evt) => treeUpdates.push(evt));
+
+    watcher.suppressDelete("Docs", "folder");
+    fs.rmSync(path.join(dir, "Docs"), { recursive: true, force: true });
+    state.applyDeleted("Docs", "folder");
+    await delay(250);
+
+    expect(conflicts).toEqual([]);
+    expect(treeUpdates).toEqual([]);
+    expect(state.activeFile).toBeNull();
+  });
 });

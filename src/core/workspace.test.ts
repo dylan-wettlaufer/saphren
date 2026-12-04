@@ -438,4 +438,121 @@ describe("Workspace", () => {
     expectErrorCode(() => ws.renameFolder("Projects/Final/spec.md", "NotADir"), "NotADirectory");
     expectErrorCode(() => ws.renameFolder("missing", "Renamed"), "NotFound");
   });
+
+  it("moves files across folders and back to workspace root while rejecting collisions and invalid targets", () => {
+    const dir = makeTempDir();
+    fs.mkdirSync(path.join(dir, "Projects/Sub"), { recursive: true });
+    fs.mkdirSync(path.join(dir, "Archive"), { recursive: true });
+    fs.writeFileSync(path.join(dir, "note.md"), "# Note\n");
+    fs.writeFileSync(path.join(dir, "Archive/note.md"), "# Existing\n");
+    fs.writeFileSync(path.join(dir, "plain.txt"), "not markdown\n");
+
+    const ws = Workspace.open(dir);
+
+    // Moving into same parent (root -> root) is a no-op.
+    const rootNoop = ws.moveFile("note.md", "");
+    expect(rootNoop.changed).toBe(false);
+    expect(rootNoop.newPath).toBe("note.md");
+
+    // Collision at destination is rejected without mutating disk.
+    expectErrorCode(() => ws.moveFile("note.md", "Archive"), "AlreadyExists");
+    expect(fs.existsSync(path.join(dir, "note.md"))).toBe(true);
+
+    // Move root file into nested folder.
+    const movedIn = ws.moveFile("note.md", "Projects/Sub");
+    expect(movedIn.changed).toBe(true);
+    expect(movedIn.oldPath).toBe("note.md");
+    expect(movedIn.newPath).toBe("Projects/Sub/note.md");
+    expect(ws.readFile("Projects/Sub/note.md")).toBe("# Note\n");
+    expect(fs.existsSync(path.join(dir, "note.md"))).toBe(false);
+
+    // Same-parent no-op in nested folder.
+    const nestedNoop = ws.moveFile("Projects/Sub/note.md", "Projects/Sub");
+    expect(nestedNoop.changed).toBe(false);
+
+    // Move nested file back out to workspace root.
+    const movedRoot = ws.moveFile("Projects/Sub/note.md", "");
+    expect(movedRoot.changed).toBe(true);
+    expect(movedRoot.newPath).toBe("note.md");
+    expect(ws.readFile("note.md")).toBe("# Note\n");
+
+    // Sandbox & type checks.
+    expectErrorCode(() => ws.moveFile("plain.txt", "Projects"), "UnsupportedFileType");
+    expectErrorCode(() => ws.moveFile("Projects", "Archive"), "NotAFile");
+    expectErrorCode(() => ws.moveFile("note.md", "note.md"), "NotADirectory");
+    expectErrorCode(() => ws.moveFile("../outside.md", "Projects"), "PathOutsideRoot");
+    expectErrorCode(() => ws.moveFile("note.md", "../outside"), "PathOutsideRoot");
+  });
+
+  it("moves folders across parents and back to root while blocking self/descendant cycles and collisions", () => {
+    const dir = makeTempDir();
+    fs.mkdirSync(path.join(dir, "Parent/Child/Grandchild"), { recursive: true });
+    fs.mkdirSync(path.join(dir, "Dest"), { recursive: true });
+    fs.mkdirSync(path.join(dir, "Conflict/Child"), { recursive: true });
+    fs.writeFileSync(path.join(dir, "Parent/Child/doc.md"), "# Doc\n");
+
+    const ws = Workspace.open(dir);
+
+    // Block dropping a folder into itself or any descendant subfolder.
+    expectErrorCode(() => ws.moveFolder("Parent", "Parent"), "InvalidMove");
+    expectErrorCode(() => ws.moveFolder("Parent", "Parent/Child"), "InvalidMove");
+    expectErrorCode(() => ws.moveFolder("Parent", "Parent/Child/Grandchild"), "InvalidMove");
+
+    // Same-parent no-op.
+    expect(ws.moveFolder("Parent/Child", "Parent").changed).toBe(false);
+    expect(ws.moveFolder("Parent", "").changed).toBe(false);
+
+    // Collision rejected.
+    expectErrorCode(() => ws.moveFolder("Parent/Child", "Conflict"), "AlreadyExists");
+
+    // Move nested folder to another folder.
+    const movedToDest = ws.moveFolder("Parent/Child", "Dest");
+    expect(movedToDest.changed).toBe(true);
+    expect(movedToDest.oldPath).toBe("Parent/Child");
+    expect(movedToDest.newPath).toBe("Dest/Child");
+    expect(ws.readFile("Dest/Child/doc.md")).toBe("# Doc\n");
+
+    // Move nested folder back out to workspace root.
+    const movedToRoot = ws.moveFolder("Dest/Child", "");
+    expect(movedToRoot.changed).toBe(true);
+    expect(movedToRoot.newPath).toBe("Child");
+    expect(ws.readFile("Child/doc.md")).toBe("# Doc\n");
+
+    // Reject workspace root and path escapes.
+    expectErrorCode(() => ws.moveFolder("", "Dest"), "InvalidMove");
+    expectErrorCode(() => ws.moveFolder("Child", "../outside"), "PathOutsideRoot");
+  });
+
+  it("validates delete targets strictly inside the workspace sandbox", () => {
+    const dir = makeTempDir();
+    const outsideDir = makeTempDir();
+    fs.mkdirSync(path.join(dir, "Folder"), { recursive: true });
+    fs.writeFileSync(path.join(dir, "Folder/note.md"), "# Note\n");
+    fs.writeFileSync(path.join(dir, "data.txt"), "text\n");
+    fs.writeFileSync(path.join(outsideDir, "secret.md"), "secret\n");
+
+    if (process.platform !== "win32") {
+      fs.symlinkSync(path.join(outsideDir, "secret.md"), path.join(dir, "escape.md"));
+    }
+
+    const ws = Workspace.open(dir);
+
+    const fileTarget = ws.resolveDeleteTarget("Folder/note.md", "file");
+    expect(fileTarget.normalizedPath).toBe("Folder/note.md");
+    expect(fileTarget.targetPath).toBe(fs.realpathSync(path.join(dir, "Folder/note.md")));
+
+    const folderTarget = ws.resolveDeleteTarget("Folder", "folder");
+    expect(folderTarget.normalizedPath).toBe("Folder");
+    expect(folderTarget.targetPath).toBe(fs.realpathSync(path.join(dir, "Folder")));
+
+    expectErrorCode(() => ws.resolveDeleteTarget("", "folder"), "InvalidFileName");
+    expectErrorCode(() => ws.resolveDeleteTarget("Folder", "file"), "NotAFile");
+    expectErrorCode(() => ws.resolveDeleteTarget("Folder/note.md", "folder"), "NotADirectory");
+    expectErrorCode(() => ws.resolveDeleteTarget("data.txt", "file"), "UnsupportedFileType");
+    expectErrorCode(() => ws.resolveDeleteTarget("missing.md", "file"), "NotFound");
+    expectErrorCode(() => ws.resolveDeleteTarget("../outside.md", "file"), "PathOutsideRoot");
+    if (process.platform !== "win32") {
+      expectErrorCode(() => ws.resolveDeleteTarget("escape.md", "file"), "PathOutsideRoot");
+    }
+  });
 });

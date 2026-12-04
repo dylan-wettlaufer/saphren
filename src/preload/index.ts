@@ -11,18 +11,26 @@ import {
   type CreateFileResult,
   type CreateFolderResult,
   type CreateWorkspaceInput,
+  type DeleteEntryKind,
+  type DeleteEntryOptions,
+  type DeleteEntryResult,
+  type DeleteImpactView,
   type IpcEventChannel,
   type IpcEventPayloadMap,
   type McpStatus,
+  type MoveFileResult,
+  type MoveFolderResult,
   type OpenFileBuffer,
   type OpenFileOptions,
   type PendingChange,
   type RemoveWorkspaceResult,
+  type RenameFileAtPathResult,
   type RenameFileResult,
   type RenameFolderResult,
   type SaphrenApi,
   type SaveActiveFileOptions,
   type SaveActiveFileResult,
+  type TreeContextMenuAction,
   type Unsubscribe,
   type WorkspaceRegistrySnapshot,
   type WorkspaceSnapshot,
@@ -82,8 +90,20 @@ const api: SaphrenApi = {
       ipcRenderer.invoke(IPC_CHANNELS.FILE_RELOAD_FROM_DISK) as Promise<OpenFileBuffer>,
     rename: (newFileName: string) =>
       ipcRenderer.invoke(IPC_CHANNELS.FILE_RENAME, newFileName) as Promise<RenameFileResult>,
+    renameAtPath: (oldPath: string, newFileName: string) =>
+      ipcRenderer.invoke(
+        IPC_CHANNELS.FILE_RENAME_PATH,
+        oldPath,
+        newFileName,
+      ) as Promise<RenameFileAtPathResult>,
     create: (options?: CreateFileOptions) =>
       ipcRenderer.invoke(IPC_CHANNELS.FILE_CREATE, options) as Promise<CreateFileResult>,
+    move: (oldPath: string, destParentDir: string) =>
+      ipcRenderer.invoke(
+        IPC_CHANNELS.FILE_MOVE,
+        oldPath,
+        destParentDir,
+      ) as Promise<MoveFileResult>,
   },
 
   folder: {
@@ -95,6 +115,34 @@ const api: SaphrenApi = {
         oldPath,
         newFolderName,
       ) as Promise<RenameFolderResult>,
+    move: (oldPath: string, destParentDir: string) =>
+      ipcRenderer.invoke(
+        IPC_CHANNELS.FOLDER_MOVE,
+        oldPath,
+        destParentDir,
+      ) as Promise<MoveFolderResult>,
+  },
+
+  entry: {
+    inspectDelete: (path: string, kind: DeleteEntryKind) =>
+      ipcRenderer.invoke(
+        IPC_CHANNELS.ENTRY_INSPECT_DELETE,
+        path,
+        kind,
+      ) as Promise<DeleteImpactView>,
+    delete: (path: string, kind: DeleteEntryKind, options?: DeleteEntryOptions) =>
+      ipcRenderer.invoke(
+        IPC_CHANNELS.ENTRY_DELETE,
+        path,
+        kind,
+        options,
+      ) as Promise<DeleteEntryResult>,
+    showContextMenu: (path: string, kind: DeleteEntryKind) =>
+      ipcRenderer.invoke(
+        IPC_CHANNELS.ENTRY_SHOW_CONTEXT_MENU,
+        path,
+        kind,
+      ) as Promise<TreeContextMenuAction | null>,
   },
 
   proposals: {
@@ -114,6 +162,8 @@ const api: SaphrenApi = {
     start: () => ipcRenderer.invoke(IPC_CHANNELS.MCP_START) as Promise<McpStatus>,
     stop: () => ipcRenderer.invoke(IPC_CHANNELS.MCP_STOP) as Promise<McpStatus>,
     getStatus: () => ipcRenderer.invoke(IPC_CHANNELS.MCP_GET_STATUS) as Promise<McpStatus>,
+    regenerateToken: () =>
+      ipcRenderer.invoke(IPC_CHANNELS.MCP_REGENERATE_TOKEN) as Promise<McpStatus>,
   },
 
   shell: {

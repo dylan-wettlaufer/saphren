@@ -1,10 +1,13 @@
 import * as fs from "node:fs";
+import { createServer as createHttpServer, type Server as HttpServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import * as os from "node:os";
 import * as path from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { hashContent, WELCOME_FILE_NAME, WorkspaceRegistry } from "@core/index";
+import { DEFAULT_BIND_HOST, McpConfigStore } from "@mcp/index";
 import {
   IPC_CHANNELS,
   type IpcEventChannel,
@@ -80,6 +83,7 @@ describe("AppController", () => {
   const controllers: AppController[] = [];
   const clients: ConnectedClient[] = [];
   const tempDirs: string[] = [];
+  const extraHttpServers: HttpServer[] = [];
 
   afterEach(async () => {
     while (clients.length > 0) {
@@ -89,6 +93,13 @@ describe("AppController", () => {
     while (controllers.length > 0) {
       const controller = controllers.pop()!;
       await controller.dispose().catch(() => {});
+    }
+    while (extraHttpServers.length > 0) {
+      const server = extraHttpServers.pop()!;
+      await new Promise<void>((resolve) => {
+        server.close(() => resolve());
+        server.closeAllConnections();
+      });
     }
     while (tempDirs.length > 0) {
       const dir = tempDirs.pop()!;
@@ -108,60 +119,211 @@ describe("AppController", () => {
   function createController(options?: {
     pickFolder?: () => Promise<string | null>;
     revealPath?: (targetPath: string) => void | Promise<void>;
+    trashItem?: (targetPath: string) => Promise<void>;
     registry?: WorkspaceRegistry;
+    mcpConfigStore?: McpConfigStore;
+    mcpOptions?: AppControllerOptions["mcpOptions"];
     createWatcher?: AppControllerOptions["createWatcher"];
   }): { controller: AppController; events: EmittedEvent[] } {
     const events: EmittedEvent[] = [];
     const controller = new AppController({
       pickFolder: options?.pickFolder,
       revealPath: options?.revealPath,
+      trashItem: options?.trashItem,
       registry: options?.registry,
+      mcpConfigStore: options?.mcpConfigStore,
       createWatcher: options?.createWatcher,
       emit: (channel, payload) => {
         events.push({ channel, payload });
       },
       watcherOptions: { treeDebounceMs: 30 },
-      mcpOptions: { port: 0 },
+      mcpOptions: options?.mcpOptions ?? { port: 0 },
     });
     controllers.push(controller);
     return { controller, events };
   }
 
-  it("keeps MCP stopped by default and generates a fresh Bearer token on each start", async () => {
+  it("keeps MCP stopped when unconfigured and reuses its Bearer token until regenerated", async () => {
     const { controller, events } = createController();
 
     expect(controller.getMcpStatus()).toEqual({
       running: false,
+      enabled: false,
       url: null,
       port: null,
+      configuredPort: 0,
       token: null,
       connectedClients: 0,
+      error: null,
     });
     expect(controller.getMcpServer()).toBeNull();
 
     const firstStart = await controller.startMcp();
     expect(firstStart.running).toBe(true);
+    expect(firstStart.enabled).toBe(true);
     expect(firstStart.url).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/mcp$/);
     expect(firstStart.port).toBeGreaterThan(0);
     expect(firstStart.token).toMatch(/^[a-f0-9]{64}$/);
     expect(firstStart.connectedClients).toBe(0);
+    expect(firstStart.error).toBeNull();
 
     const stopped = await controller.stopMcp();
     expect(stopped).toEqual({
       running: false,
+      enabled: false,
       url: null,
       port: null,
+      configuredPort: 0,
       token: null,
       connectedClients: 0,
+      error: null,
     });
 
     const secondStart = await controller.startMcp();
     expect(secondStart.running).toBe(true);
-    expect(secondStart.token).toMatch(/^[a-f0-9]{64}$/);
-    expect(secondStart.token).not.toBe(firstStart.token);
+    expect(secondStart.token).toBe(firstStart.token);
+
+    const rotated = await controller.regenerateMcpToken();
+    expect(rotated.running).toBe(true);
+    expect(rotated.token).toMatch(/^[a-f0-9]{64}$/);
+    expect(rotated.token).not.toBe(firstStart.token);
 
     const statusEvents = events.filter((e) => e.channel === IPC_CHANNELS.EVENT_MCP_STATUS_CHANGED);
-    expect(statusEvents.map((e) => (e.payload as McpStatus).running)).toEqual([true, false, true]);
+    expect(statusEvents.map((e) => (e.payload as McpStatus).running)).toEqual([
+      true,
+      false,
+      true,
+      true,
+    ]);
+  });
+
+  it("persists MCP enabled state and token across quit/relaunch and rotates token cleanly", async () => {
+    const userDataDir = makeTempDir("saphren-mcp-userdata-");
+    tempDirs.push(userDataDir);
+    const configFilePath = path.join(userDataDir, "mcp.json");
+    const wsDir = createWorkspaceDir({ "notes.md": "# Persistent\n" });
+
+    // First launch: auto-starts via bootstrapMcp() with persisted token.
+    const store1 = new McpConfigStore({ configFilePath });
+    const { controller: controller1 } = createController({
+      mcpConfigStore: store1,
+      mcpOptions: { port: 0 },
+    });
+    await controller1.openWorkspace(wsDir);
+    const launch1 = await controller1.bootstrapMcp();
+    expect(launch1.running).toBe(true);
+    expect(launch1.enabled).toBe(true);
+    expect(launch1.token).toMatch(/^[a-f0-9]{64}$/);
+
+    const conn1 = await connectMcpClient(launch1);
+    clients.push(conn1);
+    const list1 = parseToolJson<{ files: string[] }>(
+      await conn1.client.callTool({ name: "list_files", arguments: {} }),
+    );
+    expect(list1.files).toEqual(["notes.md"]);
+
+    // Quit app (dispose) without calling stopMcp(): enabled must remain true in mcp.json.
+    await conn1.client.close();
+    clients.pop();
+    await controller1.dispose();
+    expect(new McpConfigStore({ configFilePath }).getConfig().enabled).toBe(true);
+
+    // Relaunch: auto-starts with the exact same Bearer token.
+    const store2 = new McpConfigStore({ configFilePath });
+    const { controller: controller2 } = createController({
+      mcpConfigStore: store2,
+      mcpOptions: { port: 0 },
+    });
+    await controller2.openWorkspace(wsDir);
+    const launch2 = await controller2.bootstrapMcp();
+    expect(launch2.running).toBe(true);
+    expect(launch2.token).toBe(launch1.token);
+
+    // Regenerating token immediately revokes the old token and persists the new one.
+    const rotated = await controller2.regenerateMcpToken();
+    expect(rotated.running).toBe(true);
+    expect(rotated.token).not.toBe(launch1.token);
+    expect(new McpConfigStore({ configFilePath }).getConfig().token).toBe(rotated.token);
+
+    const oldTokenRes = await fetch(rotated.url!, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${launch1.token}`,
+        "Content-Type": "application/json",
+      },
+      body: "{}",
+    });
+    expect(oldTokenRes.status).toBe(401);
+
+    const conn2 = await connectMcpClient(rotated);
+    clients.push(conn2);
+    const list2 = parseToolJson<{ files: string[] }>(
+      await conn2.client.callTool({ name: "list_files", arguments: {} }),
+    );
+    expect(list2.files).toEqual(["notes.md"]);
+
+    // Explicitly stopping persists enabled: false so next launch stays stopped.
+    await controller2.stopMcp();
+    await controller2.dispose();
+
+    const store3 = new McpConfigStore({ configFilePath });
+    const { controller: controller3 } = createController({
+      mcpConfigStore: store3,
+      mcpOptions: { port: 0 },
+    });
+    const launch3 = await controller3.bootstrapMcp();
+    expect(launch3.running).toBe(false);
+    expect(launch3.enabled).toBe(false);
+  });
+
+  it("surfaces a non-blocking PortInUse error on startup and recovers on retry once the port frees", async () => {
+    const userDataDir = makeTempDir("saphren-mcp-busy-");
+    tempDirs.push(userDataDir);
+    const configFilePath = path.join(userDataDir, "mcp.json");
+
+    const blocker = createHttpServer((_req, res) => {
+      res.writeHead(200);
+      res.end("busy");
+    });
+    extraHttpServers.push(blocker);
+
+    const busyPort = await new Promise<number>((resolve, reject) => {
+      blocker.once("error", reject);
+      blocker.once("listening", () => {
+        resolve((blocker.address() as AddressInfo).port);
+      });
+      blocker.listen(0, DEFAULT_BIND_HOST);
+    });
+
+    const store = new McpConfigStore({ configFilePath });
+    const { controller, events } = createController({
+      mcpConfigStore: store,
+      mcpOptions: { port: busyPort, bindRetryAttempts: 1, bindRetryDelayMs: 15 },
+    });
+
+    const failed = await controller.bootstrapMcp();
+    expect(failed.running).toBe(false);
+    expect(failed.enabled).toBe(true);
+    expect(failed.error?.code).toBe("PortInUse");
+    expect(failed.error?.port).toBe(busyPort);
+
+    // Free the port and retry via startMcp().
+    await new Promise<void>((resolve) => {
+      blocker.close(() => resolve());
+      blocker.closeAllConnections();
+    });
+
+    const recovered = await controller.startMcp();
+    expect(recovered.running).toBe(true);
+    expect(recovered.port).toBe(busyPort);
+    expect(recovered.error).toBeNull();
+
+    const mcpEvents = events
+      .filter((e) => e.channel === IPC_CHANNELS.EVENT_MCP_STATUS_CHANGED)
+      .map((e) => e.payload as McpStatus);
+    expect(mcpEvents[0]?.error?.code).toBe("PortInUse");
+    expect(mcpEvents[mcpEvents.length - 1]?.running).toBe(true);
+    expect(mcpEvents[mcpEvents.length - 1]?.error).toBeNull();
   });
 
   it("switches workspaces by stopping the previous watcher and pointing getWorkspaceState() at the new folder", async () => {
@@ -415,10 +577,13 @@ describe("AppController", () => {
     expect(controller.getWorkspaceState()).toBeNull();
     expect(controller.getMcpStatus()).toEqual({
       running: false,
+      enabled: true,
       url: null,
       port: null,
+      configuredPort: 0,
       token: null,
       connectedClients: 0,
+      error: null,
     });
 
     await expect(
@@ -707,6 +872,8 @@ describe("AppController", () => {
           clearSuppressedRename: () => {},
           suppressFolderRename: () => {},
           clearSuppressedFolderRename: () => {},
+          suppressDelete: () => {},
+          clearSuppressedDelete: () => {},
         };
         return stub;
       },
@@ -738,5 +905,172 @@ describe("AppController", () => {
       await conn.client.callTool({ name: "list_files", arguments: {} }),
     );
     expect(afterSwitch.files).toEqual(["b.md"]);
+  });
+
+  it("moves files and folders via AppController with watcher suppression and proposal/tree events", async () => {
+    const dir = createWorkspaceDir({
+      "Drafts/note.md": "# Note\n",
+      "Target/existing.md": "# Existing\n",
+    });
+
+    const { controller, events } = createController();
+    await controller.openWorkspace(dir);
+
+    controller.openFile("Drafts/note.md");
+    controller.updateBuffer("# Dirty note\n");
+    const state = controller.getWorkspaceState()!;
+    const proposal = state.proposeEdit("Drafts/note.md", "# Dirty note\n+agent\n", "Expand");
+
+    events.length = 0;
+
+    // Move dirty active file into Target.
+    const movedFile = controller.moveFile("Drafts/note.md", "Target");
+    expect(movedFile.changed).toBe(true);
+    expect(movedFile.newPath).toBe("Target/note.md");
+    expect(movedFile.activeFile?.path).toBe("Target/note.md");
+    expect(movedFile.activeFile?.isDirty).toBe(true);
+    expect(movedFile.migratedProposal?.id).toBe(proposal.id);
+    expect(movedFile.migratedProposal?.path).toBe("Target/note.md");
+
+    const treeEvents = events.filter((e) => e.channel === IPC_CHANNELS.EVENT_TREE_UPDATED);
+    const proposalEvents = events.filter((e) => e.channel === IPC_CHANNELS.EVENT_PROPOSALS_UPDATED);
+    expect(treeEvents.length).toBeGreaterThanOrEqual(1);
+    expect(proposalEvents.length).toBe(1);
+    expect((proposalEvents[0]!.payload as PendingChange[])[0]?.path).toBe("Target/note.md");
+
+    // Move Target folder inside Drafts, then back to root.
+    const movedFolder = controller.moveFolder("Target", "Drafts");
+    expect(movedFolder.changed).toBe(true);
+    expect(movedFolder.newPath).toBe("Drafts/Target");
+    expect(movedFolder.activeFile?.path).toBe("Drafts/Target/note.md");
+    expect(movedFolder.migratedProposals[0]?.path).toBe("Drafts/Target/note.md");
+
+    const movedBackToRoot = controller.moveFolder("Drafts/Target", "");
+    expect(movedBackToRoot.changed).toBe(true);
+    expect(movedBackToRoot.newPath).toBe("Target");
+    expect(movedBackToRoot.activeFile?.path).toBe("Target/note.md");
+
+    // Wait briefly to confirm no spurious external-conflict event fired.
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    expect(events.filter((e) => e.channel === IPC_CHANNELS.EVENT_EXTERNAL_CONFLICT)).toEqual([]);
+  });
+
+  it("guards dirty buffers and pending proposals on deleteEntry, preserves state on trash failure, and cleans up after trash", async () => {
+    const dir = createWorkspaceDir({
+      "Docs/active.md": "# Active\n",
+      "Docs/other.md": "# Other\n",
+      "clean.md": "# Clean\n",
+    });
+
+    const trashedPaths: string[] = [];
+    let shouldFailTrash = false;
+    const { controller, events } = createController({
+      trashItem: async (targetPath) => {
+        if (shouldFailTrash) {
+          throw new Error("OS Trash unavailable");
+        }
+        trashedPaths.push(targetPath);
+        fs.rmSync(targetPath, { recursive: true, force: true });
+      },
+    });
+    await controller.openWorkspace(dir);
+
+    // Clean file deletes immediately when allowDirtyOrProposals is false.
+    const cleanRes = await controller.deleteEntry("clean.md", "file", {
+      allowDirtyOrProposals: false,
+    });
+    expect(cleanRes.status).toBe("deleted");
+    if (cleanRes.status === "deleted") {
+      expect(cleanRes.deletedPath).toBe("clean.md");
+      expect(cleanRes.closedActiveFile).toBe(false);
+      expect(cleanRes.files).toEqual(["Docs/active.md", "Docs/other.md"]);
+    }
+    expect(trashedPaths.length).toBe(1);
+
+    // Dirty active file + pending proposal inside Docs requires confirmation when unconfirmed.
+    controller.openFile("Docs/active.md");
+    controller.updateBuffer("# Unsaved local edit\n");
+    const state = controller.getWorkspaceState()!;
+    const pOther = state.proposeEdit("Docs/other.md", "# Other v2\n", "Update other");
+
+    const guardedRes = await controller.deleteEntry("Docs", "folder", {
+      allowDirtyOrProposals: false,
+    });
+    expect(guardedRes.status).toBe("confirm_required");
+    if (guardedRes.status === "confirm_required") {
+      expect(guardedRes.impact.hasUnsavedChanges).toBe(true);
+      expect(guardedRes.impact.activeFilePath).toBe("Docs/active.md");
+      expect(guardedRes.impact.affectedProposals.map((p) => p.id)).toEqual([pOther.id]);
+    }
+    // Disk and state remain untouched when guard triggers.
+    expect(fs.existsSync(path.join(dir, "Docs/active.md"))).toBe(true);
+    expect(controller.getWorkspaceState()?.activeFile?.path).toBe("Docs/active.md");
+
+    // If trashItem fails, active buffer and pending proposals remain intact.
+    shouldFailTrash = true;
+    await expect(
+      controller.deleteEntry("Docs", "folder", { allowDirtyOrProposals: true }),
+    ).rejects.toThrow("OS Trash unavailable");
+    expect(controller.getWorkspaceState()?.activeFile?.path).toBe("Docs/active.md");
+    expect(controller.listProposals().map((p) => p.id)).toEqual([pOther.id]);
+
+    // Confirmed delete succeeds, clears active buffer, drops affected proposals, and emits events.
+    shouldFailTrash = false;
+    events.length = 0;
+    const confirmedRes = await controller.deleteEntry("Docs", "folder", {
+      allowDirtyOrProposals: true,
+    });
+    expect(confirmedRes.status).toBe("deleted");
+    if (confirmedRes.status === "deleted") {
+      expect(confirmedRes.closedActiveFile).toBe(true);
+      expect(confirmedRes.droppedProposalIds).toEqual([pOther.id]);
+      expect(confirmedRes.files).toEqual([]);
+      expect(confirmedRes.folders).toEqual([]);
+    }
+    expect(controller.getWorkspaceState()?.activeFile).toBeNull();
+    expect(controller.listProposals()).toEqual([]);
+
+    const proposalEvents = events.filter((e) => e.channel === IPC_CHANNELS.EVENT_PROPOSALS_UPDATED);
+    expect(proposalEvents.length).toBe(1);
+    expect(proposalEvents[0]!.payload).toEqual([]);
+
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    expect(events.filter((e) => e.channel === IPC_CHANNELS.EVENT_EXTERNAL_CONFLICT)).toEqual([]);
+  });
+
+  it("renames any file by path and reveals sandboxed entries via AppController", async () => {
+    const dir = createWorkspaceDir({
+      "active.md": "# Active\n",
+      "Docs/other.md": "# Other\n",
+    });
+
+    const revealedPaths: string[] = [];
+    const { controller } = createController({
+      revealPath: (targetPath) => {
+        revealedPaths.push(targetPath);
+      },
+    });
+    await controller.openWorkspace(dir);
+
+    controller.openFile("active.md");
+    controller.updateBuffer("# Dirty active\n");
+    const proposal = controller
+      .getWorkspaceState()!
+      .proposeEdit("Docs/other.md", "# Other v2\n", "Edit");
+
+    const renamed = controller.renameFileAtPath("Docs/other.md", "updated.md");
+    expect(renamed.changed).toBe(true);
+    expect(renamed.newPath).toBe("Docs/updated.md");
+    expect(renamed.activeFile?.path).toBe("active.md");
+    expect(renamed.activeFile?.isDirty).toBe(true);
+    expect(renamed.migratedProposal?.id).toBe(proposal.id);
+    expect(renamed.migratedProposal?.path).toBe("Docs/updated.md");
+
+    expect(await controller.revealEntry("Docs/updated.md", "file")).toBe(true);
+    expect(await controller.revealEntry("Docs", "folder")).toBe(true);
+    expect(revealedPaths).toEqual([
+      fs.realpathSync(path.join(dir, "Docs/updated.md")),
+      fs.realpathSync(path.join(dir, "Docs")),
+    ]);
   });
 });

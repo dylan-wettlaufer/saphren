@@ -1,3 +1,5 @@
+import type { DeleteImpactView } from "@shared/ipc";
+
 /** Node in the nested workspace file tree built from flat relative Markdown paths. */
 export type FileTreeNode =
   | {
@@ -64,6 +66,12 @@ export type UnsavedSwitchGuard =
       readonly hasDirtyFile: boolean;
       readonly pendingProposalCount: number;
     };
+
+/** Pending file or folder trash confirmation paused for user review. */
+export interface DeleteConfirmGuard {
+  readonly impact: DeleteImpactView;
+  readonly isClean: boolean;
+}
 
 /** Summary notice shown when `Accept all` leaves one or more proposals conflicted. */
 export interface AcceptAllNotice {
