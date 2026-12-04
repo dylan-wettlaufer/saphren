@@ -3,6 +3,9 @@ import type {
   AppInfo,
   DeleteEntryKind,
   DeleteEntryResult,
+  McpAgentsSnapshot,
+  McpInstallAgentResult,
+  McpInstallableAgentId,
   McpStatus,
   OpenFileBuffer,
   PendingChange,
@@ -143,6 +146,10 @@ export interface MoveEntryOutcome {
   readonly error?: string;
 }
 
+export type InstallMcpAgentOutcome =
+  | { readonly ok: true; readonly result: McpInstallAgentResult }
+  | { readonly ok: false; readonly error: string };
+
 export interface UseWorkspaceResult {
   appInfo: AppInfo | null;
   bootstrapping: boolean;
@@ -180,6 +187,9 @@ export interface UseWorkspaceResult {
   confirmDeleteEntry: (options?: { dontAskAgain?: boolean }) => Promise<void>;
   mcpStatus: McpStatus;
   mcpBusy: boolean;
+  mcpAgents: McpAgentsSnapshot | null;
+  mcpAgentsLoading: boolean;
+  installingAgentId: McpInstallableAgentId | null;
   proposalBusy: boolean;
   errorMessage: string | null;
   clearError: () => void;
@@ -210,6 +220,8 @@ export interface UseWorkspaceResult {
   toggleMcp: () => Promise<void>;
   retryMcp: () => Promise<void>;
   regenerateMcpToken: () => Promise<void>;
+  refreshMcpAgents: () => Promise<void>;
+  installMcpAgent: (agentId: McpInstallableAgentId) => Promise<InstallMcpAgentOutcome>;
 }
 
 /**
@@ -244,6 +256,9 @@ export function useWorkspace(): UseWorkspaceResult {
   const [deleteBusy, setDeleteBusy] = useState(false);
   const [mcpStatus, setMcpStatus] = useState<McpStatus>(INITIAL_MCP_STATUS);
   const [mcpBusy, setMcpBusy] = useState(false);
+  const [mcpAgents, setMcpAgents] = useState<McpAgentsSnapshot | null>(null);
+  const [mcpAgentsLoading, setMcpAgentsLoading] = useState(false);
+  const [installingAgentId, setInstallingAgentId] = useState<McpInstallableAgentId | null>(null);
   const [proposalBusy, setProposalBusy] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
@@ -364,6 +379,16 @@ export function useWorkspace(): UseWorkspaceResult {
         setMcpStatus(status);
       }
     });
+    void api.mcp
+      .getAgents()
+      .then((agents) => {
+        if (!cancelled) {
+          setMcpAgents(agents);
+        }
+      })
+      .catch(() => {
+        // Ignore startup agent detection errors; modal refresh surfaces details if needed.
+      });
 
     void api.workspace
       .bootstrap()
@@ -1813,6 +1838,44 @@ export function useWorkspace(): UseWorkspaceResult {
     await selectFile(nextProposal.path);
   }, [selectFile]);
 
+  const refreshMcpAgents = useCallback(async () => {
+    const api = window.saphren;
+    if (!api) {
+      return;
+    }
+    setMcpAgentsLoading(true);
+    try {
+      const snapshot = await api.mcp.getAgents();
+      setMcpAgents(snapshot);
+    } catch (err) {
+      setErrorMessage(getErrorMessage(err));
+    } finally {
+      setMcpAgentsLoading(false);
+    }
+  }, []);
+
+  // Re-evaluate agent stale/up-to-date status whenever server coordinates or token change.
+  useEffect(() => {
+    const api = window.saphren;
+    if (!api) {
+      return;
+    }
+    let cancelled = false;
+    void api.mcp
+      .getAgents()
+      .then((snapshot) => {
+        if (!cancelled) {
+          setMcpAgents(snapshot);
+        }
+      })
+      .catch(() => {
+        // Ignore background refresh errors.
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [mcpStatus.running, mcpStatus.url, mcpStatus.token, mcpStatus.configuredPort]);
+
   const toggleMcp = useCallback(async () => {
     const api = window.saphren;
     if (!api || mcpBusy) {
@@ -1857,12 +1920,34 @@ export function useWorkspace(): UseWorkspaceResult {
     try {
       const next = await api.mcp.regenerateToken();
       setMcpStatus(next);
+      const agents = await api.mcp.getAgents();
+      setMcpAgents(agents);
     } catch (err) {
       setErrorMessage(getErrorMessage(err));
     } finally {
       setMcpBusy(false);
     }
   }, [mcpBusy]);
+
+  const installMcpAgent = useCallback(
+    async (agentId: McpInstallableAgentId): Promise<InstallMcpAgentOutcome> => {
+      const api = window.saphren;
+      if (!api) {
+        return { ok: false, error: "MCP agent installer API is unavailable." };
+      }
+      setInstallingAgentId(agentId);
+      try {
+        const result = await api.mcp.installAgent(agentId);
+        setMcpAgents(result.agents);
+        return { ok: true, result };
+      } catch (err) {
+        return { ok: false, error: getErrorMessage(err) };
+      } finally {
+        setInstallingAgentId((current) => (current === agentId ? null : current));
+      }
+    },
+    [],
+  );
 
   const dismissAcceptAllNotice = useCallback(() => {
     setAcceptAllNotice(null);
@@ -1913,6 +1998,9 @@ export function useWorkspace(): UseWorkspaceResult {
     confirmDeleteEntry,
     mcpStatus,
     mcpBusy,
+    mcpAgents,
+    mcpAgentsLoading,
+    installingAgentId,
     proposalBusy,
     errorMessage,
     clearError,
@@ -1943,5 +2031,7 @@ export function useWorkspace(): UseWorkspaceResult {
     toggleMcp,
     retryMcp,
     regenerateMcpToken,
+    refreshMcpAgents,
+    installMcpAgent,
   };
 }

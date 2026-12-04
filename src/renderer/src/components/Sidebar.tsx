@@ -3,7 +3,7 @@ import FolderPlusIcon from "@hugeicons/core-free-icons/FolderPlusIcon";
 import PencilEdit02Icon from "@hugeicons/core-free-icons/PencilEdit02Icon";
 import Search01Icon from "@hugeicons/core-free-icons/Search01Icon";
 import { HugeiconsIcon } from "@hugeicons/react";
-import type { DeleteEntryKind, PendingChange, WorkspaceListItem } from "@shared/ipc";
+import type { DeleteEntryKind, McpStatus, PendingChange, WorkspaceListItem } from "@shared/ipc";
 import type { SidebarResizeState } from "../hooks/useSidebarWidth";
 import type {
   MoveEntryOutcome,
@@ -39,6 +39,8 @@ interface SidebarProps {
   proposalsByPath: ReadonlyMap<string, PendingChange>;
   staleConflicts: ReadonlyMap<string, StaleProposalConflict>;
   sidebarResize: SidebarResizeState;
+  mcpStatus: McpStatus;
+  onOpenConnectAgent: () => void;
   onSelectFile: (relPath: string) => void;
   onSelectFolder: (folderPath: string | null) => void;
   onCreateFile: (parentDir?: string) => Promise<string | null>;
@@ -142,6 +144,8 @@ export function Sidebar({
   proposalsByPath,
   staleConflicts,
   sidebarResize,
+  mcpStatus,
+  onOpenConnectAgent,
   onSelectFile,
   onSelectFolder,
   onCreateFile,
@@ -881,6 +885,22 @@ export function Sidebar({
       );
     });
 
+  const mcpDotClass = mcpStatus.running
+    ? "bg-diff-add"
+    : mcpStatus.error
+      ? "bg-conflict"
+      : "bg-text-faint";
+
+  const mcpSummaryLabel = mcpStatus.running
+    ? mcpStatus.connectedClients > 0
+      ? `${mcpStatus.connectedClients} connected`
+      : "Running"
+    : mcpStatus.error?.code === "PortInUse"
+      ? `Port ${mcpStatus.error.port ?? mcpStatus.configuredPort} busy`
+      : mcpStatus.error
+        ? "Error"
+        : "Off";
+
   return (
     <aside className="relative flex w-(--sidebar-width) shrink-0 flex-col border-r border-border bg-surface-sidebar select-none max-sm:absolute max-sm:inset-y-10 max-sm:left-0 max-sm:z-20 max-sm:max-w-[calc(100vw-2rem)] max-sm:shadow-xl">
       {workspaceRoot && (
@@ -968,6 +988,43 @@ export function Sidebar({
             )}
           </>
         )}
+      </div>
+
+      <div className="border-t border-border-subtle px-2 py-2">
+        <div className="mb-1.5 flex items-center justify-between px-1">
+          <span className="text-[11px]/4 font-medium text-text-muted">MCP</span>
+          <span className="flex items-center gap-1.5 text-[11px]/4 text-text-muted">
+            <span className={`size-1.5 shrink-0 rounded-full ${mcpDotClass}`} />
+            <span className={mcpStatus.error && !mcpStatus.running ? "text-conflict-title" : ""}>
+              {mcpSummaryLabel}
+            </span>
+          </span>
+        </div>
+        <button
+          type="button"
+          onClick={onOpenConnectAgent}
+          aria-haspopup="dialog"
+          className="flex h-7 w-full items-center gap-2 rounded-[5px] border border-border-control bg-surface-elevated/70 px-2.5 text-left text-xs/4 font-medium text-text-body transition-colors duration-150 hover:border-border-control-hover hover:bg-surface-sidebar-hover hover:text-text-primary"
+        >
+          <svg
+            width="13"
+            height="13"
+            viewBox="0 0 16 16"
+            fill="none"
+            xmlns="http://www.w3.org/2000/svg"
+            className="shrink-0 text-text-secondary"
+            aria-hidden="true"
+          >
+            <path
+              d="M6.5 3.5v2.75M9.5 3.5v2.75M4.5 6.25h7v1.75a3.5 3.5 0 0 1-7 0V6.25ZM8 11.5v2"
+              stroke="currentColor"
+              strokeWidth="1.4"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            />
+          </svg>
+          <span className="grow truncate">Connect agent</span>
+        </button>
       </div>
 
       <WorkspaceSwitcher
