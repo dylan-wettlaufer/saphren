@@ -13,6 +13,7 @@ export type WorkspaceErrorCode =
   | "UnsavedChanges"
   | "ProposalNotFound"
   | "InvalidFileName"
+  | "InvalidMove"
   | "AlreadyExists"
   | "Io";
 
@@ -126,6 +127,15 @@ export class WorkspaceError extends Error {
       "InvalidFileName",
       fileName,
       `invalid file name '${fileName}': ${reason}`,
+      { reason },
+    );
+  }
+
+  static invalidMove(sourcePath: string, reason: string): WorkspaceError {
+    return new WorkspaceError(
+      "InvalidMove",
+      sourcePath,
+      `cannot move '${sourcePath}': ${reason}`,
       { reason },
     );
   }

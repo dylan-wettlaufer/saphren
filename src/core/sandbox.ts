@@ -350,6 +350,32 @@ export function computeRenamedFolderRelativePath(
   return `${normalizedOld.slice(0, slashIndex)}/${validatedName}`;
 }
 
+/**
+ * Computes the forward-slash workspace-relative path resulting from moving
+ * `oldRelPath` into `destParentDir` (`""` or `"."` for workspace root).
+ */
+export function computeMovedRelativePath(oldRelPath: string, destParentDir = ""): string {
+  const normalizedOld = normalizeRelative(oldRelPath).split(path.sep).join("/");
+  if (normalizedOld.length === 0) {
+    throw WorkspaceError.invalidMove(oldRelPath, "cannot move workspace root");
+  }
+  const slashIndex = normalizedOld.lastIndexOf("/");
+  const baseName = slashIndex === -1 ? normalizedOld : normalizedOld.slice(slashIndex + 1);
+  const normalizedDest =
+    !destParentDir || destParentDir === "."
+      ? ""
+      : normalizeRelative(destParentDir).split(path.sep).join("/");
+  return normalizedDest ? `${normalizedDest}/${baseName}` : baseName;
+}
+
+/**
+ * Computes the forward-slash workspace-relative path resulting from moving
+ * directory `oldRelDir` into `destParentDir` (`""` or `"."` for workspace root).
+ */
+export function computeMovedFolderRelativePath(oldRelDir: string, destParentDir = ""): string {
+  return computeMovedRelativePath(oldRelDir, destParentDir);
+}
+
 /** Formats a path inside `root` as a forward-slash workspace-relative string. */
 export function toRelativeString(root: string, targetPath: string): string | null {
   if (!isInsideRoot(root, targetPath)) {

@@ -862,4 +862,146 @@ describe("WorkspaceState proposals", () => {
     expect(accepted.status).toBe("accepted");
     expect(fs.readFileSync(path.join(dir, "Projects/other.md"), "utf8")).toBe("other v2\n");
   });
+
+  it("moves active dirty files and inactive files while preserving dirty buffers and migrating proposals", () => {
+    const dir = makeTempDir();
+    fs.mkdirSync(path.join(dir, "Inbox"), { recursive: true });
+    fs.mkdirSync(path.join(dir, "Archive"), { recursive: true });
+    fs.writeFileSync(path.join(dir, "Inbox/active.md"), "disk v1\n");
+    fs.writeFileSync(path.join(dir, "Inbox/inactive.md"), "inactive v1\n");
+
+    const state = WorkspaceState.open(dir);
+    state.openFile("Inbox/active.md");
+    state.updateBuffer("Inbox/active.md", "unsaved active edit\n");
+
+    const pActive = state.proposeEdit("Inbox/active.md", "unsaved active edit\n+agent\n", "Edit active");
+    const pInactive = state.proposeEdit("Inbox/inactive.md", "inactive v2\n", "Edit inactive");
+
+    // Move dirty active file into Archive: buffer stays dirty (disk still v1) and proposal migrates.
+    const movedActive = state.moveFile("Inbox/active.md", "Archive");
+    expect(movedActive.changed).toBe(true);
+    expect(movedActive.oldPath).toBe("Inbox/active.md");
+    expect(movedActive.newPath).toBe("Archive/active.md");
+    expect(movedActive.activeFile?.path).toBe("Archive/active.md");
+    expect(movedActive.activeFile?.content).toBe("unsaved active edit\n");
+    expect(movedActive.activeFile?.isDirty).toBe(true);
+    expect(fs.readFileSync(path.join(dir, "Archive/active.md"), "utf8")).toBe("disk v1\n");
+    expect(movedActive.migratedProposal?.id).toBe(pActive.id);
+    expect(movedActive.migratedProposal?.path).toBe("Archive/active.md");
+    expect(state.getProposalForPath("Archive/active.md")?.id).toBe(pActive.id);
+
+    // Move inactive file back to workspace root: active buffer untouched, inactive proposal migrates.
+    const movedInactive = state.moveFile("Inbox/inactive.md", "");
+    expect(movedInactive.changed).toBe(true);
+    expect(movedInactive.newPath).toBe("inactive.md");
+    expect(movedInactive.activeFile?.path).toBe("Archive/active.md");
+    expect(movedInactive.migratedProposal?.id).toBe(pInactive.id);
+    expect(movedInactive.migratedProposal?.path).toBe("inactive.md");
+    expect(state.getProposalForPath("inactive.md")?.id).toBe(pInactive.id);
+
+    // Accepting the migrated inactive proposal writes cleanly to root.
+    const accepted = state.acceptProposal(pInactive.id);
+    expect(accepted.status).toBe("accepted");
+    expect(fs.readFileSync(path.join(dir, "inactive.md"), "utf8")).toBe("inactive v2\n");
+  });
+
+  it("moves a folder, remapping nested dirty active buffers and all pending proposals under it", () => {
+    const dir = makeTempDir();
+    fs.mkdirSync(path.join(dir, "Drafts/Nested"), { recursive: true });
+    fs.mkdirSync(path.join(dir, "Target"), { recursive: true });
+    fs.writeFileSync(path.join(dir, "Drafts/Nested/spec.md"), "spec v1\n");
+    fs.writeFileSync(path.join(dir, "Drafts/notes.md"), "notes v1\n");
+    fs.writeFileSync(path.join(dir, "outside.md"), "outside v1\n");
+
+    const state = WorkspaceState.open(dir);
+    state.openFile("Drafts/Nested/spec.md");
+    state.updateBuffer("Drafts/Nested/spec.md", "spec dirty\n");
+
+    const pSpec = state.proposeEdit("Drafts/Nested/spec.md", "spec dirty\n+ai\n", "Edit spec");
+    const pNotes = state.proposeEdit("Drafts/notes.md", "notes v2\n", "Edit notes");
+    const pOutside = state.proposeEdit("outside.md", "outside v2\n", "Edit outside");
+
+    const moved = state.moveFolder("Drafts", "Target");
+    expect(moved.changed).toBe(true);
+    expect(moved.oldPath).toBe("Drafts");
+    expect(moved.newPath).toBe("Target/Drafts");
+    expect(moved.activeFile?.path).toBe("Target/Drafts/Nested/spec.md");
+    expect(moved.activeFile?.content).toBe("spec dirty\n");
+    expect(moved.activeFile?.isDirty).toBe(true);
+    expect(moved.migratedProposals.map((p) => p.path).sort()).toEqual([
+      "Target/Drafts/Nested/spec.md",
+      "Target/Drafts/notes.md",
+    ]);
+
+    expect(state.getProposal(pSpec.id)?.path).toBe("Target/Drafts/Nested/spec.md");
+    expect(state.getProposal(pNotes.id)?.path).toBe("Target/Drafts/notes.md");
+    expect(state.getProposal(pOutside.id)?.path).toBe("outside.md");
+
+    // Moving folder back out to workspace root remaps everything back cleanly.
+    const movedBack = state.moveFolder("Target/Drafts", "");
+    expect(movedBack.changed).toBe(true);
+    expect(movedBack.newPath).toBe("Drafts");
+    expect(state.activeFile?.path).toBe("Drafts/Nested/spec.md");
+    expect(state.getProposal(pNotes.id)?.path).toBe("Drafts/notes.md");
+  });
+
+  it("inspects delete impact and clears active buffer & affected proposals on applyDeleted", () => {
+    const dir = makeTempDir();
+    fs.mkdirSync(path.join(dir, "Docs/Sub"), { recursive: true });
+    fs.writeFileSync(path.join(dir, "Docs/Sub/active.md"), "v1\n");
+    fs.writeFileSync(path.join(dir, "Docs/other.md"), "other v1\n");
+    fs.writeFileSync(path.join(dir, "keep.md"), "keep v1\n");
+
+    const state = WorkspaceState.open(dir);
+    state.openFile("Docs/Sub/active.md");
+    state.updateBuffer("Docs/Sub/active.md", "dirty edit\n");
+
+    const pActive = state.proposeEdit("Docs/Sub/active.md", "dirty edit\n+1\n", "Edit active");
+    const pOther = state.proposeEdit("Docs/other.md", "other v2\n", "Edit other");
+    const pKeep = state.proposeEdit("keep.md", "keep v2\n", "Edit keep");
+
+    // Inspecting a clean unrelated file reports no dirty buffer and only its own proposal.
+    const keepImpact = state.inspectDelete("keep.md", "file");
+    expect(keepImpact.affectsActiveFile).toBe(false);
+    expect(keepImpact.hasUnsavedChanges).toBe(false);
+    expect(keepImpact.affectedProposals.map((p) => p.id)).toEqual([pKeep.id]);
+
+    // Inspecting the parent folder detects both the dirty active file and both nested proposals.
+    const folderImpact = state.inspectDelete("Docs", "folder");
+    expect(folderImpact.affectsActiveFile).toBe(true);
+    expect(folderImpact.activeFilePath).toBe("Docs/Sub/active.md");
+    expect(folderImpact.hasUnsavedChanges).toBe(true);
+    expect(folderImpact.affectedProposals.map((p) => p.id).sort()).toEqual(
+      [pActive.id, pOther.id].sort(),
+    );
+
+    // Simulate OS trash removing Docs from disk, then reconcile in-memory state.
+    fs.rmSync(path.join(dir, "Docs"), { recursive: true, force: true });
+    const applied = state.applyDeleted("Docs", "folder", folderImpact.canonicalPath);
+    expect(applied.closedActiveFile).toBe(true);
+    expect([...applied.droppedProposalIds].sort()).toEqual([pActive.id, pOther.id].sort());
+    expect(state.activeFile).toBeNull();
+    expect(state.listProposals().map((p) => p.id)).toEqual([pKeep.id]);
+  });
+
+  it("renames an inactive file by path and migrates its proposal without disturbing a dirty active file", () => {
+    const dir = makeTempDir();
+    fs.writeFileSync(path.join(dir, "active.md"), "active v1\n");
+    fs.writeFileSync(path.join(dir, "other.md"), "other v1\n");
+
+    const state = WorkspaceState.open(dir);
+    state.openFile("active.md");
+    state.updateBuffer("active.md", "unsaved active\n");
+    const pOther = state.proposeEdit("other.md", "other v2\n", "Update other");
+
+    const renamed = state.renameFile("other.md", "renamed.md");
+    expect(renamed.changed).toBe(true);
+    expect(renamed.oldPath).toBe("other.md");
+    expect(renamed.newPath).toBe("renamed.md");
+    expect(renamed.activeFile?.path).toBe("active.md");
+    expect(renamed.activeFile?.isDirty).toBe(true);
+    expect(renamed.migratedProposal?.id).toBe(pOther.id);
+    expect(renamed.migratedProposal?.path).toBe("renamed.md");
+    expect(state.getProposalForPath("renamed.md")?.id).toBe(pOther.id);
+  });
 });
