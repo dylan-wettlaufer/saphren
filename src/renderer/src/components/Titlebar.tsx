@@ -1,5 +1,6 @@
 import { Fragment, useMemo } from "react";
 import type { OpenFileBuffer } from "@shared/ipc";
+import type { SidebarResizeState } from "../hooks/useSidebarWidth";
 import { formatWorkspaceRoot, isMacPlatform } from "../utils/file-tree";
 
 interface TitlebarProps {
@@ -10,6 +11,7 @@ interface TitlebarProps {
   conflictCount: number;
   proposalBusy: boolean;
   sidebarOpen: boolean;
+  sidebarResize: SidebarResizeState;
   onToggleSidebar: () => void;
   onJumpToNextPending: () => void;
   onAcceptAll: () => void;
@@ -23,6 +25,7 @@ export function Titlebar({
   conflictCount,
   proposalBusy,
   sidebarOpen,
+  sidebarResize,
   onToggleSidebar,
   onJumpToNextPending,
   onAcceptAll,
@@ -36,12 +39,12 @@ export function Titlebar({
 
   return (
     <header className="titlebar-drag flex h-10 shrink-0 items-center border-b border-border bg-surface select-none">
-      {/* Left titlebar zone aligned with w-62 sidebar when a workspace is open */}
+      {/* Left titlebar zone aligned with resizable sidebar when a workspace is open */}
       {hasWorkspace ? (
         <div
           className={
             sidebarOpen
-              ? `flex h-full w-62 shrink-0 items-center justify-end border-r border-border bg-surface-sidebar pr-3 ${
+              ? `relative flex h-full w-(--sidebar-width) shrink-0 items-center justify-end border-r border-border bg-surface-sidebar pr-3 ${
                   isMac ? "pl-20" : "pl-3"
                 } max-sm:w-auto`
               : `flex h-full shrink-0 items-center bg-surface pr-2 ${isMac ? "pl-20" : "pl-3"}`
@@ -74,6 +77,27 @@ export function Titlebar({
               <path d="M6 3v10" stroke="currentColor" strokeWidth="1.3" />
             </svg>
           </button>
+
+          {sidebarOpen && (
+            <div
+              aria-hidden="true"
+              onPointerDown={sidebarResize.onResizePointerDown}
+              onDoubleClick={sidebarResize.onResizeDoubleClick}
+              onPointerEnter={() => sidebarResize.onHandleHoverChange(true)}
+              onPointerLeave={() => sidebarResize.onHandleHoverChange(false)}
+              className="titlebar-no-drag absolute top-0 -right-1 -bottom-px z-10 w-2 cursor-col-resize max-sm:hidden"
+            >
+              <span
+                className={
+                  sidebarResize.isResizing
+                    ? "pointer-events-none absolute inset-y-0 right-[3px] w-[2px] bg-accent/80"
+                    : sidebarResize.isHandleHovered
+                      ? "pointer-events-none absolute inset-y-0 right-[3px] w-[2px] bg-border-control-hover transition-colors duration-150"
+                      : "pointer-events-none absolute inset-y-0 right-[3px] w-[2px] bg-transparent transition-colors duration-150"
+                }
+              />
+            </div>
+          )}
         </div>
       ) : (
         <div className={isMac ? "h-full w-20 shrink-0" : "h-full w-3 shrink-0"} />

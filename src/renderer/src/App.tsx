@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type CSSProperties } from "react";
 import {
   AcceptAllNoticeBanner,
   ExternalConflictBanner,
@@ -13,6 +13,7 @@ import { Sidebar } from "./components/Sidebar";
 import { StatusBar } from "./components/StatusBar";
 import { Titlebar } from "./components/Titlebar";
 import { UnsavedChangesDialog } from "./components/UnsavedChangesDialog";
+import { useSidebarWidth } from "./hooks/useSidebarWidth";
 import { useWorkspace } from "./hooks/useWorkspace";
 import type { CursorPosition, EditorMode } from "./types";
 import { isMacPlatform } from "./utils/file-tree";
@@ -33,11 +34,16 @@ function loadInitialEditorMode(): EditorMode {
 
 export default function App() {
   const workspace = useWorkspace();
+  const appContainerRef = useRef<HTMLDivElement | null>(null);
   const [cursor, setCursor] = useState<CursorPosition>({ line: 1, column: 1 });
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [selectedFolderPath, setSelectedFolderPath] = useState<string | null>(null);
   const [newWorkspaceModalOpen, setNewWorkspaceModalOpen] = useState(false);
   const [editorMode, setEditorMode] = useState<EditorMode>(loadInitialEditorMode);
+  const sidebarResize = useSidebarWidth(
+    appContainerRef,
+    Boolean(workspace.workspaceRoot && sidebarOpen),
+  );
 
   useEffect(() => {
     setSelectedFolderPath(null);
@@ -172,7 +178,11 @@ export default function App() {
       : null;
 
   return (
-    <div className="relative flex h-screen w-screen flex-col overflow-hidden bg-surface text-text-primary">
+    <div
+      ref={appContainerRef}
+      style={{ "--sidebar-width": `${sidebarResize.width}px` } as CSSProperties}
+      className="relative flex h-screen w-screen flex-col overflow-hidden bg-surface text-text-primary"
+    >
       <Titlebar
         workspaceRoot={workspace.workspaceRoot}
         workspaceName={workspace.activeWorkspaceName}
@@ -181,6 +191,7 @@ export default function App() {
         conflictCount={workspace.staleConflicts.size}
         proposalBusy={workspace.proposalBusy}
         sidebarOpen={sidebarOpen}
+        sidebarResize={sidebarResize}
         onToggleSidebar={() => setSidebarOpen((prev) => !prev)}
         onJumpToNextPending={() => void workspace.jumpToNextPending()}
         onAcceptAll={() => void workspace.acceptAllProposals()}
@@ -199,6 +210,7 @@ export default function App() {
             selectedFolderPath={selectedFolderPath}
             proposalsByPath={workspace.proposalsByPath}
             staleConflicts={workspace.staleConflicts}
+            sidebarResize={sidebarResize}
             onSelectFile={(path) => void workspace.selectFile(path)}
             onSelectFolder={setSelectedFolderPath}
             onCreateFile={(parentDir) => workspace.createFile(parentDir)}
