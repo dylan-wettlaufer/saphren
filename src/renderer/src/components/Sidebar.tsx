@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import FolderPlusIcon from "@hugeicons/core-free-icons/FolderPlusIcon";
 import PencilEdit02Icon from "@hugeicons/core-free-icons/PencilEdit02Icon";
+import Search01Icon from "@hugeicons/core-free-icons/Search01Icon";
 import { HugeiconsIcon } from "@hugeicons/react";
 import type { PendingChange, WorkspaceListItem } from "@shared/ipc";
 import type { RenameFolderOutcome } from "../hooks/useWorkspace";
@@ -23,6 +24,7 @@ interface SidebarProps {
   onSelectFolder: (folderPath: string | null) => void;
   onCreateFile: (parentDir?: string) => Promise<string | null>;
   onCreateFolder: (parentDir?: string) => Promise<string | null>;
+  onOpenQuickSwitcher: () => void;
   onRenameFolder: (oldPath: string, newName: string) => Promise<RenameFolderOutcome>;
   onRefreshWorkspaces: () => void;
   onSwitchWorkspace: (id: string) => void;
@@ -71,6 +73,7 @@ export function Sidebar({
   onSelectFolder,
   onCreateFile,
   onCreateFolder,
+  onOpenQuickSwitcher,
   onRenameFolder,
   onRefreshWorkspaces,
   onSwitchWorkspace,
@@ -492,6 +495,15 @@ export function Sidebar({
             className="flex size-7 items-center justify-center rounded-[5px] text-text-secondary transition-colors duration-150 hover:bg-surface-sidebar-hover hover:text-text-primary"
           >
             <HugeiconsIcon icon={FolderPlusIcon} size={17} strokeWidth={1.6} />
+          </button>
+          <button
+            type="button"
+            onClick={onOpenQuickSwitcher}
+            title={`Quick switcher (${isMac ? "⌘P" : "Ctrl+P"})`}
+            aria-label="Quick switcher"
+            className="flex size-7 items-center justify-center rounded-[5px] text-text-secondary transition-colors duration-150 hover:bg-surface-sidebar-hover hover:text-text-primary"
+          >
+            <HugeiconsIcon icon={Search01Icon} size={16} strokeWidth={1.6} />
           </button>
         </div>
       )}
