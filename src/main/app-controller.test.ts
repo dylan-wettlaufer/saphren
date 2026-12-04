@@ -119,6 +119,7 @@ describe("AppController", () => {
   function createController(options?: {
     pickFolder?: () => Promise<string | null>;
     revealPath?: (targetPath: string) => void | Promise<void>;
+    trashItem?: (targetPath: string) => Promise<void>;
     registry?: WorkspaceRegistry;
     mcpConfigStore?: McpConfigStore;
     mcpOptions?: AppControllerOptions["mcpOptions"];
@@ -128,6 +129,7 @@ describe("AppController", () => {
     const controller = new AppController({
       pickFolder: options?.pickFolder,
       revealPath: options?.revealPath,
+      trashItem: options?.trashItem,
       registry: options?.registry,
       mcpConfigStore: options?.mcpConfigStore,
       createWatcher: options?.createWatcher,
@@ -870,6 +872,8 @@ describe("AppController", () => {
           clearSuppressedRename: () => {},
           suppressFolderRename: () => {},
           clearSuppressedFolderRename: () => {},
+          suppressDelete: () => {},
+          clearSuppressedDelete: () => {},
         };
         return stub;
       },
@@ -901,5 +905,172 @@ describe("AppController", () => {
       await conn.client.callTool({ name: "list_files", arguments: {} }),
     );
     expect(afterSwitch.files).toEqual(["b.md"]);
+  });
+
+  it("moves files and folders via AppController with watcher suppression and proposal/tree events", async () => {
+    const dir = createWorkspaceDir({
+      "Drafts/note.md": "# Note\n",
+      "Target/existing.md": "# Existing\n",
+    });
+
+    const { controller, events } = createController();
+    await controller.openWorkspace(dir);
+
+    controller.openFile("Drafts/note.md");
+    controller.updateBuffer("# Dirty note\n");
+    const state = controller.getWorkspaceState()!;
+    const proposal = state.proposeEdit("Drafts/note.md", "# Dirty note\n+agent\n", "Expand");
+
+    events.length = 0;
+
+    // Move dirty active file into Target.
+    const movedFile = controller.moveFile("Drafts/note.md", "Target");
+    expect(movedFile.changed).toBe(true);
+    expect(movedFile.newPath).toBe("Target/note.md");
+    expect(movedFile.activeFile?.path).toBe("Target/note.md");
+    expect(movedFile.activeFile?.isDirty).toBe(true);
+    expect(movedFile.migratedProposal?.id).toBe(proposal.id);
+    expect(movedFile.migratedProposal?.path).toBe("Target/note.md");
+
+    const treeEvents = events.filter((e) => e.channel === IPC_CHANNELS.EVENT_TREE_UPDATED);
+    const proposalEvents = events.filter((e) => e.channel === IPC_CHANNELS.EVENT_PROPOSALS_UPDATED);
+    expect(treeEvents.length).toBeGreaterThanOrEqual(1);
+    expect(proposalEvents.length).toBe(1);
+    expect((proposalEvents[0]!.payload as PendingChange[])[0]?.path).toBe("Target/note.md");
+
+    // Move Target folder inside Drafts, then back to root.
+    const movedFolder = controller.moveFolder("Target", "Drafts");
+    expect(movedFolder.changed).toBe(true);
+    expect(movedFolder.newPath).toBe("Drafts/Target");
+    expect(movedFolder.activeFile?.path).toBe("Drafts/Target/note.md");
+    expect(movedFolder.migratedProposals[0]?.path).toBe("Drafts/Target/note.md");
+
+    const movedBackToRoot = controller.moveFolder("Drafts/Target", "");
+    expect(movedBackToRoot.changed).toBe(true);
+    expect(movedBackToRoot.newPath).toBe("Target");
+    expect(movedBackToRoot.activeFile?.path).toBe("Target/note.md");
+
+    // Wait briefly to confirm no spurious external-conflict event fired.
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    expect(events.filter((e) => e.channel === IPC_CHANNELS.EVENT_EXTERNAL_CONFLICT)).toEqual([]);
+  });
+
+  it("guards dirty buffers and pending proposals on deleteEntry, preserves state on trash failure, and cleans up after trash", async () => {
+    const dir = createWorkspaceDir({
+      "Docs/active.md": "# Active\n",
+      "Docs/other.md": "# Other\n",
+      "clean.md": "# Clean\n",
+    });
+
+    const trashedPaths: string[] = [];
+    let shouldFailTrash = false;
+    const { controller, events } = createController({
+      trashItem: async (targetPath) => {
+        if (shouldFailTrash) {
+          throw new Error("OS Trash unavailable");
+        }
+        trashedPaths.push(targetPath);
+        fs.rmSync(targetPath, { recursive: true, force: true });
+      },
+    });
+    await controller.openWorkspace(dir);
+
+    // Clean file deletes immediately when allowDirtyOrProposals is false.
+    const cleanRes = await controller.deleteEntry("clean.md", "file", {
+      allowDirtyOrProposals: false,
+    });
+    expect(cleanRes.status).toBe("deleted");
+    if (cleanRes.status === "deleted") {
+      expect(cleanRes.deletedPath).toBe("clean.md");
+      expect(cleanRes.closedActiveFile).toBe(false);
+      expect(cleanRes.files).toEqual(["Docs/active.md", "Docs/other.md"]);
+    }
+    expect(trashedPaths.length).toBe(1);
+
+    // Dirty active file + pending proposal inside Docs requires confirmation when unconfirmed.
+    controller.openFile("Docs/active.md");
+    controller.updateBuffer("# Unsaved local edit\n");
+    const state = controller.getWorkspaceState()!;
+    const pOther = state.proposeEdit("Docs/other.md", "# Other v2\n", "Update other");
+
+    const guardedRes = await controller.deleteEntry("Docs", "folder", {
+      allowDirtyOrProposals: false,
+    });
+    expect(guardedRes.status).toBe("confirm_required");
+    if (guardedRes.status === "confirm_required") {
+      expect(guardedRes.impact.hasUnsavedChanges).toBe(true);
+      expect(guardedRes.impact.activeFilePath).toBe("Docs/active.md");
+      expect(guardedRes.impact.affectedProposals.map((p) => p.id)).toEqual([pOther.id]);
+    }
+    // Disk and state remain untouched when guard triggers.
+    expect(fs.existsSync(path.join(dir, "Docs/active.md"))).toBe(true);
+    expect(controller.getWorkspaceState()?.activeFile?.path).toBe("Docs/active.md");
+
+    // If trashItem fails, active buffer and pending proposals remain intact.
+    shouldFailTrash = true;
+    await expect(
+      controller.deleteEntry("Docs", "folder", { allowDirtyOrProposals: true }),
+    ).rejects.toThrow("OS Trash unavailable");
+    expect(controller.getWorkspaceState()?.activeFile?.path).toBe("Docs/active.md");
+    expect(controller.listProposals().map((p) => p.id)).toEqual([pOther.id]);
+
+    // Confirmed delete succeeds, clears active buffer, drops affected proposals, and emits events.
+    shouldFailTrash = false;
+    events.length = 0;
+    const confirmedRes = await controller.deleteEntry("Docs", "folder", {
+      allowDirtyOrProposals: true,
+    });
+    expect(confirmedRes.status).toBe("deleted");
+    if (confirmedRes.status === "deleted") {
+      expect(confirmedRes.closedActiveFile).toBe(true);
+      expect(confirmedRes.droppedProposalIds).toEqual([pOther.id]);
+      expect(confirmedRes.files).toEqual([]);
+      expect(confirmedRes.folders).toEqual([]);
+    }
+    expect(controller.getWorkspaceState()?.activeFile).toBeNull();
+    expect(controller.listProposals()).toEqual([]);
+
+    const proposalEvents = events.filter((e) => e.channel === IPC_CHANNELS.EVENT_PROPOSALS_UPDATED);
+    expect(proposalEvents.length).toBe(1);
+    expect(proposalEvents[0]!.payload).toEqual([]);
+
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    expect(events.filter((e) => e.channel === IPC_CHANNELS.EVENT_EXTERNAL_CONFLICT)).toEqual([]);
+  });
+
+  it("renames any file by path and reveals sandboxed entries via AppController", async () => {
+    const dir = createWorkspaceDir({
+      "active.md": "# Active\n",
+      "Docs/other.md": "# Other\n",
+    });
+
+    const revealedPaths: string[] = [];
+    const { controller } = createController({
+      revealPath: (targetPath) => {
+        revealedPaths.push(targetPath);
+      },
+    });
+    await controller.openWorkspace(dir);
+
+    controller.openFile("active.md");
+    controller.updateBuffer("# Dirty active\n");
+    const proposal = controller
+      .getWorkspaceState()!
+      .proposeEdit("Docs/other.md", "# Other v2\n", "Edit");
+
+    const renamed = controller.renameFileAtPath("Docs/other.md", "updated.md");
+    expect(renamed.changed).toBe(true);
+    expect(renamed.newPath).toBe("Docs/updated.md");
+    expect(renamed.activeFile?.path).toBe("active.md");
+    expect(renamed.activeFile?.isDirty).toBe(true);
+    expect(renamed.migratedProposal?.id).toBe(proposal.id);
+    expect(renamed.migratedProposal?.path).toBe("Docs/updated.md");
+
+    expect(await controller.revealEntry("Docs/updated.md", "file")).toBe(true);
+    expect(await controller.revealEntry("Docs", "folder")).toBe(true);
+    expect(revealedPaths).toEqual([
+      fs.realpathSync(path.join(dir, "Docs/updated.md")),
+      fs.realpathSync(path.join(dir, "Docs")),
+    ]);
   });
 });

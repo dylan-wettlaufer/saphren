@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type {
   AppInfo,
+  DeleteEntryKind,
+  DeleteEntryResult,
   McpStatus,
   OpenFileBuffer,
   PendingChange,
@@ -10,12 +12,38 @@ import type {
 import type { CreateWorkspaceOutcome } from "../components/NewWorkspaceModal";
 import type {
   AcceptAllNotice,
+  DeleteConfirmGuard,
   ExternalConflictState,
   ProposalViewMode,
   StaleProposalConflict,
   UnsavedSwitchGuard,
 } from "../types";
 import { formatWorkspaceRoot } from "../utils/file-tree";
+
+const CONFIRM_DELETE_STORAGE_KEY = "saphren:confirmDelete";
+
+function loadConfirmDeletePreference(): boolean {
+  try {
+    return window.localStorage.getItem(CONFIRM_DELETE_STORAGE_KEY) !== "false";
+  } catch {
+    return true;
+  }
+}
+
+function saveConfirmDeletePreference(confirm: boolean): void {
+  try {
+    window.localStorage.setItem(CONFIRM_DELETE_STORAGE_KEY, confirm ? "true" : "false");
+  } catch {
+    // Ignore storage write errors.
+  }
+}
+
+function matchesDeletedPath(targetPath: string, deletedPath: string, kind: DeleteEntryKind): boolean {
+  if (kind === "file") {
+    return targetPath === deletedPath;
+  }
+  return targetPath === deletedPath || targetPath.startsWith(`${deletedPath}/`);
+}
 
 const INITIAL_MCP_STATUS: McpStatus = {
   running: false,
@@ -64,6 +92,13 @@ export interface RenameFolderOutcome {
   readonly error?: string;
 }
 
+export interface MoveEntryOutcome {
+  readonly ok: boolean;
+  readonly newPath?: string;
+  readonly changed?: boolean;
+  readonly error?: string;
+}
+
 export interface UseWorkspaceResult {
   appInfo: AppInfo | null;
   bootstrapping: boolean;
@@ -94,6 +129,10 @@ export interface UseWorkspaceResult {
   cancelUnsavedSwitch: () => void;
   confirmDiscardAndSwitch: () => Promise<void>;
   confirmSaveAndSwitch: () => Promise<void>;
+  deleteConfirmGuard: DeleteConfirmGuard | null;
+  deleteBusy: boolean;
+  cancelDeleteConfirm: () => void;
+  confirmDeleteEntry: (options?: { dontAskAgain?: boolean }) => Promise<void>;
   mcpStatus: McpStatus;
   mcpBusy: boolean;
   proposalBusy: boolean;
@@ -114,7 +153,11 @@ export interface UseWorkspaceResult {
   reloadFileFromDisk: () => Promise<void>;
   closeFile: (options?: { discardDirty?: boolean }) => Promise<void>;
   renameFile: (newName: string) => Promise<RenameFileOutcome>;
+  renameFileAtPath: (oldPath: string, newName: string) => Promise<RenameFileOutcome>;
   renameFolder: (oldPath: string, newName: string) => Promise<RenameFolderOutcome>;
+  moveFile: (oldPath: string, destParentDir: string) => Promise<MoveEntryOutcome>;
+  moveFolder: (oldPath: string, destParentDir: string) => Promise<MoveEntryOutcome>;
+  requestDeleteEntry: (relPath: string, kind: DeleteEntryKind) => Promise<void>;
   acceptProposal: (id: string, force?: boolean) => Promise<void>;
   rejectProposal: (id: string) => Promise<void>;
   acceptAllProposals: () => Promise<void>;
@@ -151,6 +194,8 @@ export function useWorkspace(): UseWorkspaceResult {
   const [externalConflict, setExternalConflict] = useState<ExternalConflictState | null>(null);
   const [acceptAllNotice, setAcceptAllNotice] = useState<AcceptAllNotice | null>(null);
   const [unsavedSwitchGuard, setUnsavedSwitchGuard] = useState<UnsavedSwitchGuard | null>(null);
+  const [deleteConfirmGuard, setDeleteConfirmGuard] = useState<DeleteConfirmGuard | null>(null);
+  const [deleteBusy, setDeleteBusy] = useState(false);
   const [mcpStatus, setMcpStatus] = useState<McpStatus>(INITIAL_MCP_STATUS);
   const [mcpBusy, setMcpBusy] = useState(false);
   const [proposalBusy, setProposalBusy] = useState(false);
@@ -182,6 +227,9 @@ export function useWorkspace(): UseWorkspaceResult {
   // lets concurrent file actions (e.g. sidebar click during title onBlur) serialize cleanly.
   const inFlightRenameFromRef = useRef<string | null>(null);
   const inFlightFolderRenameFromRef = useRef<string | null>(null);
+  const inFlightDeleteRef = useRef<{ readonly path: string; readonly kind: DeleteEntryKind } | null>(
+    null,
+  );
   const inFlightRenamePromiseRef = useRef<{
     readonly fromPath: string;
     readonly promise: Promise<RenameFileOutcome & { readonly newPath?: string }>;
@@ -230,6 +278,7 @@ export function useWorkspace(): UseWorkspaceResult {
       setStaleConflicts(new Map());
       setAcceptAllNotice(null);
       setUnsavedSwitchGuard(null);
+      setDeleteConfirmGuard(null);
       setProposalViewMode("diff");
       if (!snapshot) {
         setProposals([]);
@@ -306,6 +355,12 @@ export function useWorkspace(): UseWorkspaceResult {
         if (
           inFlightFolderRenameFromRef.current &&
           current.path.startsWith(`${inFlightFolderRenameFromRef.current}/`)
+        ) {
+          return;
+        }
+        if (
+          inFlightDeleteRef.current &&
+          matchesDeletedPath(current.path, inFlightDeleteRef.current.path, inFlightDeleteRef.current.kind)
         ) {
           return;
         }
@@ -963,6 +1018,91 @@ export function useWorkspace(): UseWorkspaceResult {
     }
   }, []);
 
+  const renameFileAtPath = useCallback(
+    async (oldPath: string, rawName: string): Promise<RenameFileOutcome> => {
+      const api = window.saphren;
+      if (!api) {
+        return { ok: false, error: "Workspace API is unavailable." };
+      }
+      if (inFlightRenamePromiseRef.current) {
+        await inFlightRenamePromiseRef.current.promise;
+      }
+
+      const trimmed = rawName.trim();
+      if (trimmed.length === 0) {
+        return { ok: false, error: "File name cannot be empty." };
+      }
+
+      const stem = trimmed.replace(/\.md$/i, "").trim();
+      if (stem.length === 0) {
+        return { ok: false, error: "File name cannot be empty." };
+      }
+      const targetFileName = `${stem}.md`;
+
+      const slashIndex = oldPath.lastIndexOf("/");
+      const currentFileName = slashIndex === -1 ? oldPath : oldPath.slice(slashIndex + 1);
+      if (targetFileName === currentFileName) {
+        return { ok: true };
+      }
+
+      inFlightRenameFromRef.current = oldPath;
+      try {
+        if (pendingBufferSyncRef.current && openFileRef.current?.path === oldPath) {
+          await pendingBufferSyncRef.current;
+        }
+        const result = await api.file.renameAtPath(oldPath, targetFileName);
+        filesRef.current = result.files;
+        setFiles(result.files);
+        setFolders(result.folders);
+
+        if (!result.changed) {
+          return { ok: true };
+        }
+
+        if (result.activeFile && openFileRef.current?.path === result.oldPath) {
+          bufferSyncSeqRef.current += 1;
+          openFileRef.current = result.activeFile;
+          setOpenFile(result.activeFile);
+        }
+        setExternalConflict((prev) =>
+          prev && prev.path === result.oldPath ? { ...prev, path: result.newPath } : prev,
+        );
+        setStaleConflicts((prev) => {
+          let changed = false;
+          const next = new Map<string, StaleProposalConflict>();
+          for (const [id, conflict] of prev) {
+            if (conflict.path === result.oldPath) {
+              next.set(id, { ...conflict, path: result.newPath });
+              changed = true;
+            } else {
+              next.set(id, conflict);
+            }
+          }
+          return changed ? next : prev;
+        });
+        setAcceptAllNotice((prev) => {
+          if (!prev || !prev.conflictedPaths.includes(result.oldPath)) {
+            return prev;
+          }
+          return {
+            ...prev,
+            conflictedPaths: prev.conflictedPaths.map((p) =>
+              p === result.oldPath ? result.newPath : p,
+            ),
+          };
+        });
+        return { ok: true };
+      } catch (err) {
+        return { ok: false, error: getErrorMessage(err) };
+      } finally {
+        if (inFlightRenameFromRef.current === oldPath) {
+          inFlightRenameFromRef.current = null;
+        }
+      }
+    },
+    [],
+  );
+
   const renameFolder = useCallback(
     async (oldPath: string, rawName: string): Promise<RenameFolderOutcome> => {
       const api = window.saphren;
@@ -1045,6 +1185,315 @@ export function useWorkspace(): UseWorkspaceResult {
       }
     },
     [],
+  );
+
+  const moveFile = useCallback(
+    async (oldPath: string, destParentDir: string): Promise<MoveEntryOutcome> => {
+      const api = window.saphren;
+      if (!api) {
+        return { ok: false, error: "Workspace API is unavailable." };
+      }
+      if (inFlightRenamePromiseRef.current) {
+        await inFlightRenamePromiseRef.current.promise;
+      }
+
+      setErrorMessage(null);
+      inFlightRenameFromRef.current = oldPath;
+      try {
+        if (pendingBufferSyncRef.current && openFileRef.current?.path === oldPath) {
+          await pendingBufferSyncRef.current;
+        }
+        const result = await api.file.move(oldPath, destParentDir);
+        filesRef.current = result.files;
+        setFiles(result.files);
+        setFolders(result.folders);
+
+        if (!result.changed) {
+          return { ok: true, newPath: result.newPath, changed: false };
+        }
+
+        if (result.activeFile && openFileRef.current?.path === result.oldPath) {
+          bufferSyncSeqRef.current += 1;
+          openFileRef.current = result.activeFile;
+          setOpenFile(result.activeFile);
+        }
+        setExternalConflict((prev) =>
+          prev && prev.path === result.oldPath ? { ...prev, path: result.newPath } : prev,
+        );
+        setStaleConflicts((prev) => {
+          let changed = false;
+          const next = new Map<string, StaleProposalConflict>();
+          for (const [id, conflict] of prev) {
+            if (conflict.path === result.oldPath) {
+              next.set(id, { ...conflict, path: result.newPath });
+              changed = true;
+            } else {
+              next.set(id, conflict);
+            }
+          }
+          return changed ? next : prev;
+        });
+        setAcceptAllNotice((prev) => {
+          if (!prev || !prev.conflictedPaths.includes(result.oldPath)) {
+            return prev;
+          }
+          return {
+            ...prev,
+            conflictedPaths: prev.conflictedPaths.map((p) =>
+              p === result.oldPath ? result.newPath : p,
+            ),
+          };
+        });
+        return { ok: true, newPath: result.newPath, changed: true };
+      } catch (err) {
+        const message = getErrorMessage(err);
+        setErrorMessage(message);
+        return { ok: false, error: message };
+      } finally {
+        if (inFlightRenameFromRef.current === oldPath) {
+          inFlightRenameFromRef.current = null;
+        }
+      }
+    },
+    [],
+  );
+
+  const moveFolder = useCallback(
+    async (oldPath: string, destParentDir: string): Promise<MoveEntryOutcome> => {
+      const api = window.saphren;
+      if (!api) {
+        return { ok: false, error: "Workspace API is unavailable." };
+      }
+      if (inFlightRenamePromiseRef.current) {
+        await inFlightRenamePromiseRef.current.promise;
+      }
+
+      setErrorMessage(null);
+      inFlightFolderRenameFromRef.current = oldPath;
+      try {
+        if (
+          pendingBufferSyncRef.current &&
+          openFileRef.current?.path.startsWith(`${oldPath}/`)
+        ) {
+          await pendingBufferSyncRef.current;
+        }
+        const result = await api.folder.move(oldPath, destParentDir);
+        filesRef.current = result.files;
+        setFiles(result.files);
+        setFolders(result.folders);
+
+        if (!result.changed) {
+          return { ok: true, newPath: result.newPath, changed: false };
+        }
+
+        const oldPrefix = `${result.oldPath}/`;
+        const remapPath = (targetPath: string): string =>
+          targetPath.startsWith(oldPrefix)
+            ? `${result.newPath}${targetPath.slice(result.oldPath.length)}`
+            : targetPath;
+
+        if (result.activeFile && openFileRef.current?.path.startsWith(oldPrefix)) {
+          bufferSyncSeqRef.current += 1;
+          openFileRef.current = result.activeFile;
+          setOpenFile(result.activeFile);
+        }
+        setExternalConflict((prev) => {
+          if (!prev || !prev.path.startsWith(oldPrefix)) {
+            return prev;
+          }
+          return { ...prev, path: remapPath(prev.path) };
+        });
+        setStaleConflicts((prev) => {
+          let changed = false;
+          const next = new Map<string, StaleProposalConflict>();
+          for (const [id, conflict] of prev) {
+            if (conflict.path.startsWith(oldPrefix)) {
+              next.set(id, { ...conflict, path: remapPath(conflict.path) });
+              changed = true;
+            } else {
+              next.set(id, conflict);
+            }
+          }
+          return changed ? next : prev;
+        });
+        setAcceptAllNotice((prev) => {
+          if (!prev || !prev.conflictedPaths.some((p) => p.startsWith(oldPrefix))) {
+            return prev;
+          }
+          return {
+            ...prev,
+            conflictedPaths: prev.conflictedPaths.map(remapPath),
+          };
+        });
+        return { ok: true, newPath: result.newPath, changed: true };
+      } catch (err) {
+        const message = getErrorMessage(err);
+        setErrorMessage(message);
+        return { ok: false, error: message };
+      } finally {
+        if (inFlightFolderRenameFromRef.current === oldPath) {
+          inFlightFolderRenameFromRef.current = null;
+        }
+      }
+    },
+    [],
+  );
+
+  const applyDeletedOutcome = useCallback(
+    (result: Extract<DeleteEntryResult, { readonly status: "deleted" }>) => {
+      filesRef.current = result.files;
+      setFiles(result.files);
+      setFolders(result.folders);
+
+      if (result.closedActiveFile) {
+        bufferSyncSeqRef.current += 1;
+        lastSeenProposalIdForActiveRef.current = null;
+        openFileRef.current = null;
+        setOpenFile(null);
+        setDocumentId((id) => id + 1);
+        setAutoFocusTitle(false);
+        setExternalConflict(null);
+        setUnsavedSwitchGuard(null);
+      } else {
+        setExternalConflict((prev) =>
+          prev && matchesDeletedPath(prev.path, result.deletedPath, result.kind) ? null : prev,
+        );
+      }
+
+      const droppedIds = new Set(result.droppedProposalIds);
+      setStaleConflicts((prev) => {
+        let changed = false;
+        const next = new Map<string, StaleProposalConflict>();
+        for (const [id, conflict] of prev) {
+          if (
+            droppedIds.has(id) ||
+            matchesDeletedPath(conflict.path, result.deletedPath, result.kind)
+          ) {
+            changed = true;
+          } else {
+            next.set(id, conflict);
+          }
+        }
+        return changed ? next : prev;
+      });
+
+      setAcceptAllNotice((prev) => {
+        if (!prev) {
+          return null;
+        }
+        const remaining = prev.conflictedPaths.filter(
+          (p) => !matchesDeletedPath(p, result.deletedPath, result.kind),
+        );
+        if (remaining.length === prev.conflictedPaths.length) {
+          return prev;
+        }
+        return remaining.length === 0 ? null : { ...prev, conflictedPaths: remaining };
+      });
+    },
+    [],
+  );
+
+  const requestDeleteEntry = useCallback(
+    async (relPath: string, kind: DeleteEntryKind) => {
+      const api = window.saphren;
+      if (!api || deleteBusy) {
+        return;
+      }
+      if (inFlightRenamePromiseRef.current) {
+        await inFlightRenamePromiseRef.current.promise;
+      }
+      if (pendingBufferSyncRef.current) {
+        await pendingBufferSyncRef.current;
+      }
+
+      setErrorMessage(null);
+      const shouldConfirmClean = loadConfirmDeletePreference();
+
+      if (shouldConfirmClean) {
+        try {
+          const impact = await api.entry.inspectDelete(relPath, kind);
+          const isClean = !impact.hasUnsavedChanges && impact.affectedProposals.length === 0;
+          setDeleteConfirmGuard({ impact, isClean });
+        } catch (err) {
+          setErrorMessage(getErrorMessage(err));
+        }
+        return;
+      }
+
+      // "Don't ask again" is active: attempt immediate trash for clean targets, while core
+      // still enforces confirmation if dirty buffers or pending proposals exist.
+      setDeleteBusy(true);
+      inFlightDeleteRef.current = { path: relPath, kind };
+      try {
+        const result = await api.entry.delete(relPath, kind, { allowDirtyOrProposals: false });
+        if (result.status === "confirm_required") {
+          setDeleteConfirmGuard({ impact: result.impact, isClean: false });
+        } else {
+          applyDeletedOutcome(result);
+        }
+      } catch (err) {
+        setErrorMessage(getErrorMessage(err));
+      } finally {
+        if (inFlightDeleteRef.current?.path === relPath && inFlightDeleteRef.current.kind === kind) {
+          inFlightDeleteRef.current = null;
+        }
+        setDeleteBusy(false);
+      }
+    },
+    [deleteBusy, applyDeletedOutcome],
+  );
+
+  const cancelDeleteConfirm = useCallback(() => {
+    if (deleteBusy) {
+      return;
+    }
+    setDeleteConfirmGuard(null);
+  }, [deleteBusy]);
+
+  const confirmDeleteEntry = useCallback(
+    async (options?: { dontAskAgain?: boolean }) => {
+      const api = window.saphren;
+      const guard = deleteConfirmGuard;
+      if (!api || !guard || deleteBusy) {
+        return;
+      }
+
+      if (guard.isClean && options?.dontAskAgain) {
+        saveConfirmDeletePreference(false);
+      }
+
+      setDeleteBusy(true);
+      setErrorMessage(null);
+      inFlightDeleteRef.current = { path: guard.impact.path, kind: guard.impact.kind };
+      try {
+        if (pendingBufferSyncRef.current) {
+          await pendingBufferSyncRef.current;
+        }
+        const result = await api.entry.delete(guard.impact.path, guard.impact.kind, {
+          // If the modal opened in clean mode, keep the guard armed so any proposal that
+          // arrived while the modal was open upgrades to the warning prompt instead of dropping.
+          allowDirtyOrProposals: !guard.isClean,
+        });
+        if (result.status === "confirm_required") {
+          setDeleteConfirmGuard({ impact: result.impact, isClean: false });
+          return;
+        }
+        setDeleteConfirmGuard(null);
+        applyDeletedOutcome(result);
+      } catch (err) {
+        setDeleteConfirmGuard(null);
+        setErrorMessage(getErrorMessage(err));
+      } finally {
+        if (
+          inFlightDeleteRef.current?.path === guard.impact.path &&
+          inFlightDeleteRef.current.kind === guard.impact.kind
+        ) {
+          inFlightDeleteRef.current = null;
+        }
+        setDeleteBusy(false);
+      }
+    },
+    [deleteConfirmGuard, deleteBusy, applyDeletedOutcome],
   );
 
   const cancelUnsavedSwitch = useCallback(() => {
@@ -1361,6 +1810,10 @@ export function useWorkspace(): UseWorkspaceResult {
     cancelUnsavedSwitch,
     confirmDiscardAndSwitch,
     confirmSaveAndSwitch,
+    deleteConfirmGuard,
+    deleteBusy,
+    cancelDeleteConfirm,
+    confirmDeleteEntry,
     mcpStatus,
     mcpBusy,
     proposalBusy,
@@ -1381,7 +1834,11 @@ export function useWorkspace(): UseWorkspaceResult {
     reloadFileFromDisk,
     closeFile,
     renameFile,
+    renameFileAtPath,
     renameFolder,
+    moveFile,
+    moveFolder,
+    requestDeleteEntry,
     acceptProposal,
     rejectProposal,
     acceptAllProposals,

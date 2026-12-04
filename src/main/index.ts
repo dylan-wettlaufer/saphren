@@ -1,5 +1,5 @@
 import { join } from "node:path";
-import { app, BrowserWindow, dialog, ipcMain, shell } from "electron";
+import { app, BrowserWindow, dialog, ipcMain, Menu, shell } from "electron";
 import { WorkspaceRegistry } from "@core/index";
 import { McpConfigStore } from "@mcp/index";
 import {
@@ -8,10 +8,13 @@ import {
   type CloseActiveFileOptions,
   type CreateFileOptions,
   type CreateWorkspaceInput,
+  type DeleteEntryKind,
+  type DeleteEntryOptions,
   type IpcEventChannel,
   type IpcEventPayloadMap,
   type OpenFileOptions,
   type SaveActiveFileOptions,
+  type TreeContextMenuAction,
 } from "@shared/ipc";
 import { AppController } from "./app-controller";
 import { parseSafeExternalUrl } from "./external-url";
@@ -60,6 +63,7 @@ function createAppController(): AppController {
     revealPath: (targetPath) => {
       shell.showItemInFolder(targetPath);
     },
+    trashItem: (targetPath) => shell.trashItem(targetPath),
     registry,
     mcpConfigStore,
     emit: broadcastEvent,
@@ -111,8 +115,16 @@ function registerIpcHandlers(appController: AppController): void {
   ipcMain.handle(IPC_CHANNELS.FILE_RENAME, (_event, newFileName: string) =>
     appController.renameFile(newFileName),
   );
+  ipcMain.handle(
+    IPC_CHANNELS.FILE_RENAME_PATH,
+    (_event, oldPath: string, newFileName: string) =>
+      appController.renameFileAtPath(oldPath, newFileName),
+  );
   ipcMain.handle(IPC_CHANNELS.FILE_CREATE, (_event, options?: CreateFileOptions) =>
     appController.createFile(options),
+  );
+  ipcMain.handle(IPC_CHANNELS.FILE_MOVE, (_event, oldPath: string, destParentDir: string) =>
+    appController.moveFile(oldPath, destParentDir),
   );
 
   ipcMain.handle(IPC_CHANNELS.FOLDER_CREATE, (_event, parentDir?: string) =>
@@ -122,6 +134,83 @@ function registerIpcHandlers(appController: AppController): void {
     IPC_CHANNELS.FOLDER_RENAME,
     (_event, oldPath: string, newFolderName: string) =>
       appController.renameFolder(oldPath, newFolderName),
+  );
+  ipcMain.handle(IPC_CHANNELS.FOLDER_MOVE, (_event, oldPath: string, destParentDir: string) =>
+    appController.moveFolder(oldPath, destParentDir),
+  );
+
+  ipcMain.handle(
+    IPC_CHANNELS.ENTRY_INSPECT_DELETE,
+    (_event, relPath: string, kind: DeleteEntryKind) => appController.inspectDelete(relPath, kind),
+  );
+  ipcMain.handle(
+    IPC_CHANNELS.ENTRY_DELETE,
+    (_event, relPath: string, kind: DeleteEntryKind, options?: DeleteEntryOptions) =>
+      appController.deleteEntry(relPath, kind, options),
+  );
+  ipcMain.handle(
+    IPC_CHANNELS.ENTRY_SHOW_CONTEXT_MENU,
+    (event, relPath: string, kind: DeleteEntryKind): Promise<TreeContextMenuAction | null> => {
+      const win = BrowserWindow.fromWebContents(event.sender) ?? BrowserWindow.getFocusedWindow();
+      if (!win || win.isDestroyed()) {
+        return Promise.resolve(null);
+      }
+
+      const revealLabel =
+        process.platform === "darwin" ? "Reveal in Finder" : "Reveal in File Manager";
+
+      return new Promise<TreeContextMenuAction | null>((resolve) => {
+        let settled = false;
+        let selected: TreeContextMenuAction | null = null;
+        const settle = (action: TreeContextMenuAction | null): void => {
+          if (settled) {
+            return;
+          }
+          settled = true;
+          resolve(action);
+        };
+
+        const pick = (action: TreeContextMenuAction) => {
+          selected = action;
+          settle(action);
+        };
+
+        const revealItem: Electron.MenuItemConstructorOptions = {
+          label: revealLabel,
+          click: () => {
+            void appController.revealEntry(relPath, kind).catch(() => {});
+            settle(null);
+          },
+        };
+
+        const template: Electron.MenuItemConstructorOptions[] =
+          kind === "folder"
+            ? [
+                { label: "New file", click: () => pick("new-file") },
+                { label: "New folder", click: () => pick("new-folder") },
+                { type: "separator" },
+                revealItem,
+                { type: "separator" },
+                { label: "Rename...", click: () => pick("rename") },
+                { label: "Delete", click: () => pick("delete") },
+              ]
+            : [
+                revealItem,
+                { type: "separator" },
+                { label: "Rename...", click: () => pick("rename") },
+                { label: "Delete", click: () => pick("delete") },
+              ];
+
+        const menu = Menu.buildFromTemplate(template);
+        menu.popup({
+          window: win,
+          callback: () => {
+            // Defer one tick so macOS click callbacks fire before dismissal settles null.
+            setTimeout(() => settle(selected), 0);
+          },
+        });
+      });
+    },
   );
 
   ipcMain.handle(IPC_CHANNELS.PROPOSALS_LIST, () => appController.listProposals());

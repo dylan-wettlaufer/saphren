@@ -19,10 +19,17 @@ export const IPC_CHANNELS = {
   FILE_SAVE: "file:save",
   FILE_RELOAD_FROM_DISK: "file:reload-from-disk",
   FILE_RENAME: "file:rename",
+  FILE_RENAME_PATH: "file:rename-path",
   FILE_CREATE: "file:create",
+  FILE_MOVE: "file:move",
 
   FOLDER_CREATE: "folder:create",
   FOLDER_RENAME: "folder:rename",
+  FOLDER_MOVE: "folder:move",
+
+  ENTRY_INSPECT_DELETE: "entry:inspect-delete",
+  ENTRY_DELETE: "entry:delete",
+  ENTRY_SHOW_CONTEXT_MENU: "entry:show-context-menu",
 
   PROPOSALS_LIST: "proposals:list",
   PROPOSALS_ACCEPT: "proposals:accept",
@@ -146,6 +153,17 @@ export interface RenameFileResult {
   readonly migratedProposal: PendingChange | null;
 }
 
+/** Outcome returned by `file.renameAtPath` (renaming any file in the sidebar). */
+export interface RenameFileAtPathResult {
+  readonly oldPath: string;
+  readonly newPath: string;
+  readonly activeFile: OpenFileBuffer | null;
+  readonly files: readonly string[];
+  readonly folders: readonly string[];
+  readonly migratedProposal: PendingChange | null;
+  readonly changed: boolean;
+}
+
 /** Options controlling `file.create`. */
 export interface CreateFileOptions {
   /** Optional relative parent folder inside the workspace (defaults to root). */
@@ -178,6 +196,66 @@ export interface RenameFolderResult {
   readonly folders: readonly string[];
   readonly migratedProposals: readonly PendingChange[];
 }
+
+/** Outcome returned by `file.move`. */
+export interface MoveFileResult {
+  readonly oldPath: string;
+  readonly newPath: string;
+  readonly activeFile: OpenFileBuffer | null;
+  readonly files: readonly string[];
+  readonly folders: readonly string[];
+  readonly migratedProposal: PendingChange | null;
+  readonly changed: boolean;
+}
+
+/** Outcome returned by `folder.move`. */
+export interface MoveFolderResult {
+  readonly oldPath: string;
+  readonly newPath: string;
+  readonly activeFile: OpenFileBuffer | null;
+  readonly files: readonly string[];
+  readonly folders: readonly string[];
+  readonly migratedProposals: readonly PendingChange[];
+  readonly changed: boolean;
+}
+
+/** Kind of workspace tree entry targeted for deletion. */
+export type DeleteEntryKind = "file" | "folder";
+
+/** Action selected from the native OS context menu on a sidebar tree entry. */
+export type TreeContextMenuAction = "new-file" | "new-folder" | "rename" | "delete";
+
+/** Pre-flight impact report returned to the renderer before trashing an entry. */
+export interface DeleteImpactView {
+  readonly path: string;
+  readonly kind: DeleteEntryKind;
+  readonly affectsActiveFile: boolean;
+  readonly activeFilePath: string | null;
+  readonly hasUnsavedChanges: boolean;
+  readonly affectedProposals: readonly PendingChange[];
+}
+
+/** Options controlling `entry.delete`. */
+export interface DeleteEntryOptions {
+  /** When `true`, proceeds even when the target has unsaved edits or pending proposals. */
+  allowDirtyOrProposals?: boolean;
+}
+
+/** Discriminated outcome returned by `entry.delete`. */
+export type DeleteEntryResult =
+  | {
+      readonly status: "confirm_required";
+      readonly impact: DeleteImpactView;
+    }
+  | {
+      readonly status: "deleted";
+      readonly deletedPath: string;
+      readonly kind: DeleteEntryKind;
+      readonly closedActiveFile: boolean;
+      readonly droppedProposalIds: readonly string[];
+      readonly files: readonly string[];
+      readonly folders: readonly string[];
+    };
 
 /** Classification of a single line in a computed line diff. */
 export type DiffLineType = "context" | "added" | "removed";
@@ -291,11 +369,26 @@ export interface SaphrenApi {
     save: (options?: SaveActiveFileOptions) => Promise<SaveActiveFileResult>;
     reloadFromDisk: () => Promise<OpenFileBuffer>;
     rename: (newFileName: string) => Promise<RenameFileResult>;
+    renameAtPath: (oldPath: string, newFileName: string) => Promise<RenameFileAtPathResult>;
     create: (options?: CreateFileOptions) => Promise<CreateFileResult>;
+    move: (oldPath: string, destParentDir: string) => Promise<MoveFileResult>;
   };
   folder: {
     create: (parentDir?: string) => Promise<CreateFolderResult>;
     rename: (oldPath: string, newFolderName: string) => Promise<RenameFolderResult>;
+    move: (oldPath: string, destParentDir: string) => Promise<MoveFolderResult>;
+  };
+  entry: {
+    inspectDelete: (path: string, kind: DeleteEntryKind) => Promise<DeleteImpactView>;
+    delete: (
+      path: string,
+      kind: DeleteEntryKind,
+      options?: DeleteEntryOptions,
+    ) => Promise<DeleteEntryResult>;
+    showContextMenu: (
+      path: string,
+      kind: DeleteEntryKind,
+    ) => Promise<TreeContextMenuAction | null>;
   };
   proposals: {
     list: () => Promise<PendingChange[]>;

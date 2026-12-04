@@ -65,6 +65,43 @@ export interface RenameWorkspaceFolderResult {
   readonly changed: boolean;
 }
 
+/** Result returned by `Workspace.moveFile`. */
+export interface MoveWorkspaceFileResult {
+  /** Previous forward-slash path relative to the workspace root. */
+  readonly oldPath: string;
+  /** New forward-slash path relative to the workspace root. */
+  readonly newPath: string;
+  /** Canonical OS path of the moved file inside the workspace root. */
+  readonly canonicalPath: string;
+  /** Whether a move was actually performed on disk (`false` for same-parent no-ops). */
+  readonly changed: boolean;
+}
+
+/** Result returned by `Workspace.moveFolder`. */
+export interface MoveWorkspaceFolderResult {
+  /** Previous forward-slash directory path relative to the workspace root. */
+  readonly oldPath: string;
+  /** New forward-slash directory path relative to the workspace root. */
+  readonly newPath: string;
+  /** Canonical OS path of the moved folder inside the workspace root. */
+  readonly canonicalPath: string;
+  /** Whether a move was actually performed on disk (`false` for same-parent no-ops). */
+  readonly changed: boolean;
+}
+
+/** Kind of workspace tree entry targeted for deletion. */
+export type DeleteEntryKind = "file" | "folder";
+
+/** Validated, sandboxed filesystem target ready to be sent to the OS trash. */
+export interface ResolvedDeleteTarget {
+  /** Forward-slash path relative to the workspace root. */
+  readonly normalizedPath: string;
+  /** Canonical OS path of the resolved file or directory inside the workspace root. */
+  readonly canonicalPath: string;
+  /** In-workspace OS entry path (preserves symlink entries rather than trashing their targets). */
+  readonly targetPath: string;
+}
+
 function getErrnoCode(err: unknown): string | undefined {
   if (typeof err === "object" && err !== null && "code" in err) {
     const code = (err as { code?: unknown }).code;
@@ -630,6 +667,250 @@ export class Workspace {
       canonicalPath: canonicalDest,
       changed: true,
     };
+  }
+
+  /**
+   * Moves an existing `.md` file into `destParentDir` (`""` or `"."` for workspace root)
+   * inside the workspace sandbox.
+   *
+   * No-ops cleanly if the file is already in `destParentDir`, and rejects collisions
+   * with existing entries at the destination.
+   */
+  moveFile(oldRelPath: string, destParentDir = ""): MoveWorkspaceFileResult {
+    const normalizedOld = sandbox.normalizeRelative(oldRelPath).split(path.sep).join("/");
+    if (normalizedOld.length === 0) {
+      throw WorkspaceError.invalidMove(oldRelPath, "cannot move workspace root");
+    }
+
+    const canonicalSource = sandbox.resolveExisting(this.root, oldRelPath);
+    if (!fs.statSync(canonicalSource).isFile()) {
+      throw WorkspaceError.notAFile(oldRelPath);
+    }
+    sandbox.ensureMarkdownPath(oldRelPath, oldRelPath);
+    sandbox.ensureMarkdownPath(canonicalSource, oldRelPath);
+
+    const { parentRel: destDirRel, canonicalParent: canonicalDestParent } =
+      this.resolveParentDirectory(destParentDir);
+
+    const slashIndex = normalizedOld.lastIndexOf("/");
+    const oldDirRel = slashIndex === -1 ? "" : normalizedOld.slice(0, slashIndex);
+    const fileName = slashIndex === -1 ? normalizedOld : normalizedOld.slice(slashIndex + 1);
+
+    const canonicalOldParent = oldDirRel
+      ? sandbox.resolveExisting(this.root, oldDirRel)
+      : this.root;
+
+    if (oldDirRel === destDirRel || canonicalOldParent === canonicalDestParent) {
+      return {
+        oldPath: normalizedOld,
+        newPath: normalizedOld,
+        canonicalPath: canonicalSource,
+        changed: false,
+      };
+    }
+
+    const newRelPath = destDirRel ? `${destDirRel}/${fileName}` : fileName;
+    const sourcePath = path.join(canonicalOldParent, fileName);
+    const destPath = path.join(canonicalDestParent, fileName);
+
+    this.assertEntryExistsAndDestAvailable(
+      oldRelPath,
+      newRelPath,
+      sourcePath,
+      canonicalDestParent,
+      destPath,
+      fileName,
+    );
+
+    try {
+      fs.renameSync(sourcePath, destPath);
+    } catch (err) {
+      throw WorkspaceError.io(destPath, err);
+    }
+
+    const canonicalDest = sandbox.resolveExisting(this.root, newRelPath);
+    return {
+      oldPath: normalizedOld,
+      newPath: newRelPath,
+      canonicalPath: canonicalDest,
+      changed: true,
+    };
+  }
+
+  /**
+   * Moves an existing directory into `destParentDir` (`""` or `"."` for workspace root)
+   * inside the workspace sandbox.
+   *
+   * Blocks moving workspace root, moving a folder into itself or any of its subfolders,
+   * and collisions at the destination. No-ops cleanly if already in `destParentDir`.
+   */
+  moveFolder(oldRelDir: string, destParentDir = ""): MoveWorkspaceFolderResult {
+    const normalizedOld = sandbox.normalizeRelative(oldRelDir).split(path.sep).join("/");
+    if (normalizedOld.length === 0) {
+      throw WorkspaceError.invalidMove(oldRelDir, "cannot move workspace root");
+    }
+
+    const canonicalSource = sandbox.resolveExisting(this.root, oldRelDir);
+    if (!fs.statSync(canonicalSource).isDirectory()) {
+      throw WorkspaceError.notADirectory(oldRelDir);
+    }
+
+    const { parentRel: destDirRel, canonicalParent: canonicalDestParent } =
+      this.resolveParentDirectory(destParentDir);
+
+    if (
+      destDirRel === normalizedOld ||
+      destDirRel.startsWith(`${normalizedOld}/`) ||
+      sandbox.isInsideRoot(canonicalSource, canonicalDestParent)
+    ) {
+      throw WorkspaceError.invalidMove(
+        oldRelDir,
+        "cannot move a folder into itself or one of its subfolders",
+      );
+    }
+
+    const slashIndex = normalizedOld.lastIndexOf("/");
+    const oldDirRel = slashIndex === -1 ? "" : normalizedOld.slice(0, slashIndex);
+    const folderName = slashIndex === -1 ? normalizedOld : normalizedOld.slice(slashIndex + 1);
+
+    const canonicalOldParent = oldDirRel
+      ? sandbox.resolveExisting(this.root, oldDirRel)
+      : this.root;
+
+    if (oldDirRel === destDirRel || canonicalOldParent === canonicalDestParent) {
+      return {
+        oldPath: normalizedOld,
+        newPath: normalizedOld,
+        canonicalPath: canonicalSource,
+        changed: false,
+      };
+    }
+
+    const newRelPath = destDirRel ? `${destDirRel}/${folderName}` : folderName;
+    const sourcePath = path.join(canonicalOldParent, folderName);
+    const destPath = path.join(canonicalDestParent, folderName);
+
+    this.assertEntryExistsAndDestAvailable(
+      oldRelDir,
+      newRelPath,
+      sourcePath,
+      canonicalDestParent,
+      destPath,
+      folderName,
+    );
+
+    try {
+      fs.renameSync(sourcePath, destPath);
+    } catch (err) {
+      throw WorkspaceError.io(destPath, err);
+    }
+
+    const canonicalDest = sandbox.resolveExisting(this.root, newRelPath);
+    return {
+      oldPath: normalizedOld,
+      newPath: newRelPath,
+      canonicalPath: canonicalDest,
+      changed: true,
+    };
+  }
+
+  /**
+   * Validates and resolves a `.md` file or directory inside the workspace sandbox
+   * (used for OS reveal and trash operations).
+   */
+  resolveEntryTarget(relPath: string, kind: DeleteEntryKind): ResolvedDeleteTarget {
+    const normalized = sandbox.normalizeRelative(relPath).split(path.sep).join("/");
+    if (normalized.length === 0) {
+      throw WorkspaceError.invalidFileName(relPath, "cannot target workspace root");
+    }
+
+    const canonicalPath = sandbox.resolveExisting(this.root, relPath);
+    const stat = fs.statSync(canonicalPath);
+    if (kind === "file") {
+      if (!stat.isFile()) {
+        throw WorkspaceError.notAFile(relPath);
+      }
+      sandbox.ensureMarkdownPath(relPath, relPath);
+      sandbox.ensureMarkdownPath(canonicalPath, relPath);
+    } else if (!stat.isDirectory()) {
+      throw WorkspaceError.notADirectory(relPath);
+    }
+
+    const slashIndex = normalized.lastIndexOf("/");
+    const parentRel = slashIndex === -1 ? "" : normalized.slice(0, slashIndex);
+    const entryName = slashIndex === -1 ? normalized : normalized.slice(slashIndex + 1);
+    const canonicalParent = parentRel
+      ? sandbox.resolveExisting(this.root, parentRel)
+      : this.root;
+    const targetPath = path.join(canonicalParent, entryName);
+
+    if (!sandbox.isInsideRoot(this.root, targetPath)) {
+      throw WorkspaceError.pathOutsideRoot(relPath);
+    }
+
+    try {
+      fs.lstatSync(targetPath);
+    } catch (err) {
+      if (getErrnoCode(err) === "ENOENT") {
+        throw WorkspaceError.notFound(relPath);
+      }
+      throw WorkspaceError.io(targetPath, err);
+    }
+
+    return {
+      normalizedPath: normalized,
+      canonicalPath,
+      targetPath,
+    };
+  }
+
+  /**
+   * Validates and resolves a `.md` file or directory inside the workspace sandbox
+   * before sending it to the OS trash.
+   */
+  resolveDeleteTarget(relPath: string, kind: DeleteEntryKind): ResolvedDeleteTarget {
+    return this.resolveEntryTarget(relPath, kind);
+  }
+
+  private assertEntryExistsAndDestAvailable(
+    oldRelPath: string,
+    newRelPath: string,
+    sourcePath: string,
+    canonicalDestParent: string,
+    destPath: string,
+    entryName: string,
+  ): void {
+    try {
+      fs.lstatSync(sourcePath);
+    } catch (err) {
+      if (getErrnoCode(err) === "ENOENT") {
+        throw WorkspaceError.notFound(oldRelPath);
+      }
+      throw WorkspaceError.io(sourcePath, err);
+    }
+
+    let entries: string[];
+    try {
+      entries = fs.readdirSync(canonicalDestParent);
+    } catch (err) {
+      throw WorkspaceError.io(canonicalDestParent, err);
+    }
+
+    if (entries.includes(entryName)) {
+      throw WorkspaceError.alreadyExists(newRelPath);
+    }
+
+    try {
+      fs.lstatSync(destPath);
+      throw WorkspaceError.alreadyExists(newRelPath);
+    } catch (err) {
+      if (err instanceof WorkspaceError) {
+        throw err;
+      }
+      if (getErrnoCode(err) !== "ENOENT") {
+        throw WorkspaceError.io(destPath, err);
+      }
+    }
   }
 
   private resolveParentDirectory(parentDir?: string): {

@@ -1,4 +1,6 @@
 import {
+  computeMovedFolderRelativePath,
+  computeMovedRelativePath,
   computeRenamedFolderRelativePath,
   computeRenamedRelativePath,
   CORE_VERSION,
@@ -7,6 +9,7 @@ import {
   WorkspaceRegistry,
   WorkspaceState,
   WorkspaceWatcher,
+  type DeleteImpact,
   type WorkspaceKind,
   type WorkspaceWatcherOptions,
 } from "@core/index";
@@ -32,14 +35,21 @@ import {
   type CreateFileResult,
   type CreateFolderResult,
   type CreateWorkspaceInput,
+  type DeleteEntryKind,
+  type DeleteEntryOptions,
+  type DeleteEntryResult,
+  type DeleteImpactView,
   type IpcEventChannel,
   type IpcEventPayloadMap,
   type McpStatus,
   type McpStatusError,
+  type MoveFileResult,
+  type MoveFolderResult,
   type OpenFileBuffer,
   type OpenFileOptions,
   type PendingChange,
   type RemoveWorkspaceResult,
+  type RenameFileAtPathResult,
   type RenameFileResult,
   type RenameFolderResult,
   type SaveActiveFileOptions,
@@ -66,6 +76,8 @@ export type ControllerWatcher = Pick<
   | "clearSuppressedRename"
   | "suppressFolderRename"
   | "clearSuppressedFolderRename"
+  | "suppressDelete"
+  | "clearSuppressedDelete"
 >;
 
 /** Minimal MCP server interface owned by `AppController` (defaults to `SaphrenMcpServer`). */
@@ -77,6 +89,8 @@ export interface AppControllerOptions {
   pickFolder?: () => Promise<string | null>;
   /** Reveals a directory path in the OS file manager (Finder / Explorer). */
   revealPath?: (targetPath: string) => void | Promise<void>;
+  /** Moves a sandboxed file or directory to the OS trash (`shell.trashItem`). */
+  trashItem?: (targetPath: string) => Promise<void>;
   /** Optional headless workspace registry for managed workspaces and history persistence. */
   registry?: WorkspaceRegistry;
   /** Optional persistent MCP configuration store (`userData/mcp.json`). */
@@ -116,6 +130,7 @@ interface ActiveWorkspaceMeta {
 export class AppController {
   private readonly pickFolderFn?: () => Promise<string | null>;
   private readonly revealPathFn?: (targetPath: string) => void | Promise<void>;
+  private readonly trashItemFn?: (targetPath: string) => Promise<void>;
   private readonly registry?: WorkspaceRegistry;
   private readonly mcpConfigStore?: McpConfigStore;
   private readonly emitFn?: IpcEventEmitter;
@@ -152,6 +167,7 @@ export class AppController {
   constructor(options: AppControllerOptions = {}) {
     this.pickFolderFn = options.pickFolder;
     this.revealPathFn = options.revealPath;
+    this.trashItemFn = options.trashItem;
     this.registry = options.registry;
     this.mcpConfigStore = options.mcpConfigStore;
     this.emitFn = options.emit;
@@ -678,6 +694,64 @@ export class AppController {
   }
 
   /**
+   * Renames any existing `.md` file in place within its directory (active or inactive),
+   * suppressing self-initiated watcher events and migrating buffers and proposals.
+   */
+  renameFileAtPath(oldPath: string, newFileName: string): RenameFileAtPathResult {
+    const state = this.requireWorkspace();
+    const normalizedOld = oldPath.replace(/\\/g, "/");
+    const expectedNewPath = computeRenamedRelativePath(oldPath, newFileName);
+    const willChange = expectedNewPath !== normalizedOld;
+
+    if (willChange) {
+      this.watcher?.suppressRename(normalizedOld, expectedNewPath);
+    }
+
+    let result;
+    try {
+      result = state.renameFile(oldPath, newFileName);
+    } catch (err) {
+      if (willChange) {
+        this.watcher?.clearSuppressedRename(normalizedOld, expectedNewPath);
+      }
+      throw err;
+    }
+
+    if (!result.changed && willChange) {
+      this.watcher?.clearSuppressedRename(normalizedOld, expectedNewPath);
+    }
+
+    const tree = state.listTree();
+    if (result.changed) {
+      this.emit(IPC_CHANNELS.EVENT_TREE_UPDATED, tree);
+      if (result.migratedProposal) {
+        this.pushProposalsUpdated();
+      }
+    }
+
+    return {
+      oldPath: result.oldPath,
+      newPath: result.newPath,
+      activeFile: result.activeFile,
+      files: tree.files,
+      folders: tree.folders,
+      migratedProposal: result.migratedProposal,
+      changed: result.changed,
+    };
+  }
+
+  /** Reveals a sandboxed `.md` file or directory in the OS file manager. */
+  async revealEntry(relPath: string, kind: DeleteEntryKind): Promise<boolean> {
+    this.assertNotDisposed();
+    if (!this.workspaceState || !this.revealPathFn) {
+      return false;
+    }
+    const target = this.workspaceState.workspace.resolveEntryTarget(relPath, kind);
+    await this.revealPathFn(target.targetPath);
+    return true;
+  }
+
+  /**
    * Immediately creates an empty `Untitled.md` (or `Untitled N.md`) file inside
    * `options.parentDir` (defaults to workspace root), opens it in the editor,
    * and pushes an updated tree snapshot to the renderer.
@@ -753,6 +827,176 @@ export class AppController {
       files: tree.files,
       folders: tree.folders,
       migratedProposals: result.migratedProposals,
+    };
+  }
+
+  /**
+   * Moves an existing `.md` file into `destParentDir` (`""` for workspace root),
+   * suppressing self-initiated file watcher events and pushing tree and migrated-proposal
+   * updates to the renderer.
+   */
+  moveFile(oldPath: string, destParentDir = ""): MoveFileResult {
+    const state = this.requireWorkspace();
+    const normalizedOld = oldPath.replace(/\\/g, "/");
+    const expectedNewPath = computeMovedRelativePath(oldPath, destParentDir);
+    const willChange = expectedNewPath !== normalizedOld;
+
+    if (willChange) {
+      this.watcher?.suppressRename(normalizedOld, expectedNewPath);
+    }
+
+    let result;
+    try {
+      result = state.moveFile(oldPath, destParentDir);
+    } catch (err) {
+      if (willChange) {
+        this.watcher?.clearSuppressedRename(normalizedOld, expectedNewPath);
+      }
+      throw err;
+    }
+
+    if (!result.changed && willChange) {
+      this.watcher?.clearSuppressedRename(normalizedOld, expectedNewPath);
+    }
+
+    const tree = state.listTree();
+    if (result.changed) {
+      this.emit(IPC_CHANNELS.EVENT_TREE_UPDATED, tree);
+      if (result.migratedProposal) {
+        this.pushProposalsUpdated();
+      }
+    }
+
+    return {
+      oldPath: result.oldPath,
+      newPath: result.newPath,
+      activeFile: result.activeFile,
+      files: tree.files,
+      folders: tree.folders,
+      migratedProposal: result.migratedProposal,
+      changed: result.changed,
+    };
+  }
+
+  /**
+   * Moves an existing folder into `destParentDir` (`""` for workspace root),
+   * suppressing self-initiated file watcher events and pushing tree and migrated-proposal
+   * updates to the renderer.
+   */
+  moveFolder(oldPath: string, destParentDir = ""): MoveFolderResult {
+    const state = this.requireWorkspace();
+    const normalizedOld = oldPath.replace(/\\/g, "/");
+    const expectedNewPath = computeMovedFolderRelativePath(oldPath, destParentDir);
+    const willChange = expectedNewPath !== normalizedOld;
+
+    if (willChange) {
+      this.watcher?.suppressFolderRename(normalizedOld, expectedNewPath);
+    }
+
+    let result;
+    try {
+      result = state.moveFolder(oldPath, destParentDir);
+    } catch (err) {
+      if (willChange) {
+        this.watcher?.clearSuppressedFolderRename(normalizedOld, expectedNewPath);
+      }
+      throw err;
+    }
+
+    if (!result.changed && willChange) {
+      this.watcher?.clearSuppressedFolderRename(normalizedOld, expectedNewPath);
+    }
+
+    const tree = state.listTree();
+    if (result.changed) {
+      this.emit(IPC_CHANNELS.EVENT_TREE_UPDATED, tree);
+      if (result.migratedProposals.length > 0) {
+        this.pushProposalsUpdated();
+      }
+    }
+
+    return {
+      oldPath: result.oldPath,
+      newPath: result.newPath,
+      activeFile: result.activeFile,
+      files: tree.files,
+      folders: tree.folders,
+      migratedProposals: result.migratedProposals,
+      changed: result.changed,
+    };
+  }
+
+  /** Inspects whether trashing a file or folder affects unsaved edits or pending proposals. */
+  inspectDelete(relPath: string, kind: DeleteEntryKind): DeleteImpactView {
+    const state = this.requireWorkspace();
+    return toDeleteImpactView(state.inspectDelete(relPath, kind));
+  }
+
+  /**
+   * Moves a sandboxed file or folder to the OS trash via the injected `trashItem` handler.
+   *
+   * When unsaved edits or pending proposals are affected and `options.allowDirtyOrProposals`
+   * is not `true`, returns `{ status: "confirm_required", impact }` without touching disk.
+   */
+  async deleteEntry(
+    relPath: string,
+    kind: DeleteEntryKind,
+    options?: DeleteEntryOptions,
+  ): Promise<DeleteEntryResult> {
+    this.assertNotDisposed();
+    const state = this.requireWorkspace();
+    const impact = state.inspectDelete(relPath, kind);
+
+    const hasGuard = impact.hasUnsavedChanges || impact.affectedProposals.length > 0;
+    if (hasGuard && !options?.allowDirtyOrProposals) {
+      return {
+        status: "confirm_required",
+        impact: toDeleteImpactView(impact),
+      };
+    }
+
+    if (!this.trashItemFn) {
+      throw new Error("OS trash handler is not configured");
+    }
+
+    const generation = this.workspaceGeneration;
+    const watcher = this.watcher;
+    watcher?.suppressDelete(impact.path, kind);
+    try {
+      await this.trashItemFn(impact.targetPath);
+    } catch (err) {
+      watcher?.clearSuppressedDelete(impact.path, kind);
+      throw err;
+    }
+
+    // If workspace switched or controller was disposed mid-trash, avoid mutating stale state.
+    if (this.disposed || this.workspaceGeneration !== generation || this.workspaceState !== state) {
+      return {
+        status: "deleted",
+        deletedPath: impact.path,
+        kind,
+        closedActiveFile: false,
+        droppedProposalIds: [],
+        files: [],
+        folders: [],
+      };
+    }
+
+    const applied = state.applyDeleted(impact.path, kind, impact.canonicalPath);
+    const tree = state.listTree();
+    this.emit(IPC_CHANNELS.EVENT_TREE_UPDATED, tree);
+    if (applied.droppedProposalIds.length > 0) {
+      this.pushProposalsUpdated();
+    }
+
+    return {
+      status: "deleted",
+      deletedPath: applied.deletedPath,
+      kind: applied.kind,
+      closedActiveFile: applied.closedActiveFile,
+      droppedProposalIds: applied.droppedProposalIds,
+      files: tree.files,
+      folders: tree.folders,
     };
   }
 
@@ -1172,4 +1416,15 @@ export class AppController {
       throw new Error("AppController has been disposed");
     }
   }
+}
+
+function toDeleteImpactView(impact: DeleteImpact): DeleteImpactView {
+  return {
+    path: impact.path,
+    kind: impact.kind,
+    affectsActiveFile: impact.affectsActiveFile,
+    activeFilePath: impact.activeFilePath,
+    hasUnsavedChanges: impact.hasUnsavedChanges,
+    affectedProposals: impact.affectedProposals,
+  };
 }
