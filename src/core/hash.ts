@@ -14,8 +14,3 @@ export function hashContent(content: string | Uint8Array): string {
   }
   return hash.digest("hex");
 }
-
-/** Returns `true` if `content` hashes to a different SHA-256 digest than `previousHash`. */
-export function hasContentChanged(previousHash: string, content: string | Uint8Array): boolean {
-  return hashContent(content) !== previousHash;
-}

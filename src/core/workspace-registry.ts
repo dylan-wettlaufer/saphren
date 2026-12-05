@@ -1,6 +1,12 @@
 import { randomUUID } from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
+import type {
+  WorkspaceEntry,
+  WorkspaceKind,
+  WorkspaceListItem,
+  WorkspaceRegistrySnapshot,
+} from "@shared/workspace-types";
 import { writeFileAtomically } from "./atomic-file";
 import { getErrnoCode } from "./errno";
 import { WorkspaceError } from "./error";
@@ -30,23 +36,7 @@ This folder is a plain Markdown directory on your machine—no lock-in, no hidde
 - **Collaborate with AI agents** by enabling the local MCP server in the status bar—agent edits arrive as proposals for you to review and accept or reject.
 `;
 
-/** Distinguishes Saphren-managed workspaces from arbitrary opened local folders. */
-export type WorkspaceKind = "managed" | "folder";
-
-/** Persisted workspace entry stored in `workspaces.json`. */
-export interface WorkspaceEntry {
-  readonly id: string;
-  readonly name: string;
-  readonly path: string;
-  readonly kind: WorkspaceKind;
-  readonly createdAt: string;
-  readonly lastOpenedAt: string;
-}
-
-/** Workspace entry augmented with live on-disk directory existence status. */
-export interface WorkspaceListItem extends WorkspaceEntry {
-  readonly exists: boolean;
-}
+export type { WorkspaceKind };
 
 /** On-disk JSON format of `workspaces.json`. */
 export interface WorkspaceRegistryFile {
@@ -54,13 +44,6 @@ export interface WorkspaceRegistryFile {
   readonly bootstrapped: boolean;
   readonly lastActiveId: string | null;
   readonly workspaces: readonly WorkspaceEntry[];
-}
-
-/** Snapshot of all registered workspaces and current selection metadata. */
-export interface WorkspaceRegistrySnapshot {
-  readonly workspaces: readonly WorkspaceListItem[];
-  readonly activeWorkspaceId: string | null;
-  readonly defaultWorkspacesDir: string;
 }
 
 /** Result returned by `WorkspaceRegistry.bootstrap()`. */
@@ -402,16 +385,6 @@ export class WorkspaceRegistry {
     return this.toListItem(entry);
   }
 
-  /** Looks up an existing registered workspace matching `rawPath` (symlink & case-normalized). */
-  findByPath(rawPath: string): WorkspaceListItem | null {
-    this.syncFromDiskIfLoadedNeeded();
-    const key = workspacePathComparisonKey(rawPath, this.platform);
-    const entry = this.state.workspaces.find(
-      (item) => workspacePathComparisonKey(item.path, this.platform) === key,
-    );
-    return entry ? this.toListItem(entry) : null;
-  }
-
   /**
    * Creates a new empty Saphren-managed workspace directory under `parentDir`
    * (defaulting to `defaultWorkspacesDir`), registers it, and marks it active.
@@ -508,7 +481,6 @@ export class WorkspaceRegistry {
   registerFolder(folderPath: string): RegisterFolderResult {
     this.syncFromDiskIfLoadedNeeded();
 
-    // Validate the directory exists and canonicalize symlinks via Workspace.open.
     const opened = Workspace.open(folderPath);
     const canonicalPath = normalizeWorkspacePath(opened.root);
     const targetKey = workspacePathComparisonKey(canonicalPath, this.platform);
@@ -715,7 +687,6 @@ export class WorkspaceRegistry {
     const canonicalTarget = normalizeWorkspacePath(defaultTarget);
     let openInitialFile: string | null = null;
 
-    // Seed Welcome.md only when the default workspace was newly created or is completely empty.
     const isEmptyDir = createdNewDir || this.isDirectoryEmpty(canonicalTarget);
     if (isEmptyDir) {
       const welcomePath = path.join(canonicalTarget, WELCOME_FILE_NAME);
@@ -870,7 +841,7 @@ export class WorkspaceRegistry {
       return null;
     }
     candidates.sort((a, b) => b.lastOpenedAt.localeCompare(a.lastOpenedAt));
-    return candidates[0] ?? null;
+    return candidates[0]!;
   }
 
   private isDirectoryEmpty(dirPath: string): boolean {

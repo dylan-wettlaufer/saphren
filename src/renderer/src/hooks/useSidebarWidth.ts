@@ -74,9 +74,7 @@ export function useSidebarWidth(
   active: boolean,
 ): SidebarResizeState {
   const [preferredWidth, setPreferredWidth] = useState<number>(loadInitialSidebarWidth);
-  const [viewportWidth, setViewportWidth] = useState<number>(() =>
-    typeof window === "undefined" ? 1200 : window.innerWidth,
-  );
+  const [viewportWidth, setViewportWidth] = useState<number>(() => window.innerWidth);
   const [isResizing, setIsResizing] = useState(false);
   const [isHandleHovered, setIsHandleHovered] = useState(false);
 

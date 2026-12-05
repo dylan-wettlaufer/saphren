@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type {
-  AppInfo,
   DeleteEntryKind,
   DeleteEntryResult,
   McpAgentsSnapshot,
@@ -17,6 +16,7 @@ import {
   recordRecentFile,
   remapRecentFilesOnFileRename,
   remapRecentFilesOnFolderRename,
+  splitRelativePath,
 } from "@shared/quick-switcher";
 import type { CreateWorkspaceOutcome } from "../components/NewWorkspaceModal";
 import type {
@@ -151,7 +151,6 @@ export type InstallMcpAgentOutcome =
   | { readonly ok: false; readonly error: string };
 
 export interface UseWorkspaceResult {
-  appInfo: AppInfo | null;
   bootstrapping: boolean;
   workspaceRoot: string | null;
   activeWorkspaceId: string | null;
@@ -229,7 +228,6 @@ export interface UseWorkspaceResult {
  * Keeps all diffing, hashing, and conflict detection strictly in `src/core/`.
  */
 export function useWorkspace(): UseWorkspaceResult {
-  const [appInfo, setAppInfo] = useState<AppInfo | null>(null);
   const [bootstrapping, setBootstrapping] = useState(true);
   const [workspaceRoot, setWorkspaceRoot] = useState<string | null>(null);
   const [activeWorkspaceId, setActiveWorkspaceId] = useState<string | null>(null);
@@ -360,20 +358,9 @@ export function useWorkspace(): UseWorkspaceResult {
     [],
   );
 
-  // Initial bootstrap + IPC event subscriptions.
   useEffect(() => {
     const api = window.saphren;
-    if (!api) {
-      setBootstrapping(false);
-      return;
-    }
-
     let cancelled = false;
-    void api.getAppInfo().then((info) => {
-      if (!cancelled) {
-        setAppInfo(info);
-      }
-    });
     void api.mcp.getStatus().then((status) => {
       if (!cancelled) {
         setMcpStatus(status);
@@ -531,12 +518,8 @@ export function useWorkspace(): UseWorkspaceResult {
   }, []);
 
   const refreshWorkspaces = useCallback(async () => {
-    const api = window.saphren;
-    if (!api) {
-      return;
-    }
     try {
-      const snapshot = await api.workspace.list();
+      const snapshot = await window.saphren.workspace.list();
       setWorkspaces(snapshot.workspaces);
       setDefaultWorkspacesDir(snapshot.defaultWorkspacesDir);
       setActiveWorkspaceId(snapshot.activeWorkspaceId);
@@ -547,16 +530,12 @@ export function useWorkspace(): UseWorkspaceResult {
 
   const executeSwitchWorkspace = useCallback(
     async (id: string) => {
-      const api = window.saphren;
-      if (!api) {
-        return;
-      }
       setErrorMessage(null);
       setWorkspaceNotice(null);
       try {
-        const snapshot = await api.workspace.switch(id);
+        const snapshot = await window.saphren.workspace.switch(id);
         applyWorkspaceSnapshot(snapshot);
-        const currentProposals = await api.proposals.list();
+        const currentProposals = await window.saphren.proposals.list();
         setProposals(currentProposals);
       } catch (err) {
         setErrorMessage(getErrorMessage(err));
@@ -567,16 +546,12 @@ export function useWorkspace(): UseWorkspaceResult {
 
   const executeOpenFolderPath = useCallback(
     async (folderPath: string) => {
-      const api = window.saphren;
-      if (!api) {
-        return;
-      }
       setErrorMessage(null);
       setWorkspaceNotice(null);
       try {
-        const snapshot = await api.workspace.openFolderPath(folderPath);
+        const snapshot = await window.saphren.workspace.openFolderPath(folderPath);
         applyWorkspaceSnapshot(snapshot);
-        const currentProposals = await api.proposals.list();
+        const currentProposals = await window.saphren.proposals.list();
         setProposals(currentProposals);
       } catch (err) {
         setErrorMessage(getErrorMessage(err));
@@ -587,16 +562,12 @@ export function useWorkspace(): UseWorkspaceResult {
 
   const executeCreateWorkspace = useCallback(
     async (name: string, parentDir?: string): Promise<CreateWorkspaceOutcome> => {
-      const api = window.saphren;
-      if (!api) {
-        return { ok: false, error: "Workspace API is unavailable." };
-      }
       setErrorMessage(null);
       setWorkspaceNotice(null);
       try {
-        const snapshot = await api.workspace.create({ name, parentDir });
+        const snapshot = await window.saphren.workspace.create({ name, parentDir });
         applyWorkspaceSnapshot(snapshot);
-        const currentProposals = await api.proposals.list();
+        const currentProposals = await window.saphren.proposals.list();
         setProposals(currentProposals);
         return { ok: true };
       } catch (err) {
@@ -608,20 +579,16 @@ export function useWorkspace(): UseWorkspaceResult {
 
   const executeRemoveWorkspace = useCallback(
     async (id: string) => {
-      const api = window.saphren;
-      if (!api) {
-        return;
-      }
       setErrorMessage(null);
       try {
-        const result = await api.workspace.remove(id);
+        const result = await window.saphren.workspace.remove(id);
         setWorkspaces(result.registry.workspaces);
         setDefaultWorkspacesDir(result.registry.defaultWorkspacesDir);
         setActiveWorkspaceId(result.registry.activeWorkspaceId);
         if (result.wasActive) {
           applyWorkspaceSnapshot(result.activeWorkspace);
           if (result.activeWorkspace) {
-            const currentProposals = await api.proposals.list();
+            const currentProposals = await window.saphren.proposals.list();
             setProposals(currentProposals);
           }
         }
@@ -658,16 +625,12 @@ export function useWorkspace(): UseWorkspaceResult {
   );
 
   const openFolder = useCallback(async () => {
-    const api = window.saphren;
-    if (!api) {
-      return;
-    }
     if (inFlightRenamePromiseRef.current) {
       await inFlightRenamePromiseRef.current.promise;
     }
     setErrorMessage(null);
     try {
-      const selectedPath = await api.workspace.pickFolder();
+      const selectedPath = await window.saphren.workspace.pickFolder();
       if (!selectedPath) {
         return;
       }
@@ -739,12 +702,8 @@ export function useWorkspace(): UseWorkspaceResult {
   );
 
   const revealWorkspace = useCallback(async (id: string) => {
-    const api = window.saphren;
-    if (!api) {
-      return;
-    }
     try {
-      const revealed = await api.workspace.reveal(id);
+      const revealed = await window.saphren.workspace.reveal(id);
       if (!revealed) {
         setErrorMessage("Workspace folder could not be found on disk.");
       }
@@ -754,12 +713,8 @@ export function useWorkspace(): UseWorkspaceResult {
   }, []);
 
   const pickFolderLocation = useCallback(async (): Promise<string | null> => {
-    const api = window.saphren;
-    if (!api) {
-      return null;
-    }
     try {
-      return await api.workspace.pickFolder();
+      return await window.saphren.workspace.pickFolder();
     } catch (err) {
       setErrorMessage(getErrorMessage(err));
       return null;
@@ -768,10 +723,6 @@ export function useWorkspace(): UseWorkspaceResult {
 
   const selectFile = useCallback(
     async (relPath: string, options?: { discardDirty?: boolean }) => {
-      const api = window.saphren;
-      if (!api) {
-        return;
-      }
       let targetPath = relPath;
       if (inFlightRenamePromiseRef.current) {
         const { fromPath, promise } = inFlightRenamePromiseRef.current;
@@ -796,7 +747,7 @@ export function useWorkspace(): UseWorkspaceResult {
       setErrorMessage(null);
       try {
         bufferSyncSeqRef.current += 1;
-        const buffer = await api.file.open(targetPath, options);
+        const buffer = await window.saphren.file.open(targetPath, options);
         setOpenFile(buffer);
         setRecentFiles((prev) => {
           const next = recordRecentFile(prev, buffer.path);
@@ -830,10 +781,6 @@ export function useWorkspace(): UseWorkspaceResult {
       parentDir?: string,
       options?: { discardDirty?: boolean },
     ): Promise<string | null> => {
-      const api = window.saphren;
-      if (!api) {
-        return null;
-      }
       if (inFlightRenamePromiseRef.current) {
         await inFlightRenamePromiseRef.current.promise;
       }
@@ -846,7 +793,7 @@ export function useWorkspace(): UseWorkspaceResult {
       setErrorMessage(null);
       try {
         bufferSyncSeqRef.current += 1;
-        const result = await api.file.create({
+        const result = await window.saphren.file.create({
           parentDir,
           discardDirty: options?.discardDirty,
         });
@@ -880,16 +827,12 @@ export function useWorkspace(): UseWorkspaceResult {
   );
 
   const createFolder = useCallback(async (parentDir?: string): Promise<string | null> => {
-    const api = window.saphren;
-    if (!api) {
-      return null;
-    }
     if (inFlightRenamePromiseRef.current) {
       await inFlightRenamePromiseRef.current.promise;
     }
     setErrorMessage(null);
     try {
-      const result = await api.folder.create(parentDir);
+      const result = await window.saphren.folder.create(parentDir);
       filesRef.current = result.files;
       setFiles(result.files);
       setFolders(result.folders);
@@ -901,9 +844,8 @@ export function useWorkspace(): UseWorkspaceResult {
   }, []);
 
   const updateContent = useCallback((content: string) => {
-    const api = window.saphren;
     const current = openFileRef.current;
-    if (!api || !current) {
+    if (!current) {
       return;
     }
 
@@ -911,7 +853,7 @@ export function useWorkspace(): UseWorkspaceResult {
     setOpenFile((prev) => (prev && prev.path === current.path ? { ...prev, content } : prev));
     const seq = ++bufferSyncSeqRef.current;
 
-    const syncTask = api.file
+    const syncTask = window.saphren.file
       .updateBuffer(content)
       .then((updated) => {
         if (seq !== bufferSyncSeqRef.current) {
@@ -935,10 +877,6 @@ export function useWorkspace(): UseWorkspaceResult {
   }, []);
 
   const saveFile = useCallback(async (options?: { force?: boolean }): Promise<boolean> => {
-    const api = window.saphren;
-    if (!api) {
-      return false;
-    }
     if (inFlightRenamePromiseRef.current) {
       await inFlightRenamePromiseRef.current.promise;
     }
@@ -947,7 +885,7 @@ export function useWorkspace(): UseWorkspaceResult {
     }
     setErrorMessage(null);
     try {
-      const result = await api.file.save(options);
+      const result = await window.saphren.file.save(options);
       bufferSyncSeqRef.current += 1;
       setOpenFile(result.buffer);
       if (result.status === "conflict") {
@@ -966,10 +904,6 @@ export function useWorkspace(): UseWorkspaceResult {
   }, []);
 
   const reloadFileFromDisk = useCallback(async () => {
-    const api = window.saphren;
-    if (!api) {
-      return;
-    }
     if (inFlightRenamePromiseRef.current) {
       await inFlightRenamePromiseRef.current.promise;
     }
@@ -979,7 +913,7 @@ export function useWorkspace(): UseWorkspaceResult {
     }
     setErrorMessage(null);
     try {
-      const buffer = await api.file.reloadFromDisk();
+      const buffer = await window.saphren.file.reloadFromDisk();
       bufferSyncSeqRef.current += 1;
       setOpenFile(buffer);
       setReloadVersion((v) => v + 1);
@@ -997,10 +931,6 @@ export function useWorkspace(): UseWorkspaceResult {
   }, []);
 
   const closeFile = useCallback(async (options?: { discardDirty?: boolean }) => {
-    const api = window.saphren;
-    if (!api) {
-      return;
-    }
     if (inFlightRenamePromiseRef.current) {
       await inFlightRenamePromiseRef.current.promise;
     }
@@ -1009,7 +939,7 @@ export function useWorkspace(): UseWorkspaceResult {
     }
     setErrorMessage(null);
     try {
-      await api.file.close(options);
+      await window.saphren.file.close(options);
       bufferSyncSeqRef.current += 1;
       lastSeenProposalIdForActiveRef.current = null;
       setOpenFile(null);
@@ -1023,9 +953,8 @@ export function useWorkspace(): UseWorkspaceResult {
   }, []);
 
   const renameFile = useCallback(async (rawName: string): Promise<RenameFileOutcome> => {
-    const api = window.saphren;
     const current = openFileRef.current;
-    if (!api || !current) {
+    if (!current) {
       return { ok: false, error: "No file is currently open." };
     }
 
@@ -1041,9 +970,7 @@ export function useWorkspace(): UseWorkspaceResult {
     }
     const targetFileName = `${stem}.md`;
 
-    const slashIndex = current.path.lastIndexOf("/");
-    const currentFileName = slashIndex === -1 ? current.path : current.path.slice(slashIndex + 1);
-    if (targetFileName === currentFileName) {
+    if (targetFileName === splitRelativePath(current.path).fileName) {
       return { ok: true };
     }
 
@@ -1054,7 +981,7 @@ export function useWorkspace(): UseWorkspaceResult {
         if (pendingBufferSyncRef.current) {
           await pendingBufferSyncRef.current;
         }
-        const result = await api.file.rename(targetFileName);
+        const result = await window.saphren.file.rename(targetFileName);
         bufferSyncSeqRef.current += 1;
         openFileRef.current = result.buffer;
         filesRef.current = result.files;
@@ -1118,10 +1045,6 @@ export function useWorkspace(): UseWorkspaceResult {
 
   const renameFileAtPath = useCallback(
     async (oldPath: string, rawName: string): Promise<RenameFileOutcome> => {
-      const api = window.saphren;
-      if (!api) {
-        return { ok: false, error: "Workspace API is unavailable." };
-      }
       if (inFlightRenamePromiseRef.current) {
         await inFlightRenamePromiseRef.current.promise;
       }
@@ -1137,9 +1060,7 @@ export function useWorkspace(): UseWorkspaceResult {
       }
       const targetFileName = `${stem}.md`;
 
-      const slashIndex = oldPath.lastIndexOf("/");
-      const currentFileName = slashIndex === -1 ? oldPath : oldPath.slice(slashIndex + 1);
-      if (targetFileName === currentFileName) {
+      if (targetFileName === splitRelativePath(oldPath).fileName) {
         return { ok: true };
       }
 
@@ -1148,7 +1069,7 @@ export function useWorkspace(): UseWorkspaceResult {
         if (pendingBufferSyncRef.current && openFileRef.current?.path === oldPath) {
           await pendingBufferSyncRef.current;
         }
-        const result = await api.file.renameAtPath(oldPath, targetFileName);
+        const result = await window.saphren.file.renameAtPath(oldPath, targetFileName);
         filesRef.current = result.files;
         setFiles(result.files);
         setFolders(result.folders);
@@ -1209,10 +1130,6 @@ export function useWorkspace(): UseWorkspaceResult {
 
   const renameFolder = useCallback(
     async (oldPath: string, rawName: string): Promise<RenameFolderOutcome> => {
-      const api = window.saphren;
-      if (!api) {
-        return { ok: false, error: "Workspace API is unavailable." };
-      }
       if (inFlightRenamePromiseRef.current) {
         await inFlightRenamePromiseRef.current.promise;
       }
@@ -1222,9 +1139,7 @@ export function useWorkspace(): UseWorkspaceResult {
         return { ok: false, error: "Folder name cannot be empty." };
       }
 
-      const slashIndex = oldPath.lastIndexOf("/");
-      const currentName = slashIndex === -1 ? oldPath : oldPath.slice(slashIndex + 1);
-      if (trimmed === currentName) {
+      if (trimmed === splitRelativePath(oldPath).fileName) {
         return { ok: true, newPath: oldPath };
       }
 
@@ -1236,7 +1151,7 @@ export function useWorkspace(): UseWorkspaceResult {
         ) {
           await pendingBufferSyncRef.current;
         }
-        const result = await api.folder.rename(oldPath, trimmed);
+        const result = await window.saphren.folder.rename(oldPath, trimmed);
         const oldPrefix = `${result.oldPath}/`;
         const remapPath = (targetPath: string): string =>
           targetPath.startsWith(oldPrefix)
@@ -1298,10 +1213,6 @@ export function useWorkspace(): UseWorkspaceResult {
 
   const moveFile = useCallback(
     async (oldPath: string, destParentDir: string): Promise<MoveEntryOutcome> => {
-      const api = window.saphren;
-      if (!api) {
-        return { ok: false, error: "Workspace API is unavailable." };
-      }
       if (inFlightRenamePromiseRef.current) {
         await inFlightRenamePromiseRef.current.promise;
       }
@@ -1312,7 +1223,7 @@ export function useWorkspace(): UseWorkspaceResult {
         if (pendingBufferSyncRef.current && openFileRef.current?.path === oldPath) {
           await pendingBufferSyncRef.current;
         }
-        const result = await api.file.move(oldPath, destParentDir);
+        const result = await window.saphren.file.move(oldPath, destParentDir);
         filesRef.current = result.files;
         setFiles(result.files);
         setFolders(result.folders);
@@ -1375,10 +1286,6 @@ export function useWorkspace(): UseWorkspaceResult {
 
   const moveFolder = useCallback(
     async (oldPath: string, destParentDir: string): Promise<MoveEntryOutcome> => {
-      const api = window.saphren;
-      if (!api) {
-        return { ok: false, error: "Workspace API is unavailable." };
-      }
       if (inFlightRenamePromiseRef.current) {
         await inFlightRenamePromiseRef.current.promise;
       }
@@ -1392,7 +1299,7 @@ export function useWorkspace(): UseWorkspaceResult {
         ) {
           await pendingBufferSyncRef.current;
         }
-        const result = await api.folder.move(oldPath, destParentDir);
+        const result = await window.saphren.folder.move(oldPath, destParentDir);
         filesRef.current = result.files;
         setFiles(result.files);
         setFolders(result.folders);
@@ -1516,8 +1423,7 @@ export function useWorkspace(): UseWorkspaceResult {
 
   const requestDeleteEntry = useCallback(
     async (relPath: string, kind: DeleteEntryKind) => {
-      const api = window.saphren;
-      if (!api || deleteBusy) {
+      if (deleteBusy) {
         return;
       }
       if (inFlightRenamePromiseRef.current) {
@@ -1532,7 +1438,7 @@ export function useWorkspace(): UseWorkspaceResult {
 
       if (shouldConfirmClean) {
         try {
-          const impact = await api.entry.inspectDelete(relPath, kind);
+          const impact = await window.saphren.entry.inspectDelete(relPath, kind);
           const isClean = !impact.hasUnsavedChanges && impact.affectedProposals.length === 0;
           setDeleteConfirmGuard({ impact, isClean });
         } catch (err) {
@@ -1546,7 +1452,9 @@ export function useWorkspace(): UseWorkspaceResult {
       setDeleteBusy(true);
       inFlightDeleteRef.current = { path: relPath, kind };
       try {
-        const result = await api.entry.delete(relPath, kind, { allowDirtyOrProposals: false });
+        const result = await window.saphren.entry.delete(relPath, kind, {
+          allowDirtyOrProposals: false,
+        });
         if (result.status === "confirm_required") {
           setDeleteConfirmGuard({ impact: result.impact, isClean: false });
         } else {
@@ -1573,9 +1481,8 @@ export function useWorkspace(): UseWorkspaceResult {
 
   const confirmDeleteEntry = useCallback(
     async (options?: { dontAskAgain?: boolean }) => {
-      const api = window.saphren;
       const guard = deleteConfirmGuard;
-      if (!api || !guard || deleteBusy) {
+      if (!guard || deleteBusy) {
         return;
       }
 
@@ -1590,7 +1497,7 @@ export function useWorkspace(): UseWorkspaceResult {
         if (pendingBufferSyncRef.current) {
           await pendingBufferSyncRef.current;
         }
-        const result = await api.entry.delete(guard.impact.path, guard.impact.kind, {
+        const result = await window.saphren.entry.delete(guard.impact.path, guard.impact.kind, {
           // If the modal opened in clean mode, keep the guard armed so any proposal that
           // arrived while the modal was open upgrades to the warning prompt instead of dropping.
           allowDirtyOrProposals: !guard.isClean,
@@ -1680,14 +1587,10 @@ export function useWorkspace(): UseWorkspaceResult {
   }, [unsavedSwitchGuard, saveFile, runGuardedTransition]);
 
   const acceptProposal = useCallback(async (id: string, force = false) => {
-    const api = window.saphren;
-    if (!api) {
-      return;
-    }
     setProposalBusy(true);
     setErrorMessage(null);
     try {
-      const result = await api.proposals.accept(id, { force });
+      const result = await window.saphren.proposals.accept(id, { force });
       if (result.status === "accepted") {
         if (result.openFile) {
           bufferSyncSeqRef.current += 1;
@@ -1729,15 +1632,11 @@ export function useWorkspace(): UseWorkspaceResult {
   }, []);
 
   const rejectProposal = useCallback(async (id: string) => {
-    const api = window.saphren;
-    if (!api) {
-      return;
-    }
     const targetProposal = proposalsRef.current.find((p) => p.id === id);
     setProposalBusy(true);
     setErrorMessage(null);
     try {
-      await api.proposals.reject(id);
+      await window.saphren.proposals.reject(id);
       setStaleConflicts((prev) => {
         if (!prev.has(id)) {
           return prev;
@@ -1763,14 +1662,13 @@ export function useWorkspace(): UseWorkspaceResult {
   }, []);
 
   const acceptAllProposals = useCallback(async () => {
-    const api = window.saphren;
-    if (!api || proposalsRef.current.length === 0) {
+    if (proposalsRef.current.length === 0) {
       return;
     }
     setProposalBusy(true);
     setErrorMessage(null);
     try {
-      const result = await api.proposals.acceptAll();
+      const result = await window.saphren.proposals.acceptAll();
       for (const accepted of result.accepted) {
         if (accepted.openFile) {
           bufferSyncSeqRef.current += 1;
@@ -1827,10 +1725,7 @@ export function useWorkspace(): UseWorkspaceResult {
     }
     const currentPath = openFileRef.current?.path ?? null;
     const currentIndex = currentPath ? list.findIndex((p) => p.path === currentPath) : -1;
-    const nextProposal = list[(currentIndex + 1) % list.length];
-    if (!nextProposal) {
-      return;
-    }
+    const nextProposal = list[(currentIndex + 1) % list.length]!;
     if (nextProposal.path === currentPath) {
       setProposalViewMode("diff");
       return;
@@ -1839,13 +1734,9 @@ export function useWorkspace(): UseWorkspaceResult {
   }, [selectFile]);
 
   const refreshMcpAgents = useCallback(async () => {
-    const api = window.saphren;
-    if (!api) {
-      return;
-    }
     setMcpAgentsLoading(true);
     try {
-      const snapshot = await api.mcp.getAgents();
+      const snapshot = await window.saphren.mcp.getAgents();
       setMcpAgents(snapshot);
     } catch (err) {
       setErrorMessage(getErrorMessage(err));
@@ -1854,14 +1745,9 @@ export function useWorkspace(): UseWorkspaceResult {
     }
   }, []);
 
-  // Re-evaluate agent stale/up-to-date status whenever server coordinates or token change.
   useEffect(() => {
-    const api = window.saphren;
-    if (!api) {
-      return;
-    }
     let cancelled = false;
-    void api.mcp
+    void window.saphren.mcp
       .getAgents()
       .then((snapshot) => {
         if (!cancelled) {
@@ -1877,14 +1763,15 @@ export function useWorkspace(): UseWorkspaceResult {
   }, [mcpStatus.running, mcpStatus.url, mcpStatus.token, mcpStatus.configuredPort]);
 
   const toggleMcp = useCallback(async () => {
-    const api = window.saphren;
-    if (!api || mcpBusy) {
+    if (mcpBusy) {
       return;
     }
     setMcpBusy(true);
     setErrorMessage(null);
     try {
-      const next = mcpStatus.running ? await api.mcp.stop() : await api.mcp.start();
+      const next = mcpStatus.running
+        ? await window.saphren.mcp.stop()
+        : await window.saphren.mcp.start();
       setMcpStatus(next);
     } catch (err) {
       setErrorMessage(getErrorMessage(err));
@@ -1894,14 +1781,13 @@ export function useWorkspace(): UseWorkspaceResult {
   }, [mcpBusy, mcpStatus.running]);
 
   const retryMcp = useCallback(async () => {
-    const api = window.saphren;
-    if (!api || mcpBusy) {
+    if (mcpBusy) {
       return;
     }
     setMcpBusy(true);
     setErrorMessage(null);
     try {
-      const next = await api.mcp.start();
+      const next = await window.saphren.mcp.start();
       setMcpStatus(next);
     } catch (err) {
       setErrorMessage(getErrorMessage(err));
@@ -1911,16 +1797,15 @@ export function useWorkspace(): UseWorkspaceResult {
   }, [mcpBusy]);
 
   const regenerateMcpToken = useCallback(async () => {
-    const api = window.saphren;
-    if (!api || mcpBusy) {
+    if (mcpBusy) {
       return;
     }
     setMcpBusy(true);
     setErrorMessage(null);
     try {
-      const next = await api.mcp.regenerateToken();
+      const next = await window.saphren.mcp.regenerateToken();
       setMcpStatus(next);
-      const agents = await api.mcp.getAgents();
+      const agents = await window.saphren.mcp.getAgents();
       setMcpAgents(agents);
     } catch (err) {
       setErrorMessage(getErrorMessage(err));
@@ -1931,13 +1816,9 @@ export function useWorkspace(): UseWorkspaceResult {
 
   const installMcpAgent = useCallback(
     async (agentId: McpInstallableAgentId): Promise<InstallMcpAgentOutcome> => {
-      const api = window.saphren;
-      if (!api) {
-        return { ok: false, error: "MCP agent installer API is unavailable." };
-      }
       setInstallingAgentId(agentId);
       try {
-        const result = await api.mcp.installAgent(agentId);
+        const result = await window.saphren.mcp.installAgent(agentId);
         setMcpAgents(result.agents);
         return { ok: true, result };
       } catch (err) {
@@ -1962,7 +1843,6 @@ export function useWorkspace(): UseWorkspaceResult {
   }, []);
 
   return {
-    appInfo,
     bootstrapping,
     workspaceRoot,
     activeWorkspaceId,

@@ -1,4 +1,4 @@
-import { Fragment, useMemo } from "react";
+import { Fragment } from "react";
 import type { OpenFileBuffer } from "@shared/ipc";
 import type { SidebarResizeState } from "../hooks/useSidebarWidth";
 import { formatWorkspaceRoot, isMacPlatform } from "../utils/file-tree";
@@ -30,7 +30,7 @@ export function Titlebar({
   onJumpToNextPending,
   onAcceptAll,
 }: TitlebarProps) {
-  const isMac = useMemo(() => isMacPlatform(), []);
+  const isMac = isMacPlatform();
   const workspaceName =
     explicitWorkspaceName ?? (workspaceRoot ? formatWorkspaceRoot(workspaceRoot).name : null);
   const pathSegments = openFile ? openFile.path.split("/").filter(Boolean) : [];

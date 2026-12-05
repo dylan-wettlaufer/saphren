@@ -20,7 +20,6 @@ function toggleInlineMarker(marker: string): Command {
       const after = to + len <= state.doc.length ? state.sliceDoc(to, to + len) : "";
 
       if (before === marker && after === marker) {
-        // Unwrap markers immediately surrounding the selection/cursor.
         changes.push({ from: from - len, to: from, insert: "" });
         changes.push({ from: to, to: to + len, insert: "" });
         const newFrom = from - len + delta;
@@ -37,7 +36,6 @@ function toggleInlineMarker(marker: string): Command {
           selected.startsWith(marker) &&
           selected.endsWith(marker)
         ) {
-          // Unwrap markers included inside the selection.
           const unwrapped = selected.slice(len, selected.length - len);
           changes.push({ from, to, insert: unwrapped });
           const newFrom = from + delta;
@@ -54,7 +52,6 @@ function toggleInlineMarker(marker: string): Command {
         continue;
       }
 
-      // Empty selection: insert paired markers with cursor centered inside.
       changes.push({ from, to, insert: `${marker}${marker}` });
       const cursor = from + len + delta;
       nextRanges.push(EditorSelection.cursor(cursor));
@@ -126,13 +123,12 @@ const continueTaskListOnEnter: Command = (view) => {
   const indent = match[1] ?? "";
   const bullet = match[2] ?? "-";
   const body = match[4] ?? "";
-  const prefixLength = indent.length + bullet.length + 5; // e.g. `- [ ]`
+  const prefixLength = indent.length + bullet.length + 5;
 
   if (range.head - line.from < prefixLength) {
     return false;
   }
 
-  // Pressing Enter on an empty task item clears the prefix and exits the list.
   if (body.trim().length === 0 && range.head === line.to) {
     view.dispatch({
       changes: { from: line.from, to: line.to, insert: "" },

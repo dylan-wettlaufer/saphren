@@ -153,8 +153,5 @@ export function formatWorkspaceRoot(root: string): { name: string; displayPath: 
 
 /** Returns true when running on macOS so shortcut hints use `⌘` instead of `Ctrl+`. */
 export function isMacPlatform(): boolean {
-  if (typeof navigator === "undefined") {
-    return true;
-  }
   return /mac|iphone|ipad|ipod/i.test(navigator.platform || navigator.userAgent);
 }

@@ -8,6 +8,7 @@ import type {
   AcceptProposalResult,
   CloseActiveFileOptions,
   ConflictedProposalResult,
+  DeleteEntryKind,
   DiffLine,
   OpenFileBuffer,
   OpenFileOptions,
@@ -24,7 +25,6 @@ import {
   matchContentLines,
   Workspace,
   type CreateWorkspaceFolderResult,
-  type DeleteEntryKind,
   type SearchMatch,
   type WorkspaceTree,
 } from "./workspace";
@@ -818,14 +818,6 @@ export class WorkspaceState {
       contentHash: hashContent(content),
       isDirty: false,
     };
-  }
-
-  /**
-   * Computes the current SHA-256 hex digest of a `.md` file, reflecting the
-   * live in-memory buffer when `relPath` is the currently active file.
-   */
-  hashFile(relPath: string): string {
-    return this.readFile(relPath).contentHash;
   }
 
   /**

@@ -3,12 +3,19 @@ import type {
   AcceptProposalOptions,
   AcceptProposalResult,
   CloseActiveFileOptions,
+  DeleteEntryKind,
   DiffLine,
+  McpAgentStatus,
+  McpAgentsSnapshot,
+  McpInstallableAgentId,
   OpenFileBuffer,
   OpenFileOptions,
   PendingChange,
   SaveActiveFileOptions,
   SaveActiveFileResult,
+  WorkspaceKind,
+  WorkspaceListItem,
+  WorkspaceRegistrySnapshot,
 } from "./workspace-types";
 
 export type {
@@ -16,28 +23,30 @@ export type {
   AcceptProposalOptions,
   AcceptProposalResult,
   CloseActiveFileOptions,
+  DeleteEntryKind,
   DiffLine,
+  McpAgentStatus,
+  McpAgentsSnapshot,
+  McpInstallableAgentId,
   OpenFileBuffer,
   OpenFileOptions,
   PendingChange,
   SaveActiveFileOptions,
   SaveActiveFileResult,
+  WorkspaceListItem,
+  WorkspaceRegistrySnapshot,
 };
 
 /** Typed IPC channel names shared across main, preload, and renderer. */
 export const IPC_CHANNELS = {
-  GET_APP_INFO: "saphren:get-app-info",
-
   WORKSPACE_BOOTSTRAP: "workspace:bootstrap",
   WORKSPACE_LIST: "workspace:list",
   WORKSPACE_CREATE: "workspace:create",
   WORKSPACE_SWITCH: "workspace:switch",
   WORKSPACE_REMOVE: "workspace:remove",
   WORKSPACE_PICK_FOLDER: "workspace:pick-folder",
-  WORKSPACE_OPEN_FOLDER: "workspace:open-folder",
   WORKSPACE_OPEN_FOLDER_PATH: "workspace:open-folder-path",
   WORKSPACE_REVEAL: "workspace:reveal",
-  WORKSPACE_LIST_FILES: "workspace:list-files",
 
   FILE_OPEN: "file:open",
   FILE_CLOSE: "file:close",
@@ -78,33 +87,6 @@ export const IPC_CHANNELS = {
   EVENT_PROPOSALS_UPDATED: "proposals:updated",
   EVENT_MCP_STATUS_CHANGED: "mcp:status-changed",
 } as const;
-
-/** Runtime metadata returned by the main process. */
-export interface AppInfo {
-  readonly coreVersion: string;
-  readonly mcpDefaultAddr: string;
-}
-
-/** Distinguishes Saphren-managed workspaces from opened external folders. */
-type WorkspaceKind = "managed" | "folder";
-
-/** Registered workspace entry with live on-disk existence status. */
-export interface WorkspaceListItem {
-  readonly id: string;
-  readonly name: string;
-  readonly path: string;
-  readonly kind: WorkspaceKind;
-  readonly createdAt: string;
-  readonly lastOpenedAt: string;
-  readonly exists: boolean;
-}
-
-/** Snapshot of registered workspaces and default storage location. */
-export interface WorkspaceRegistrySnapshot {
-  readonly workspaces: readonly WorkspaceListItem[];
-  readonly activeWorkspaceId: string | null;
-  readonly defaultWorkspacesDir: string;
-}
 
 /** Snapshot returned when a workspace folder is opened. */
 export interface WorkspaceSnapshot {
@@ -213,9 +195,6 @@ export interface MoveFolderResult {
   readonly changed: boolean;
 }
 
-/** Kind of workspace tree entry targeted for deletion. */
-export type DeleteEntryKind = "file" | "folder";
-
 /** Action selected from the native OS context menu on a sidebar tree entry. */
 export type TreeContextMenuAction = "new-file" | "new-folder" | "rename" | "delete";
 
@@ -270,46 +249,8 @@ export interface McpStatus {
   readonly error: McpStatusError | null;
 }
 
-/** Supported installable MCP client agent IDs. */
-export type McpInstallableAgentId =
-  | "claude-code"
-  | "cursor"
-  | "codex"
-  | "vscode"
-  | "antigravity";
-
 /** All agent rail entries, including the generic Streamable HTTP option. */
 export type McpAgentId = McpInstallableAgentId | "other";
-
-/** Manual installation snippet metadata for a supported agent. */
-interface McpAgentManualConfig {
-  readonly format: "json" | "toml";
-  readonly configPathDisplay: string;
-  readonly configSnippet: string;
-  readonly cliCommand: string | null;
-}
-
-/** Detection and config-sync state for one supported MCP client agent. */
-export interface McpAgentStatus {
-  readonly id: McpInstallableAgentId;
-  readonly name: string;
-  readonly installed: boolean;
-  readonly configured: boolean;
-  readonly upToDate: boolean;
-  readonly stale: boolean;
-  readonly format: "json" | "toml";
-  readonly configPathDisplay: string;
-  readonly configError: string | null;
-  readonly manual: McpAgentManualConfig;
-}
-
-/** Snapshot returned by `mcp.getAgents()`. */
-export interface McpAgentsSnapshot {
-  readonly url: string | null;
-  readonly token: string | null;
-  readonly genericJsonConfig: string | null;
-  readonly agents: readonly McpAgentStatus[];
-}
 
 /** Result returned by `mcp.installAgent()`. */
 export interface McpInstallAgentResult {
@@ -343,7 +284,6 @@ export type Unsubscribe = () => void;
 
 /** Typed API exposed to the renderer on `window.saphren`. */
 export interface SaphrenApi {
-  getAppInfo: () => Promise<AppInfo>;
   workspace: {
     bootstrap: () => Promise<BootstrapWorkspaceResult>;
     list: () => Promise<WorkspaceRegistrySnapshot>;
@@ -351,10 +291,8 @@ export interface SaphrenApi {
     switch: (id: string) => Promise<WorkspaceSnapshot>;
     remove: (id: string) => Promise<RemoveWorkspaceResult>;
     pickFolder: () => Promise<string | null>;
-    openFolder: () => Promise<WorkspaceSnapshot | null>;
     openFolderPath: (folderPath: string) => Promise<WorkspaceSnapshot>;
     reveal: (id: string) => Promise<boolean>;
-    listFiles: () => Promise<string[]>;
   };
   file: {
     open: (path: string, options?: OpenFileOptions) => Promise<OpenFileBuffer>;

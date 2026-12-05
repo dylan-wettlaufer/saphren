@@ -2,14 +2,11 @@ import { EventEmitter } from "node:events";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import chokidar, { type FSWatcher } from "chokidar";
+import type { DeleteEntryKind } from "@shared/workspace-types";
 import * as sandbox from "./sandbox";
-import type { DeleteEntryKind } from "./workspace";
 import type { DiskSyncResult, OpenFileBuffer, WorkspaceState } from "./workspace-state";
 
-/** Default debounce interval (ms) for coalescing `workspace:tree-updated` events. */
 const DEFAULT_TREE_DEBOUNCE_MS = 100;
-
-/** Default suppression window (ms) for ignoring self-initiated rename watcher events. */
 const DEFAULT_RENAME_SUPPRESS_MS = 1000;
 
 const IGNORED_SEGMENTS = new Set([".git", "node_modules"]);
@@ -71,14 +68,6 @@ function hasIgnoredSegment(relPath: string): boolean {
     }
   }
   return false;
-}
-
-function toWorkspaceRelative(workspaceRoot: string, candidatePath: string): string | null {
-  const rel = path.relative(workspaceRoot, path.resolve(candidatePath));
-  if (rel === "" || rel.startsWith("..") || path.isAbsolute(rel)) {
-    return null;
-  }
-  return rel.split(path.sep).join("/");
 }
 
 function matchesSuppressedPath(rel: string, target: string, caseInsensitive: boolean): boolean {
@@ -382,8 +371,8 @@ export class WorkspaceWatcher extends EventEmitter<WorkspaceWatcherEventMap> {
       return false;
     }
 
-    const rel = toWorkspaceRelative(this.state.root, resolved);
-    if (rel === null) {
+    const rel = sandbox.toRelativeString(this.state.root, resolved);
+    if (!rel) {
       return true;
     }
 
@@ -416,16 +405,16 @@ export class WorkspaceWatcher extends EventEmitter<WorkspaceWatcherEventMap> {
   }
 
   private toWatchedMarkdownPath(filePath: string): string | null {
-    const rel = toWorkspaceRelative(this.state.root, filePath);
-    if (rel === null || hasIgnoredSegment(rel) || !sandbox.isMarkdownPath(rel)) {
+    const rel = sandbox.toRelativeString(this.state.root, path.resolve(filePath));
+    if (!rel || hasIgnoredSegment(rel) || !sandbox.isMarkdownPath(rel)) {
       return null;
     }
     return rel;
   }
 
   private toWatchedDirectoryPath(dirPath: string): string | null {
-    const rel = toWorkspaceRelative(this.state.root, dirPath);
-    if (rel === null || hasIgnoredSegment(rel)) {
+    const rel = sandbox.toRelativeString(this.state.root, path.resolve(dirPath));
+    if (!rel || hasIgnoredSegment(rel)) {
       return null;
     }
     return rel;

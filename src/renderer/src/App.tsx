@@ -93,9 +93,6 @@ export default function App() {
     rejectProposal,
   } = workspace;
 
-  // Global keyboard shortcuts: Cmd/Ctrl+P for Quick Switcher, Cmd/Ctrl+O to open folder,
-  // Cmd/Ctrl+N to create a new file, Cmd/Ctrl+S to save, Cmd/Ctrl+E to toggle Live Preview /
-  // Source mode, and Cmd/Ctrl+Enter & Backspace in diff view.
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
       if (

@@ -1,4 +1,3 @@
-import { useMemo } from "react";
 import type { WorkspaceListItem } from "@shared/ipc";
 import { formatWorkspaceRoot, isMacPlatform } from "../utils/file-tree";
 
@@ -17,7 +16,7 @@ export function EmptyWorkspace({
   onSwitchWorkspace,
   onRemoveWorkspace,
 }: EmptyWorkspaceProps) {
-  const isMac = useMemo(() => isMacPlatform(), []);
+  const isMac = isMacPlatform();
   const shortcut = isMac ? "⌘O" : "Ctrl+O";
 
   return (

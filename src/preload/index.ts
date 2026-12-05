@@ -4,7 +4,6 @@ import {
   type AcceptAllProposalsResult,
   type AcceptProposalOptions,
   type AcceptProposalResult,
-  type AppInfo,
   type BootstrapWorkspaceResult,
   type CloseActiveFileOptions,
   type CreateFileOptions,
@@ -53,8 +52,6 @@ function subscribe<K extends IpcEventChannel>(
 }
 
 const api: SaphrenApi = {
-  getAppInfo: () => ipcRenderer.invoke(IPC_CHANNELS.GET_APP_INFO) as Promise<AppInfo>,
-
   workspace: {
     bootstrap: () =>
       ipcRenderer.invoke(IPC_CHANNELS.WORKSPACE_BOOTSTRAP) as Promise<BootstrapWorkspaceResult>,
@@ -68,8 +65,6 @@ const api: SaphrenApi = {
       ipcRenderer.invoke(IPC_CHANNELS.WORKSPACE_REMOVE, id) as Promise<RemoveWorkspaceResult>,
     pickFolder: () =>
       ipcRenderer.invoke(IPC_CHANNELS.WORKSPACE_PICK_FOLDER) as Promise<string | null>,
-    openFolder: () =>
-      ipcRenderer.invoke(IPC_CHANNELS.WORKSPACE_OPEN_FOLDER) as Promise<WorkspaceSnapshot | null>,
     openFolderPath: (folderPath: string) =>
       ipcRenderer.invoke(
         IPC_CHANNELS.WORKSPACE_OPEN_FOLDER_PATH,
@@ -77,7 +72,6 @@ const api: SaphrenApi = {
       ) as Promise<WorkspaceSnapshot>,
     reveal: (id: string) =>
       ipcRenderer.invoke(IPC_CHANNELS.WORKSPACE_REVEAL, id) as Promise<boolean>,
-    listFiles: () => ipcRenderer.invoke(IPC_CHANNELS.WORKSPACE_LIST_FILES) as Promise<string[]>,
   },
 
   file: {
