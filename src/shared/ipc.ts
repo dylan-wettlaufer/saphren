@@ -1,3 +1,29 @@
+import type {
+  AcceptAllProposalsResult,
+  AcceptProposalOptions,
+  AcceptProposalResult,
+  CloseActiveFileOptions,
+  DiffLine,
+  OpenFileBuffer,
+  OpenFileOptions,
+  PendingChange,
+  SaveActiveFileOptions,
+  SaveActiveFileResult,
+} from "./workspace-types";
+
+export type {
+  AcceptAllProposalsResult,
+  AcceptProposalOptions,
+  AcceptProposalResult,
+  CloseActiveFileOptions,
+  DiffLine,
+  OpenFileBuffer,
+  OpenFileOptions,
+  PendingChange,
+  SaveActiveFileOptions,
+  SaveActiveFileResult,
+};
+
 /** Typed IPC channel names shared across main, preload, and renderer. */
 export const IPC_CHANNELS = {
   GET_APP_INFO: "saphren:get-app-info",
@@ -60,7 +86,7 @@ export interface AppInfo {
 }
 
 /** Distinguishes Saphren-managed workspaces from opened external folders. */
-export type WorkspaceKind = "managed" | "folder";
+type WorkspaceKind = "managed" | "folder";
 
 /** Registered workspace entry with live on-disk existence status. */
 export interface WorkspaceListItem {
@@ -111,40 +137,6 @@ export interface RemoveWorkspaceResult {
   readonly activeWorkspace: WorkspaceSnapshot | null;
   readonly registry: WorkspaceRegistrySnapshot;
 }
-
-/** Read-only snapshot of the currently open Markdown file buffer. */
-export interface OpenFileBuffer {
-  readonly path: string;
-  readonly content: string;
-  readonly contentHash: string;
-  readonly diskHash: string;
-  readonly isDirty: boolean;
-  readonly hasExternalConflict: boolean;
-}
-
-/** Options controlling `file.open`. */
-export interface OpenFileOptions {
-  discardDirty?: boolean;
-}
-
-/** Options controlling `file.close`. */
-export interface CloseActiveFileOptions {
-  discardDirty?: boolean;
-}
-
-/** Options controlling `file.save`. */
-export interface SaveActiveFileOptions {
-  force?: boolean;
-}
-
-/** Discriminated outcome returned by `file.save`. */
-export type SaveActiveFileResult =
-  | { readonly status: "saved"; readonly buffer: OpenFileBuffer }
-  | {
-      readonly status: "conflict";
-      readonly buffer: OpenFileBuffer;
-      readonly diskHash: string | null;
-    };
 
 /** Outcome returned by `file.rename`. */
 export interface RenameFileResult {
@@ -259,55 +251,6 @@ export type DeleteEntryResult =
       readonly folders: readonly string[];
     };
 
-/** Classification of a single line in a computed line diff. */
-export type DiffLineType = "context" | "added" | "removed";
-
-/** A single line in a unified-style line diff. */
-export interface DiffLine {
-  readonly type: DiffLineType;
-  readonly value: string;
-}
-
-/** A staged edit proposal awaiting explicit user approval. */
-export interface PendingChange {
-  readonly id: string;
-  readonly path: string;
-  readonly baseHash: string;
-  readonly proposedContent: string;
-  readonly reason: string;
-  readonly diffLines: readonly DiffLine[];
-  readonly createdAt: string;
-}
-
-/** Options controlling `proposals.accept`. */
-export interface AcceptProposalOptions {
-  force?: boolean;
-}
-
-/** Outcome when a proposal is cleanly applied (or force-applied) to disk. */
-export interface AcceptedProposalResult {
-  readonly status: "accepted";
-  readonly id: string;
-  readonly path: string;
-  readonly openFile: OpenFileBuffer | null;
-}
-
-/** Outcome when accepting a proposal is blocked because the file changed since proposal time. */
-export interface ConflictedProposalResult {
-  readonly status: "conflict";
-  readonly proposal: PendingChange;
-  readonly currentHash: string | null;
-}
-
-/** Discriminated outcome returned by `proposals.accept`. */
-export type AcceptProposalResult = AcceptedProposalResult | ConflictedProposalResult;
-
-/** Outcome returned by `proposals.acceptAll`. */
-export interface AcceptAllProposalsResult {
-  readonly accepted: readonly AcceptedProposalResult[];
-  readonly conflicted: readonly ConflictedProposalResult[];
-}
-
 /** Structured startup error surfaced when the local MCP server fails to bind. */
 export interface McpStatusError {
   readonly code: "PortInUse" | "StartFailed";
@@ -339,7 +282,7 @@ export type McpInstallableAgentId =
 export type McpAgentId = McpInstallableAgentId | "other";
 
 /** Manual installation snippet metadata for a supported agent. */
-export interface McpAgentManualConfig {
+interface McpAgentManualConfig {
   readonly format: "json" | "toml";
   readonly configPathDisplay: string;
   readonly configSnippet: string;

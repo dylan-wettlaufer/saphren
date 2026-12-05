@@ -1,14 +1,5 @@
 import { diffLines } from "diff";
-
-/** Classification of a single line in a computed line diff. */
-export type DiffLineType = "context" | "added" | "removed";
-
-/** A single line in a unified-style line diff produced by `computeLineDiff`. */
-export interface DiffLine {
-  readonly type: DiffLineType;
-  /** Line text without its trailing line ending. */
-  readonly value: string;
-}
+import type { DiffLine } from "@shared/workspace-types";
 
 function splitChangeLines(chunk: string): string[] {
   if (chunk.length === 0) {
@@ -32,7 +23,7 @@ export function computeLineDiff(oldText: string, newText: string): DiffLine[] {
   const result: DiffLine[] = [];
 
   for (const change of changes) {
-    const type: DiffLineType = change.added ? "added" : change.removed ? "removed" : "context";
+    const type: DiffLine["type"] = change.added ? "added" : change.removed ? "removed" : "context";
     for (const line of splitChangeLines(change.value)) {
       result.push({ type, value: line });
     }

@@ -1,7 +1,22 @@
 import { randomUUID } from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { computeLineDiff, type DiffLine } from "./diff";
+import type {
+  AcceptAllProposalsResult,
+  AcceptedProposalResult,
+  AcceptProposalOptions,
+  AcceptProposalResult,
+  CloseActiveFileOptions,
+  ConflictedProposalResult,
+  DiffLine,
+  OpenFileBuffer,
+  OpenFileOptions,
+  PendingChange,
+  SaveActiveFileOptions,
+  SaveActiveFileResult,
+} from "@shared/workspace-types";
+import { computeLineDiff } from "./diff";
+import { getErrnoCode } from "./errno";
 import { WorkspaceError } from "./error";
 import { hashContent } from "./hash";
 import * as sandbox from "./sandbox";
@@ -14,23 +29,9 @@ import {
   type WorkspaceTree,
 } from "./workspace";
 
-const utf8Decoder = new TextDecoder("utf-8", { fatal: true });
+export type { OpenFileBuffer, PendingChange };
 
-/** Read-only snapshot of the single currently open Markdown file buffer. */
-export interface OpenFileBuffer {
-  /** Forward-slash path relative to the workspace root. */
-  readonly path: string;
-  /** Live in-memory Markdown content. */
-  readonly content: string;
-  /** Lowercase SHA-256 hex digest of `content`. */
-  readonly contentHash: string;
-  /** Lowercase SHA-256 hex digest of the last loaded or saved disk snapshot. */
-  readonly diskHash: string;
-  /** Whether the buffer differs from its disk snapshot or has an unresolved external conflict. */
-  readonly isDirty: boolean;
-  /** Whether the file changed or was deleted on disk while the buffer had unsaved edits. */
-  readonly hasExternalConflict: boolean;
-}
+const utf8Decoder = new TextDecoder("utf-8", { fatal: true });
 
 /** Result returned by `WorkspaceState.readFile`, reflecting live unsaved edits when active. */
 export interface ReadFileResult {
@@ -44,34 +45,6 @@ export interface ReadFileResult {
   readonly isDirty: boolean;
 }
 
-/** Options controlling `WorkspaceState.openFile`. */
-export interface OpenFileOptions {
-  /** When `true`, discards unsaved edits in the currently open file before switching. */
-  discardDirty?: boolean;
-}
-
-/** Options controlling `WorkspaceState.closeActiveFile`. */
-export interface CloseActiveFileOptions {
-  /** When `true`, discards unsaved edits in the currently open file when closing. */
-  discardDirty?: boolean;
-}
-
-/** Options controlling `WorkspaceState.saveActiveFile`. */
-export interface SaveActiveFileOptions {
-  /** When `true`, overwrites disk even if the file changed or was deleted externally (Keep Local). */
-  force?: boolean;
-}
-
-/** Discriminated outcome returned by `WorkspaceState.saveActiveFile`. */
-export type SaveActiveFileResult =
-  | { readonly status: "saved"; readonly buffer: OpenFileBuffer }
-  | {
-      readonly status: "conflict";
-      readonly buffer: OpenFileBuffer;
-      /** Current SHA-256 hex digest on disk, or `null` if the file was deleted externally. */
-      readonly diskHash: string | null;
-    };
-
 /** Discriminated outcome returned by `WorkspaceState.syncActiveFileWithDisk`. */
 export type DiskSyncResult =
   | { readonly status: "no_open_file" }
@@ -84,56 +57,6 @@ export type DiskSyncResult =
       /** Current SHA-256 hex digest on disk, or `null` if the file was deleted externally. */
       readonly diskHash: string | null;
     };
-
-/** A staged edit proposal awaiting explicit user approval. */
-export interface PendingChange {
-  /** Unique UUID identifying this proposal. */
-  readonly id: string;
-  /** Forward-slash path relative to the workspace root. */
-  readonly path: string;
-  /** SHA-256 hex digest of the file content at proposal time (live buffer if open, else disk). */
-  readonly baseHash: string;
-  /** Full proposed Markdown content to write if accepted. */
-  readonly proposedContent: string;
-  /** Human-readable explanation of why the edit was proposed. */
-  readonly reason: string;
-  /** Line-by-line diff from the base content to `proposedContent`. */
-  readonly diffLines: readonly DiffLine[];
-  /** ISO-8601 timestamp when the proposal was created. */
-  readonly createdAt: string;
-}
-
-/** Options controlling `WorkspaceState.acceptProposal`. */
-export interface AcceptProposalOptions {
-  /** When `true`, overwrites the file even if its content hash changed since proposal time. */
-  force?: boolean;
-}
-
-/** Outcome when a proposal is cleanly applied (or force-applied) to disk. */
-export interface AcceptedProposalResult {
-  readonly status: "accepted";
-  readonly id: string;
-  readonly path: string;
-  /** Updated open file snapshot if the accepted file is currently open, otherwise `null`. */
-  readonly openFile: OpenFileBuffer | null;
-}
-
-/** Outcome when accepting a proposal is blocked because the file changed since proposal time. */
-export interface ConflictedProposalResult {
-  readonly status: "conflict";
-  readonly proposal: PendingChange;
-  /** Current SHA-256 hex digest of the file (live buffer if open, else disk), or `null` if deleted on disk. */
-  readonly currentHash: string | null;
-}
-
-/** Discriminated outcome returned by `WorkspaceState.acceptProposal`. */
-export type AcceptProposalResult = AcceptedProposalResult | ConflictedProposalResult;
-
-/** Outcome returned by `WorkspaceState.acceptAllProposals`. */
-export interface AcceptAllProposalsResult {
-  readonly accepted: readonly AcceptedProposalResult[];
-  readonly conflicted: readonly ConflictedProposalResult[];
-}
 
 /** Outcome returned by `WorkspaceState.renameActiveFile`. */
 export interface RenameActiveFileResult {
@@ -263,14 +186,6 @@ interface InternalProposal {
   readonly reason: string;
   readonly diffLines: readonly DiffLine[];
   readonly createdAt: string;
-}
-
-function getErrnoCode(err: unknown): string | undefined {
-  if (typeof err === "object" && err !== null && "code" in err) {
-    const code = (err as { code?: unknown }).code;
-    return typeof code === "string" ? code : undefined;
-  }
-  return undefined;
 }
 
 function toForwardSlashRelative(relPath: string): string {
