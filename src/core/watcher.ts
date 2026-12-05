@@ -7,10 +7,10 @@ import type { DeleteEntryKind } from "./workspace";
 import type { DiskSyncResult, OpenFileBuffer, WorkspaceState } from "./workspace-state";
 
 /** Default debounce interval (ms) for coalescing `workspace:tree-updated` events. */
-export const DEFAULT_TREE_DEBOUNCE_MS = 100;
+const DEFAULT_TREE_DEBOUNCE_MS = 100;
 
 /** Default suppression window (ms) for ignoring self-initiated rename watcher events. */
-export const DEFAULT_RENAME_SUPPRESS_MS = 1000;
+const DEFAULT_RENAME_SUPPRESS_MS = 1000;
 
 const IGNORED_SEGMENTS = new Set([".git", "node_modules"]);
 

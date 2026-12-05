@@ -14,13 +14,7 @@ import {
   installMcpAgentConfig,
   isInstallableMcpAgentId,
   type InstallableMcpAgentId,
-  type McpAgentDetectionStatus,
   type McpAgentEnvironmentOptions,
-  type McpAgentInstallOutcome,
-  type McpAgentManualSnippet,
-  type McpAgentsDetectionSnapshot,
-  type McpConnectionTarget,
-  type ResolvedMcpConnectionTarget,
 } from "./agent-installers";
 import {
   DEFAULT_BIND_ADDR,
@@ -29,8 +23,6 @@ import {
   generateMcpToken,
   MCP_PATH,
   McpConfigStore,
-  type McpConfig,
-  type McpConfigStoreOptions,
 } from "./config-store";
 import {
   McpPortInUseError,
@@ -38,11 +30,7 @@ import {
   type McpServerStatus,
   type SaphrenMcpServerOptions,
 } from "./server";
-import {
-  registerSaphrenTools,
-  type RegisterSaphrenToolsOptions,
-  type WorkspaceStateGetter,
-} from "./tools";
+import { registerSaphrenTools, type RegisterSaphrenToolsOptions } from "./tools";
 
 export {
   DEFAULT_BIND_ADDR,
@@ -59,21 +47,11 @@ export {
   generateMcpToken,
   installMcpAgentConfig,
   isInstallableMcpAgentId,
-  registerSaphrenTools,
   type InstallableMcpAgentId,
-  type McpAgentDetectionStatus,
   type McpAgentEnvironmentOptions,
-  type McpAgentInstallOutcome,
-  type McpAgentManualSnippet,
-  type McpAgentsDetectionSnapshot,
-  type McpConfig,
-  type McpConfigStoreOptions,
-  type McpConnectionTarget,
   type McpServerStatus,
   type RegisterSaphrenToolsOptions,
-  type ResolvedMcpConnectionTarget,
   type SaphrenMcpServerOptions,
-  type WorkspaceStateGetter,
 };
 
 /** Returns the underlying core version coupled to this MCP module. */

@@ -1,0 +1,15 @@
+{
+  "$schema": "https://unpkg.com/knip@6/schema.json",
+  "project": [
+    "src/**/*.{ts,tsx,css}!",
+    "src/**/*.test.ts"
+  ],
+  "electron-vite": {
+    "config": ["electron.vite.config.ts"],
+    "entry": [
+      "src/main/index.ts!",
+      "src/preload/index.ts!",
+      "src/renderer/src/main.tsx!"
+    ]
+  }
+}

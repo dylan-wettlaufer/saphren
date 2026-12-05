@@ -1,7 +1,7 @@
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { writeFileAtomically } from "./atomic-file";
+import { writeFileAtomically } from "@core/index";
 import { formatCodexMcpSnippet, inspectCodexMcpConfig, upsertCodexMcpConfig } from "./codex-toml";
 
 const CONFIG_FILE_MODE = 0o600;
@@ -53,7 +53,7 @@ export interface McpAgentManualSnippet {
 }
 
 /** Detection and config-sync status for one supported agent. */
-export interface McpAgentDetectionStatus {
+interface McpAgentDetectionStatus {
   readonly id: InstallableMcpAgentId;
   readonly name: string;
   readonly installed: boolean;
@@ -716,7 +716,7 @@ export function installMcpAgentConfig(
       url: target.url,
       token: target.token,
     });
-    writeFileAtomically(pathSpec.configPath, nextToml, CONFIG_FILE_MODE);
+    writeFileAtomically(pathSpec.configPath, nextToml, { mode: CONFIG_FILE_MODE });
 
     return {
       agentId,
@@ -759,11 +759,9 @@ export function installMcpAgentConfig(
     },
   };
 
-  writeFileAtomically(
-    pathSpec.configPath,
-    `${JSON.stringify(nextRoot, null, 2)}\n`,
-    CONFIG_FILE_MODE,
-  );
+  writeFileAtomically(pathSpec.configPath, `${JSON.stringify(nextRoot, null, 2)}\n`, {
+    mode: CONFIG_FILE_MODE,
+  });
 
   return {
     agentId,
