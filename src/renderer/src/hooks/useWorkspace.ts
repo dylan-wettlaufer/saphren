@@ -16,6 +16,7 @@ import {
   recordRecentFile,
   remapRecentFilesOnFileRename,
   remapRecentFilesOnFolderRename,
+  splitRelativePath,
 } from "@shared/quick-switcher";
 import type { CreateWorkspaceOutcome } from "../components/NewWorkspaceModal";
 import type {
@@ -969,9 +970,7 @@ export function useWorkspace(): UseWorkspaceResult {
     }
     const targetFileName = `${stem}.md`;
 
-    const slashIndex = current.path.lastIndexOf("/");
-    const currentFileName = slashIndex === -1 ? current.path : current.path.slice(slashIndex + 1);
-    if (targetFileName === currentFileName) {
+    if (targetFileName === splitRelativePath(current.path).fileName) {
       return { ok: true };
     }
 
@@ -1061,9 +1060,7 @@ export function useWorkspace(): UseWorkspaceResult {
       }
       const targetFileName = `${stem}.md`;
 
-      const slashIndex = oldPath.lastIndexOf("/");
-      const currentFileName = slashIndex === -1 ? oldPath : oldPath.slice(slashIndex + 1);
-      if (targetFileName === currentFileName) {
+      if (targetFileName === splitRelativePath(oldPath).fileName) {
         return { ok: true };
       }
 
@@ -1142,9 +1139,7 @@ export function useWorkspace(): UseWorkspaceResult {
         return { ok: false, error: "Folder name cannot be empty." };
       }
 
-      const slashIndex = oldPath.lastIndexOf("/");
-      const currentName = slashIndex === -1 ? oldPath : oldPath.slice(slashIndex + 1);
-      if (trimmed === currentName) {
+      if (trimmed === splitRelativePath(oldPath).fileName) {
         return { ok: true, newPath: oldPath };
       }
 

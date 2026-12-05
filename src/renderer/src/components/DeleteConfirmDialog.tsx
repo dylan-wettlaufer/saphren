@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { splitRelativePath } from "@shared/quick-switcher";
 import type { DeleteConfirmGuard } from "../types";
 
 interface DeleteConfirmDialogProps {
@@ -6,11 +7,6 @@ interface DeleteConfirmDialogProps {
   busy: boolean;
   onCancel: () => void;
   onConfirm: (options: { dontAskAgain: boolean }) => void;
-}
-
-function getEntryBaseName(relPath: string): string {
-  const slashIndex = relPath.lastIndexOf("/");
-  return slashIndex === -1 ? relPath : relPath.slice(slashIndex + 1);
 }
 
 export function DeleteConfirmDialog({
@@ -39,7 +35,7 @@ export function DeleteConfirmDialog({
   }, [busy, onCancel]);
 
   const { impact, isClean } = guard;
-  const entryName = getEntryBaseName(impact.path);
+  const entryName = splitRelativePath(impact.path).fileName;
   const isFolder = impact.kind === "folder";
   const proposalCount = impact.affectedProposals.length;
   const proposalLabel =
