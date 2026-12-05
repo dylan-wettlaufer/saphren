@@ -1,10 +1,10 @@
 import { randomUUID } from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { writeFileAtomically } from "./atomic-file";
+import { getErrnoCode } from "./errno";
 import { WorkspaceError } from "./error";
 import { Workspace } from "./workspace";
-
-let registryTempCounter = 0;
 
 /** Schema version written to `workspaces.json`. */
 export const WORKSPACE_REGISTRY_VERSION = 1 as const;
@@ -16,7 +16,7 @@ export const DEFAULT_WORKSPACE_NAME = "Personal";
 export const WELCOME_FILE_NAME = "Welcome.md";
 
 /** Starter Markdown content written to `Welcome.md` on initial first-launch bootstrap. */
-export const WELCOME_FILE_CONTENT = `# Welcome to Saphren
+const WELCOME_FILE_CONTENT = `# Welcome to Saphren
 
 Saphren is your local-first Markdown workspace for writing alongside AI agents.
 
@@ -106,14 +106,6 @@ export interface WorkspaceRegistryOptions {
 
 const INVALID_WORKSPACE_NAME_CHARS = /[<>:"|?*\0-\x1f]/;
 
-function getErrnoCode(err: unknown): string | undefined {
-  if (typeof err === "object" && err !== null && "code" in err) {
-    const code = (err as { code?: unknown }).code;
-    return typeof code === "string" ? code : undefined;
-  }
-  return undefined;
-}
-
 function stripTrailingSeparators(targetPath: string): string {
   const root = path.parse(targetPath).root;
   let current = targetPath;
@@ -127,7 +119,7 @@ function stripTrailingSeparators(targetPath: string): string {
  * Normalizes a workspace directory path by resolving it, canonicalizing symlinks
  * via `fs.realpathSync` when the path exists on disk, and stripping trailing slashes.
  */
-export function normalizeWorkspacePath(rawPath: string): string {
+function normalizeWorkspacePath(rawPath: string): string {
   const resolved = path.resolve(rawPath);
   try {
     return stripTrailingSeparators(fs.realpathSync(resolved));
@@ -139,7 +131,7 @@ export function normalizeWorkspacePath(rawPath: string): string {
 /**
  * Returns a comparison key for workspace paths (case-insensitive on macOS and Windows).
  */
-export function workspacePathComparisonKey(
+function workspacePathComparisonKey(
   rawPath: string,
   platform: NodeJS.Platform = process.platform,
 ): string {
@@ -269,73 +261,7 @@ function parseRegistryFile(raw: string): WorkspaceRegistryFile | null {
 }
 
 function writeFileAtomicallyInDir(targetFilePath: string, content: string): void {
-  const parent = path.dirname(targetFilePath);
-  const baseName = path.basename(targetFilePath);
-  try {
-    fs.mkdirSync(parent, { recursive: true });
-  } catch (err) {
-    throw WorkspaceError.io(parent, err);
-  }
-
-  const pid = process.pid;
-  let tmpPath: string;
-  let fd: number;
-
-  for (;;) {
-    const seq = registryTempCounter;
-    registryTempCounter += 1;
-    // Temp file lives in the same directory so rename never crosses devices (EXDEV).
-    const candidate = path.join(parent, `${baseName}.tmp-${pid}-${seq}`);
-    try {
-      fd = fs.openSync(candidate, "wx");
-      tmpPath = candidate;
-      break;
-    } catch (err) {
-      if (getErrnoCode(err) === "EEXIST") {
-        continue;
-      }
-      throw WorkspaceError.io(candidate, err);
-    }
-  }
-
-  try {
-    fs.writeFileSync(fd, content, "utf8");
-    fs.fsyncSync(fd);
-  } catch (err) {
-    try {
-      fs.closeSync(fd);
-    } catch {
-      // Ignore close errors during cleanup.
-    }
-    try {
-      fs.unlinkSync(tmpPath);
-    } catch {
-      // Ignore cleanup errors.
-    }
-    throw WorkspaceError.io(tmpPath, err);
-  }
-
-  try {
-    fs.closeSync(fd);
-  } catch (err) {
-    try {
-      fs.unlinkSync(tmpPath);
-    } catch {
-      // Ignore cleanup errors.
-    }
-    throw WorkspaceError.io(tmpPath, err);
-  }
-
-  try {
-    fs.renameSync(tmpPath, targetFilePath);
-  } catch (err) {
-    try {
-      fs.unlinkSync(tmpPath);
-    } catch {
-      // Ignore cleanup errors.
-    }
-    throw WorkspaceError.io(targetFilePath, err);
-  }
+  writeFileAtomically(targetFilePath, content, { mapError: WorkspaceError.io });
 }
 
 interface LoadedRegistryState {

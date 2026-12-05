@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
 import * as fs from "node:fs";
-import { writeFileAtomically } from "./atomic-file";
+import { getErrnoCode, writeFileAtomically } from "@core/index";
 
 /** Default local loopback host for the Saphren MCP server. */
 export const DEFAULT_BIND_HOST = "127.0.0.1";
@@ -34,14 +34,6 @@ export interface McpConfigStoreOptions {
 /** Generates a cryptographically random 256-bit (64-char hex) Bearer token. */
 export function generateMcpToken(): string {
   return randomBytes(32).toString("hex");
-}
-
-function getErrnoCode(err: unknown): string | undefined {
-  if (typeof err === "object" && err !== null && "code" in err) {
-    const code = (err as { code?: unknown }).code;
-    return typeof code === "string" ? code : undefined;
-  }
-  return undefined;
 }
 
 function isValidPort(value: unknown): value is number {
@@ -193,6 +185,8 @@ export class McpConfigStore {
   }
 
   private persist(config: McpConfig): void {
-    writeFileAtomically(this.configFilePath, `${JSON.stringify(config, null, 2)}\n`, MCP_FILE_MODE);
+    writeFileAtomically(this.configFilePath, `${JSON.stringify(config, null, 2)}\n`, {
+      mode: MCP_FILE_MODE,
+    });
   }
 }

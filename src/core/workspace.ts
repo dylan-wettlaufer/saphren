@@ -1,5 +1,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { writeFileAtomically } from "./atomic-file";
+import { getErrnoCode } from "./errno";
 import { WorkspaceError } from "./error";
 import { hashContent } from "./hash";
 import * as sandbox from "./sandbox";
@@ -100,14 +102,6 @@ export interface ResolvedDeleteTarget {
   readonly canonicalPath: string;
   /** In-workspace OS entry path (preserves symlink entries rather than trashing their targets). */
   readonly targetPath: string;
-}
-
-function getErrnoCode(err: unknown): string | undefined {
-  if (typeof err === "object" && err !== null && "code" in err) {
-    const code = (err as { code?: unknown }).code;
-    return typeof code === "string" ? code : undefined;
-  }
-  return undefined;
 }
 
 export function matchContentLines(
@@ -327,7 +321,13 @@ export class Workspace {
     }
     const finalPath = path.join(canonicalParent, fileName);
 
-    writeFileAtomically(canonicalParent, finalPath, content);
+    writeFileAtomically(finalPath, content, {
+      parentDir: canonicalParent,
+      createParentDir: false,
+      // Leading dot keeps temporary files invisible to `.md` listing and watchers.
+      tempPrefix: ".saphren-tmp",
+      mapError: WorkspaceError.io,
+    });
   }
 
   /**
@@ -1012,67 +1012,5 @@ function reserveTempSiblingPath(parent: string, prefix: string): string {
       }
       throw WorkspaceError.io(candidate, err);
     }
-  }
-}
-
-function writeFileAtomically(parent: string, target: string, content: string): void {
-  const pid = process.pid;
-  let tmpPath: string;
-  let fd: number;
-
-  for (;;) {
-    const seq = tempFileCounter;
-    tempFileCounter += 1;
-    // Leading dot keeps temporary files invisible to `.md` listing and watchers.
-    const candidate = path.join(parent, `.saphren-tmp-${pid}-${seq}`);
-    try {
-      fd = fs.openSync(candidate, "wx");
-      tmpPath = candidate;
-      break;
-    } catch (err) {
-      if (getErrnoCode(err) === "EEXIST") {
-        continue;
-      }
-      throw WorkspaceError.io(candidate, err);
-    }
-  }
-
-  try {
-    fs.writeFileSync(fd, content, "utf8");
-    fs.fsyncSync(fd);
-  } catch (err) {
-    try {
-      fs.closeSync(fd);
-    } catch {
-      // Ignore close errors while cleaning up.
-    }
-    try {
-      fs.unlinkSync(tmpPath);
-    } catch {
-      // Ignore cleanup errors.
-    }
-    throw WorkspaceError.io(tmpPath, err);
-  }
-
-  try {
-    fs.closeSync(fd);
-  } catch (err) {
-    try {
-      fs.unlinkSync(tmpPath);
-    } catch {
-      // Ignore cleanup errors.
-    }
-    throw WorkspaceError.io(tmpPath, err);
-  }
-
-  try {
-    fs.renameSync(tmpPath, target);
-  } catch (err) {
-    try {
-      fs.unlinkSync(tmpPath);
-    } catch {
-      // Ignore cleanup errors.
-    }
-    throw WorkspaceError.io(target, err);
   }
 }

@@ -4,17 +4,14 @@ import type { AddressInfo } from "node:net";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { isInitializeRequest } from "@modelcontextprotocol/sdk/types.js";
-import { CORE_VERSION, type PendingChange } from "@core/index";
+import { CORE_VERSION, getErrnoCode, type PendingChange } from "@core/index";
 import {
-  DEFAULT_BIND_ADDR,
   DEFAULT_BIND_HOST,
   DEFAULT_BIND_PORT,
   generateMcpToken,
   MCP_PATH,
 } from "./config-store";
 import { registerSaphrenTools, type WorkspaceStateGetter } from "./tools";
-
-export { DEFAULT_BIND_ADDR, DEFAULT_BIND_HOST, DEFAULT_BIND_PORT, MCP_PATH };
 
 const MAX_REQUEST_BODY_BYTES = 4 * 1024 * 1024;
 const BEARER_PREFIX = "bearer ";
@@ -76,14 +73,6 @@ class PayloadTooLargeError extends Error {
     super("Request body exceeds maximum allowed size");
     this.name = "PayloadTooLargeError";
   }
-}
-
-function getErrnoCode(err: unknown): string | undefined {
-  if (typeof err === "object" && err !== null && "code" in err) {
-    const code = (err as { code?: unknown }).code;
-    return typeof code === "string" ? code : undefined;
-  }
-  return undefined;
 }
 
 function isAllowedHost(hostHeader: string | string[] | undefined, boundPort: number): boolean {

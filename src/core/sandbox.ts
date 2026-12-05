@@ -1,16 +1,9 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { getErrnoCode } from "./errno";
 import { WorkspaceError } from "./error";
 
 const MAX_SYMLINK_HOPS = 16;
-
-function getErrnoCode(err: unknown): string | undefined {
-  if (typeof err === "object" && err !== null && "code" in err) {
-    const code = (err as { code?: unknown }).code;
-    return typeof code === "string" ? code : undefined;
-  }
-  return undefined;
-}
 
 /** Returns true if `target` is equal to `root` or strictly nested inside `root`. */
 export function isInsideRoot(root: string, target: string): boolean {
