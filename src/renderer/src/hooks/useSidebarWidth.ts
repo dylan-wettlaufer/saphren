@@ -8,9 +8,9 @@ import {
   type RefObject,
 } from "react";
 
-export const DEFAULT_SIDEBAR_WIDTH = 248;
-export const MIN_SIDEBAR_WIDTH = 180;
-export const MAX_SIDEBAR_WIDTH = 480;
+const DEFAULT_SIDEBAR_WIDTH = 248;
+const MIN_SIDEBAR_WIDTH = 180;
+const MAX_SIDEBAR_WIDTH = 480;
 
 const MIN_MAIN_WIDTH = 320;
 const KEYBOARD_STEP = 16;
