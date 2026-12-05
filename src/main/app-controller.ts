@@ -3,7 +3,6 @@ import {
   computeMovedRelativePath,
   computeRenamedFolderRelativePath,
   computeRenamedRelativePath,
-  CORE_VERSION,
   isSameWorkspacePath,
   WorkspaceError,
   WorkspaceRegistry,
@@ -14,7 +13,6 @@ import {
   type WorkspaceWatcherOptions,
 } from "@core/index";
 import {
-  DEFAULT_BIND_ADDR,
   DEFAULT_BIND_HOST,
   DEFAULT_BIND_PORT,
   detectMcpAgents,
@@ -33,7 +31,6 @@ import {
   type AcceptAllProposalsResult,
   type AcceptProposalOptions,
   type AcceptProposalResult,
-  type AppInfo,
   type BootstrapWorkspaceResult,
   type CloseActiveFileOptions,
   type CreateFileOptions,
@@ -189,14 +186,6 @@ export class AppController {
     this.createMcpServerFn = options.createMcpServer ?? ((opts) => new SaphrenMcpServer(opts));
     this.agentEnvironment = options.agentEnvironment;
     this.onWatcherError = options.onWatcherError;
-  }
-
-  /** Returns basic runtime metadata for the renderer. */
-  getAppInfo(): AppInfo {
-    return {
-      coreVersion: CORE_VERSION,
-      mcpDefaultAddr: `http://${DEFAULT_BIND_ADDR}${MCP_PATH}`,
-    };
   }
 
   /** Returns the currently active `WorkspaceState`, or `null` if no folder is open. */
@@ -615,14 +604,6 @@ export class AppController {
       throw new Error("WorkspaceRegistry is not configured");
     }
     return this.registry;
-  }
-
-  /** Lists all `.md` files in the active workspace, or `[]` when no folder is open. */
-  listFiles(): string[] {
-    if (!this.workspaceState) {
-      return [];
-    }
-    return this.workspaceState.listFiles();
   }
 
   /** Opens a Markdown file into the active in-memory buffer. */

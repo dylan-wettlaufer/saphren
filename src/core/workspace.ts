@@ -3,7 +3,6 @@ import * as path from "node:path";
 import { writeFileAtomically } from "./atomic-file";
 import { getErrnoCode } from "./errno";
 import { WorkspaceError } from "./error";
-import { hashContent } from "./hash";
 import * as sandbox from "./sandbox";
 
 let tempFileCounter = 0;
@@ -262,11 +261,6 @@ export class Workspace {
     } catch (err) {
       throw WorkspaceError.io(canonical, err);
     }
-  }
-
-  /** Computes the SHA-256 hex digest of a `.md` file on disk inside the workspace sandbox. */
-  hashFile(relPath: string): string {
-    return hashContent(this.readFile(relPath));
   }
 
   /**

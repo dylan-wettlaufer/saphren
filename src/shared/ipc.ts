@@ -26,18 +26,14 @@ export type {
 
 /** Typed IPC channel names shared across main, preload, and renderer. */
 export const IPC_CHANNELS = {
-  GET_APP_INFO: "saphren:get-app-info",
-
   WORKSPACE_BOOTSTRAP: "workspace:bootstrap",
   WORKSPACE_LIST: "workspace:list",
   WORKSPACE_CREATE: "workspace:create",
   WORKSPACE_SWITCH: "workspace:switch",
   WORKSPACE_REMOVE: "workspace:remove",
   WORKSPACE_PICK_FOLDER: "workspace:pick-folder",
-  WORKSPACE_OPEN_FOLDER: "workspace:open-folder",
   WORKSPACE_OPEN_FOLDER_PATH: "workspace:open-folder-path",
   WORKSPACE_REVEAL: "workspace:reveal",
-  WORKSPACE_LIST_FILES: "workspace:list-files",
 
   FILE_OPEN: "file:open",
   FILE_CLOSE: "file:close",
@@ -78,12 +74,6 @@ export const IPC_CHANNELS = {
   EVENT_PROPOSALS_UPDATED: "proposals:updated",
   EVENT_MCP_STATUS_CHANGED: "mcp:status-changed",
 } as const;
-
-/** Runtime metadata returned by the main process. */
-export interface AppInfo {
-  readonly coreVersion: string;
-  readonly mcpDefaultAddr: string;
-}
 
 /** Distinguishes Saphren-managed workspaces from opened external folders. */
 type WorkspaceKind = "managed" | "folder";
@@ -343,7 +333,6 @@ export type Unsubscribe = () => void;
 
 /** Typed API exposed to the renderer on `window.saphren`. */
 export interface SaphrenApi {
-  getAppInfo: () => Promise<AppInfo>;
   workspace: {
     bootstrap: () => Promise<BootstrapWorkspaceResult>;
     list: () => Promise<WorkspaceRegistrySnapshot>;
@@ -351,10 +340,8 @@ export interface SaphrenApi {
     switch: (id: string) => Promise<WorkspaceSnapshot>;
     remove: (id: string) => Promise<RemoveWorkspaceResult>;
     pickFolder: () => Promise<string | null>;
-    openFolder: () => Promise<WorkspaceSnapshot | null>;
     openFolderPath: (folderPath: string) => Promise<WorkspaceSnapshot>;
     reveal: (id: string) => Promise<boolean>;
-    listFiles: () => Promise<string[]>;
   };
   file: {
     open: (path: string, options?: OpenFileOptions) => Promise<OpenFileBuffer>;

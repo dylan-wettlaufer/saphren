@@ -40,11 +40,7 @@ async function pickFolder(): Promise<string | null> {
     ? await dialog.showOpenDialog(owner, options)
     : await dialog.showOpenDialog(options);
 
-  if (result.canceled || result.filePaths.length === 0) {
-    return null;
-  }
-
-  return result.filePaths[0] ?? null;
+  return result.canceled ? null : (result.filePaths[0] ?? null);
 }
 
 let controller: AppController | null = null;
@@ -75,8 +71,6 @@ function createAppController(): AppController {
 }
 
 function registerIpcHandlers(appController: AppController): void {
-  ipcMain.handle(IPC_CHANNELS.GET_APP_INFO, () => appController.getAppInfo());
-
   ipcMain.handle(IPC_CHANNELS.WORKSPACE_BOOTSTRAP, () => appController.bootstrapWorkspace());
   ipcMain.handle(IPC_CHANNELS.WORKSPACE_LIST, () => appController.listWorkspaces());
   ipcMain.handle(IPC_CHANNELS.WORKSPACE_CREATE, (_event, input: CreateWorkspaceInput) =>
@@ -89,14 +83,12 @@ function registerIpcHandlers(appController: AppController): void {
     appController.removeWorkspace(id),
   );
   ipcMain.handle(IPC_CHANNELS.WORKSPACE_PICK_FOLDER, () => appController.pickFolder());
-  ipcMain.handle(IPC_CHANNELS.WORKSPACE_OPEN_FOLDER, () => appController.openFolder());
   ipcMain.handle(IPC_CHANNELS.WORKSPACE_OPEN_FOLDER_PATH, (_event, folderPath: string) =>
     appController.openFolderPath(folderPath),
   );
   ipcMain.handle(IPC_CHANNELS.WORKSPACE_REVEAL, (_event, id: string) =>
     appController.revealWorkspace(id),
   );
-  ipcMain.handle(IPC_CHANNELS.WORKSPACE_LIST_FILES, () => appController.listFiles());
 
   ipcMain.handle(
     IPC_CHANNELS.FILE_OPEN,

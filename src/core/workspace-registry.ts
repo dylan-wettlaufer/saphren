@@ -402,16 +402,6 @@ export class WorkspaceRegistry {
     return this.toListItem(entry);
   }
 
-  /** Looks up an existing registered workspace matching `rawPath` (symlink & case-normalized). */
-  findByPath(rawPath: string): WorkspaceListItem | null {
-    this.syncFromDiskIfLoadedNeeded();
-    const key = workspacePathComparisonKey(rawPath, this.platform);
-    const entry = this.state.workspaces.find(
-      (item) => workspacePathComparisonKey(item.path, this.platform) === key,
-    );
-    return entry ? this.toListItem(entry) : null;
-  }
-
   /**
    * Creates a new empty Saphren-managed workspace directory under `parentDir`
    * (defaulting to `defaultWorkspacesDir`), registers it, and marks it active.
@@ -508,7 +498,6 @@ export class WorkspaceRegistry {
   registerFolder(folderPath: string): RegisterFolderResult {
     this.syncFromDiskIfLoadedNeeded();
 
-    // Validate the directory exists and canonicalize symlinks via Workspace.open.
     const opened = Workspace.open(folderPath);
     const canonicalPath = normalizeWorkspacePath(opened.root);
     const targetKey = workspacePathComparisonKey(canonicalPath, this.platform);
@@ -715,7 +704,6 @@ export class WorkspaceRegistry {
     const canonicalTarget = normalizeWorkspacePath(defaultTarget);
     let openInitialFile: string | null = null;
 
-    // Seed Welcome.md only when the default workspace was newly created or is completely empty.
     const isEmptyDir = createdNewDir || this.isDirectoryEmpty(canonicalTarget);
     if (isEmptyDir) {
       const welcomePath = path.join(canonicalTarget, WELCOME_FILE_NAME);
@@ -870,7 +858,7 @@ export class WorkspaceRegistry {
       return null;
     }
     candidates.sort((a, b) => b.lastOpenedAt.localeCompare(a.lastOpenedAt));
-    return candidates[0] ?? null;
+    return candidates[0]!;
   }
 
   private isDirectoryEmpty(dirPath: string): boolean {

@@ -821,14 +821,6 @@ export class WorkspaceState {
   }
 
   /**
-   * Computes the current SHA-256 hex digest of a `.md` file, reflecting the
-   * live in-memory buffer when `relPath` is the currently active file.
-   */
-  hashFile(relPath: string): string {
-    return this.readFile(relPath).contentHash;
-  }
-
-  /**
    * Performs a case-insensitive substring search across `.md` files, substituting
    * the live in-memory buffer for the currently open file.
    */

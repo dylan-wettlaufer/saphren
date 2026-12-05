@@ -48,7 +48,6 @@ describe("WorkspaceState", () => {
       isDirty: false,
       hasExternalConflict: false,
     });
-    expect(state.workspace.hashFile("notes.md")).toBe(initialHash);
 
     // Edit makes buffer dirty without writing to disk.
     const edited = state.updateBuffer("notes.md", "# Initial\nUnsaved line\n");
@@ -322,16 +321,19 @@ describe("WorkspaceState", () => {
     state.openFile("a.md");
     state.updateBuffer("a.md", "alpha LIVE buffer\nonly in memory");
 
-    // readFile and hashFile return live buffer for active file, disk for others.
+    // readFile returns live buffer for active file, disk for others.
     expect(state.readFile("a.md")).toEqual({
       path: "a.md",
       content: "alpha LIVE buffer\nonly in memory",
       contentHash: hashContent("alpha LIVE buffer\nonly in memory"),
       isDirty: true,
     });
-    expect(state.hashFile("a.md")).toBe(hashContent("alpha LIVE buffer\nonly in memory"));
-    expect(state.readFile("b.md").isDirty).toBe(false);
-    expect(state.hashFile("b.md")).toBe(hashContent("beta disk line\nshared keyword"));
+    expect(state.readFile("b.md")).toEqual({
+      path: "b.md",
+      content: "beta disk line\nshared keyword",
+      contentHash: hashContent("beta disk line\nshared keyword"),
+      isDirty: false,
+    });
 
     // searchFiles finds text added only in memory and omits text removed from the live buffer.
     expect(state.searchFiles("live buffer")).toEqual([

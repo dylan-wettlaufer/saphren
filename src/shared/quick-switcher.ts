@@ -82,7 +82,6 @@ function isWordBoundary(target: string, index: number): boolean {
   if (isSeparator(prev)) {
     return true;
   }
-  // CamelCase boundary: lowercase followed by uppercase.
   return prev >= "a" && prev <= "z" && curr >= "A" && curr <= "Z";
 }
 
@@ -107,7 +106,6 @@ function matchSubsequence(
   const lowerTarget = target.toLowerCase();
   const lowerQuery = query.toLowerCase();
 
-  // Fast reject when `query` is not a subsequence of `target`.
   let scan = 0;
   for (let i = 0; i < tLen && scan < qLen; i += 1) {
     if (lowerTarget[i] === lowerQuery[scan]) {

@@ -8,7 +8,7 @@
 export { writeFileAtomically } from "./atomic-file";
 export { getErrnoCode } from "./errno";
 export { WorkspaceError } from "./error";
-export { hasContentChanged, hashContent } from "./hash";
+export { hashContent } from "./hash";
 export {
   computeMovedFolderRelativePath,
   computeMovedRelativePath,

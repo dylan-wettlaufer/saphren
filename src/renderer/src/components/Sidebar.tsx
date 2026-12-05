@@ -454,13 +454,9 @@ export function Sidebar({
   ) => {
     event.preventDefault();
     event.stopPropagation();
-    const api = window.saphren;
-    if (!api) {
-      return;
-    }
     setContextMenuTargetPath(relPath);
     try {
-      const action = await api.entry.showContextMenu(relPath, kind);
+      const action = await window.saphren.entry.showContextMenu(relPath, kind);
       setContextMenuTargetPath(null);
       if (!action) {
         return;
