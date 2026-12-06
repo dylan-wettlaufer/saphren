@@ -8,6 +8,7 @@ import type {
   AcceptProposalResult,
   CloseActiveFileOptions,
   ConflictedProposalResult,
+  DeleteEntryKind,
   DiffLine,
   OpenFileBuffer,
   OpenFileOptions,
@@ -24,7 +25,6 @@ import {
   matchContentLines,
   Workspace,
   type CreateWorkspaceFolderResult,
-  type DeleteEntryKind,
   type SearchMatch,
   type WorkspaceTree,
 } from "./workspace";

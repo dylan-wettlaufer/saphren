@@ -96,7 +96,7 @@ function StepBadge({
 }) {
   if (state === "complete") {
     return (
-      <span className="flex size-5.5 shrink-0 items-center justify-center rounded-full bg-accent text-[#141414]">
+      <span className="flex size-5.5 shrink-0 items-center justify-center rounded-full bg-accent text-accent-ink">
         <svg width="12" height="12" viewBox="0 0 16 16" fill="none" aria-hidden="true">
           <path
             d="M3.5 8.5 6.5 11.5 12.5 4.5"
@@ -114,8 +114,8 @@ function StepBadge({
     <span
       className={
         state === "warning"
-          ? "flex size-5.5 shrink-0 items-center justify-center rounded-full bg-conflict text-[12px] font-semibold text-[#171717]"
-          : "flex size-5.5 shrink-0 items-center justify-center rounded-full bg-white/60 text-[12px] font-semibold text-[#1b1b1b]"
+          ? "flex size-5.5 shrink-0 items-center justify-center rounded-full bg-conflict text-[12px] font-semibold text-accent-ink"
+          : "flex size-5.5 shrink-0 items-center justify-center rounded-full bg-text-secondary text-[12px] font-semibold text-surface"
       }
     >
       {step}
@@ -338,7 +338,7 @@ export function ConnectAgentModal({
       }}
       className="fixed inset-0 z-40 flex items-center justify-center bg-surface-scrim p-4"
     >
-      <div className="flex max-h-[86vh] w-full max-w-[780px] flex-col overflow-hidden rounded-xl border border-white/[0.09] bg-[#212121] shadow-2xl">
+      <div className="flex max-h-[86vh] w-full max-w-[780px] flex-col overflow-hidden rounded-xl border border-border-control bg-surface-elevated shadow-2xl">
         {/* Header */}
         <div className="flex shrink-0 items-center justify-between gap-4 border-b border-white/[0.08] px-5 py-3.5">
           <h2 id="connect-agent-title" className="text-[16px]/6 font-medium text-text-primary">
@@ -887,7 +887,7 @@ export function ConnectAgentModal({
           <button
             type="button"
             onClick={onClose}
-            className="h-8.5 rounded-[8px] bg-[#ececec] px-4 text-[13px]/4 font-medium text-[#171717] transition-colors duration-150 hover:bg-white"
+            className="h-8.5 rounded-[8px] bg-text-primary px-4 text-[13px]/4 font-medium text-surface transition-colors duration-150 hover:bg-white"
           >
             Done
           </button>

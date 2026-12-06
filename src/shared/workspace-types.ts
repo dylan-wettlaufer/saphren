@@ -105,3 +105,69 @@ export interface AcceptAllProposalsResult {
   readonly accepted: readonly AcceptedProposalResult[];
   readonly conflicted: readonly ConflictedProposalResult[];
 }
+
+/** Distinguishes Saphren-managed workspaces from arbitrary opened local folders. */
+export type WorkspaceKind = "managed" | "folder";
+
+/** Persisted workspace entry stored in `workspaces.json`. */
+export interface WorkspaceEntry {
+  readonly id: string;
+  readonly name: string;
+  readonly path: string;
+  readonly kind: WorkspaceKind;
+  readonly createdAt: string;
+  readonly lastOpenedAt: string;
+}
+
+/** Workspace entry augmented with live on-disk directory existence status. */
+export interface WorkspaceListItem extends WorkspaceEntry {
+  readonly exists: boolean;
+}
+
+/** Snapshot of all registered workspaces and current selection metadata. */
+export interface WorkspaceRegistrySnapshot {
+  readonly workspaces: readonly WorkspaceListItem[];
+  readonly activeWorkspaceId: string | null;
+  readonly defaultWorkspacesDir: string;
+}
+
+/** Kind of workspace tree entry targeted for deletion or OS actions. */
+export type DeleteEntryKind = "file" | "folder";
+
+/** Supported installable MCP client agent IDs. */
+export type McpInstallableAgentId =
+  | "claude-code"
+  | "cursor"
+  | "codex"
+  | "vscode"
+  | "antigravity";
+
+/** Manual installation snippet metadata for a supported agent. */
+export interface McpAgentManualConfig {
+  readonly format: "json" | "toml";
+  readonly configPathDisplay: string;
+  readonly configSnippet: string;
+  readonly cliCommand: string | null;
+}
+
+/** Detection and config-sync state for one supported MCP client agent. */
+export interface McpAgentStatus {
+  readonly id: McpInstallableAgentId;
+  readonly name: string;
+  readonly installed: boolean;
+  readonly configured: boolean;
+  readonly upToDate: boolean;
+  readonly stale: boolean;
+  readonly format: "json" | "toml";
+  readonly configPathDisplay: string;
+  readonly configError: string | null;
+  readonly manual: McpAgentManualConfig;
+}
+
+/** Full agent detection snapshot returned to the main controller and UI. */
+export interface McpAgentsSnapshot {
+  readonly url: string | null;
+  readonly token: string | null;
+  readonly genericJsonConfig: string | null;
+  readonly agents: readonly McpAgentStatus[];
+}

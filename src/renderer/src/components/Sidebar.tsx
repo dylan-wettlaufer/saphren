@@ -4,6 +4,7 @@ import PencilEdit02Icon from "@hugeicons/core-free-icons/PencilEdit02Icon";
 import Search01Icon from "@hugeicons/core-free-icons/Search01Icon";
 import { HugeiconsIcon } from "@hugeicons/react";
 import type { DeleteEntryKind, McpStatus, PendingChange, WorkspaceListItem } from "@shared/ipc";
+import { splitRelativePath } from "@shared/quick-switcher";
 import type { SidebarResizeState } from "../hooks/useSidebarWidth";
 import type {
   MoveEntryOutcome,
@@ -60,25 +61,6 @@ interface SidebarProps {
   onError: (err: unknown) => void;
 }
 
-function collectAllFolderPaths(nodes: readonly FileTreeNode[], out: Set<string>): void {
-  for (const node of nodes) {
-    if (node.kind === "folder") {
-      out.add(node.path);
-      collectAllFolderPaths(node.children, out);
-    }
-  }
-}
-
-function getBaseName(relPath: string): string {
-  const slashIndex = relPath.lastIndexOf("/");
-  return slashIndex === -1 ? relPath : relPath.slice(slashIndex + 1);
-}
-
-function getParentDir(relPath: string): string {
-  const slashIndex = relPath.lastIndexOf("/");
-  return slashIndex === -1 ? "" : relPath.slice(0, slashIndex);
-}
-
 function hasEntryCollision(
   destParentDir: string,
   entryName: string,
@@ -87,15 +69,14 @@ function hasEntryCollision(
 ): boolean {
   const needleLower = entryName.toLowerCase();
   for (const filePath of files) {
-    if (getParentDir(filePath) === destParentDir && getBaseName(filePath).toLowerCase() === needleLower) {
+    const { fileName, parentDir } = splitRelativePath(filePath);
+    if (parentDir === destParentDir && fileName.toLowerCase() === needleLower) {
       return true;
     }
   }
   for (const folderPath of folders) {
-    if (
-      getParentDir(folderPath) === destParentDir &&
-      getBaseName(folderPath).toLowerCase() === needleLower
-    ) {
+    const { fileName, parentDir } = splitRelativePath(folderPath);
+    if (parentDir === destParentDir && fileName.toLowerCase() === needleLower) {
       return true;
     }
   }
@@ -108,7 +89,8 @@ function canDropTreeItem(
   files: readonly string[],
   folders: readonly string[],
 ): boolean {
-  if (getParentDir(dragged.path) === destParentDir) {
+  const { fileName, parentDir } = splitRelativePath(dragged.path);
+  if (parentDir === destParentDir) {
     return false;
   }
   if (
@@ -117,7 +99,7 @@ function canDropTreeItem(
   ) {
     return false;
   }
-  if (hasEntryCollision(destParentDir, getBaseName(dragged.path), files, folders)) {
+  if (hasEntryCollision(destParentDir, fileName, files, folders)) {
     return false;
   }
   return true;
@@ -165,13 +147,9 @@ export function Sidebar({
   onRemoveWorkspace,
   onError,
 }: SidebarProps) {
-  const isMac = useMemo(() => isMacPlatform(), []);
+  const isMac = isMacPlatform();
   const tree = useMemo(() => buildFileTree(files, folders), [files, folders]);
-  const [expandedFolders, setExpandedFolders] = useState<Set<string>>(() => {
-    const initial = new Set<string>();
-    collectAllFolderPaths(tree, initial);
-    return initial;
-  });
+  const [expandedFolders, setExpandedFolders] = useState<Set<string>>(() => new Set(folders));
   const [renamingEntry, setRenamingEntry] = useState<RenamingTreeEntry | null>(null);
   const [renameDraft, setRenameDraft] = useState("");
   const [renameError, setRenameError] = useState<string | null>(null);
@@ -340,7 +318,7 @@ export function Sidebar({
     }
 
     const { kind, path: oldPath } = renamingEntry;
-    const currentName = getBaseName(oldPath);
+    const currentName = splitRelativePath(oldPath).fileName;
     const trimmed = renameDraft.trim();
 
     if (trimmed.length === 0) {
@@ -425,7 +403,7 @@ export function Sidebar({
     if (createdPath) {
       expandAncestors(createdPath);
       onSelectFolder(createdPath);
-      startEntryRename("folder", createdPath, getBaseName(createdPath));
+      startEntryRename("folder", createdPath, splitRelativePath(createdPath).fileName);
     }
   };
 
@@ -574,7 +552,7 @@ export function Sidebar({
     if (!dragged) {
       return;
     }
-    if (getParentDir(dragged.path) === destParentDir) {
+    if (splitRelativePath(dragged.path).parentDir === destParentDir) {
       return;
     }
     if (
@@ -768,7 +746,7 @@ export function Sidebar({
       const hasPending = proposalsByPath.has(node.path);
       const hasConflict = conflictedPaths.has(node.path);
       const paddingLeft = 26 + depth * 12;
-      const fileParentDir = getParentDir(node.path);
+      const fileParentDir = splitRelativePath(node.path).parentDir;
 
       if (isRenamingFile) {
         return (

@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { splitRelativePath } from "@shared/quick-switcher";
 import type { EditorMode } from "../types";
 
 export interface RenameOutcome {
@@ -17,19 +18,6 @@ interface InlineFileTitleProps {
   readonly onFocusEditor: () => void;
 }
 
-function getFileStem(filePath: string): string {
-  const slashIndex = filePath.lastIndexOf("/");
-  const fileName = slashIndex === -1 ? filePath : filePath.slice(slashIndex + 1);
-  return fileName.replace(/\.md$/i, "");
-}
-
-function getFileExtension(filePath: string): string {
-  const slashIndex = filePath.lastIndexOf("/");
-  const fileName = slashIndex === -1 ? filePath : filePath.slice(slashIndex + 1);
-  const match = fileName.match(/\.md$/i);
-  return match ? match[0] : ".md";
-}
-
 export function InlineFileTitle({
   filePath,
   documentId,
@@ -40,8 +28,9 @@ export function InlineFileTitle({
   onRename,
   onFocusEditor,
 }: InlineFileTitleProps) {
-  const currentStem = getFileStem(filePath);
-  const currentExt = getFileExtension(filePath);
+  const currentFileName = splitRelativePath(filePath).fileName;
+  const currentStem = currentFileName.replace(/\.md$/i, "");
+  const currentExt = currentFileName.match(/\.md$/i)?.[0] ?? ".md";
 
   const [draft, setDraft] = useState(currentStem);
   const [inlineError, setInlineError] = useState<string | null>(null);

@@ -1,6 +1,8 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
+import type { DeleteEntryKind } from "@shared/workspace-types";
 import { writeFileAtomically } from "./atomic-file";
+import { splitLines } from "./diff";
 import { getErrnoCode } from "./errno";
 import { WorkspaceError } from "./error";
 import * as sandbox from "./sandbox";
@@ -90,9 +92,6 @@ export interface MoveWorkspaceFolderResult {
   readonly changed: boolean;
 }
 
-/** Kind of workspace tree entry targeted for deletion. */
-export type DeleteEntryKind = "file" | "folder";
-
 /** Validated, sandboxed filesystem target ready to be sent to the OS trash. */
 export interface ResolvedDeleteTarget {
   /** Forward-slash path relative to the workspace root. */
@@ -120,18 +119,6 @@ export function matchContentLines(
       });
     }
   }
-}
-
-function splitLines(content: string): string[] {
-  if (content.length === 0) {
-    return [];
-  }
-  const normalized = content.endsWith("\r\n")
-    ? content.slice(0, -2)
-    : content.endsWith("\n")
-      ? content.slice(0, -1)
-      : content;
-  return normalized.split(/\r?\n/);
 }
 
 /** A sandboxed local Markdown workspace rooted at a canonical directory. */

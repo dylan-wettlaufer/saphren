@@ -1,13 +1,20 @@
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { writeFileAtomically } from "@core/index";
+import { getErrnoCode, writeFileAtomically } from "@core/index";
+import type {
+  McpAgentManualConfig,
+  McpAgentStatus,
+  McpAgentsSnapshot,
+  McpInstallableAgentId,
+} from "@shared/workspace-types";
 import { formatCodexMcpSnippet, inspectCodexMcpConfig, upsertCodexMcpConfig } from "./codex-toml";
+import { DEFAULT_BIND_ADDR, MCP_PATH } from "./config-store";
 
 const CONFIG_FILE_MODE = 0o600;
 
 /** Ordered list of MCP client agents supported by Saphren's one-click installers. */
-export const INSTALLABLE_MCP_AGENT_IDS = [
+export const INSTALLABLE_MCP_AGENT_IDS: readonly McpInstallableAgentId[] = [
   "claude-code",
   "cursor",
   "codex",
@@ -16,7 +23,7 @@ export const INSTALLABLE_MCP_AGENT_IDS = [
 ] as const;
 
 /** Identifier for a supported installable MCP client agent. */
-export type InstallableMcpAgentId = (typeof INSTALLABLE_MCP_AGENT_IDS)[number];
+export type InstallableMcpAgentId = McpInstallableAgentId;
 
 /** Connection coordinates for Saphren's local Streamable HTTP MCP server. */
 export interface McpConnectionTarget {
@@ -42,36 +49,6 @@ export interface McpAgentEnvironmentOptions {
   readonly appDataDir?: string;
   readonly pathEnv?: string;
   readonly applicationPaths?: readonly string[];
-}
-
-/** Manual setup snippet metadata generated for an agent. */
-export interface McpAgentManualSnippet {
-  readonly format: "json" | "toml";
-  readonly configPathDisplay: string;
-  readonly configSnippet: string;
-  readonly cliCommand: string | null;
-}
-
-/** Detection and config-sync status for one supported agent. */
-interface McpAgentDetectionStatus {
-  readonly id: InstallableMcpAgentId;
-  readonly name: string;
-  readonly installed: boolean;
-  readonly configured: boolean;
-  readonly upToDate: boolean;
-  readonly stale: boolean;
-  readonly format: "json" | "toml";
-  readonly configPathDisplay: string;
-  readonly configError: string | null;
-  readonly manual: McpAgentManualSnippet;
-}
-
-/** Full agent detection snapshot returned to the main controller and UI. */
-export interface McpAgentsDetectionSnapshot {
-  readonly url: string | null;
-  readonly token: string | null;
-  readonly genericJsonConfig: string | null;
-  readonly agents: readonly McpAgentDetectionStatus[];
 }
 
 /** Result returned by `installMcpAgentConfig`. */
@@ -332,11 +309,7 @@ function readExistingFile(filePath: string): { readonly exists: boolean; readonl
     const content = fs.readFileSync(filePath, "utf8");
     return { exists: true, content, error: null };
   } catch (err) {
-    const code =
-      typeof err === "object" && err !== null && "code" in err
-        ? (err as { code?: unknown }).code
-        : undefined;
-    if (code === "ENOENT") {
+    if (getErrnoCode(err) === "ENOENT") {
       return { exists: false, content: null, error: null };
     }
     const detail = err instanceof Error ? err.message : String(err);
@@ -598,7 +571,7 @@ export function buildAgentManualSnippet(
   agentId: InstallableMcpAgentId,
   target: McpConnectionTarget,
   options?: McpAgentEnvironmentOptions,
-): McpAgentManualSnippet {
+): McpAgentManualConfig {
   const descriptor = AGENT_BY_ID.get(agentId);
   if (!descriptor) {
     throw new Error(`Unsupported MCP agent: ${String(agentId)}`);
@@ -606,7 +579,7 @@ export function buildAgentManualSnippet(
 
   const env = resolveEnvironment(options);
   const pathSpec = resolveAllowlistedAgentPaths(agentId, env);
-  const snippetUrl = target.url ?? "http://127.0.0.1:4721/mcp";
+  const snippetUrl = target.url ?? `http://${DEFAULT_BIND_ADDR}${MCP_PATH}`;
   const snippetToken = target.token ?? "<SAPHREN_MCP_TOKEN>";
 
   if (descriptor.kind === "toml") {
@@ -641,10 +614,10 @@ export function buildAgentManualSnippet(
 export function detectMcpAgents(
   target: McpConnectionTarget,
   options?: McpAgentEnvironmentOptions,
-): McpAgentsDetectionSnapshot {
+): McpAgentsSnapshot {
   const env = resolveEnvironment(options);
 
-  const agents: McpAgentDetectionStatus[] = AGENT_DESCRIPTORS.map((descriptor) => {
+  const agents: McpAgentStatus[] = AGENT_DESCRIPTORS.map((descriptor) => {
     const pathSpec = resolveAllowlistedAgentPaths(descriptor.id, env);
     const inspected =
       descriptor.kind === "toml"
