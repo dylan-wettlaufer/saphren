@@ -60,8 +60,19 @@ import {
   type SaveActiveFileOptions,
   type SaveActiveFileResult,
   type WorkspaceRegistrySnapshot,
+  type WorkspaceSearchOptions,
+  type WorkspaceSearchResult,
   type WorkspaceSnapshot,
 } from "@shared/ipc";
+
+const DEFAULT_AUTO_SAVE_DELAY_MS = 2000;
+
+/** Outcome returned by `AppController.flushAutoSave`. */
+export type AutoSaveFlushResult =
+  | { readonly status: "noop" }
+  | { readonly status: "saved"; readonly buffer: OpenFileBuffer }
+  | { readonly status: "conflict"; readonly buffer: OpenFileBuffer }
+  | { readonly status: "error"; readonly path: string; readonly message: string };
 
 /** Callback used by `AppController` to push typed IPC events to the renderer. */
 export type IpcEventEmitter = <K extends IpcEventChannel>(
@@ -120,6 +131,8 @@ export interface AppControllerOptions {
   agentEnvironment?: McpAgentEnvironmentOptions;
   /** Optional callback for non-fatal background watcher errors. */
   onWatcherError?: (error: Error) => void;
+  /** Debounce delay in milliseconds before auto-saving dirty edits (defaults to 2000ms). */
+  autoSaveDelayMs?: number;
 }
 
 interface ActiveWorkspaceMeta {
@@ -153,10 +166,12 @@ export class AppController {
   private readonly createMcpServerFn: (options: SaphrenMcpServerOptions) => ControllerMcpServer;
   private readonly agentEnvironment?: McpAgentEnvironmentOptions;
   private readonly onWatcherError?: (error: Error) => void;
+  private readonly autoSaveDelayMs: number;
 
   private workspaceState: WorkspaceState | null = null;
   private activeWorkspaceMeta: ActiveWorkspaceMeta | null = null;
   private watcher: ControllerWatcher | null = null;
+  private autoSaveTimer: ReturnType<typeof setTimeout> | null = null;
   private mcpServer: ControllerMcpServer | null = null;
   private pendingMcpServer: ControllerMcpServer | null = null;
   private mcpError: McpStatusError | null = null;
@@ -186,6 +201,7 @@ export class AppController {
     this.createMcpServerFn = options.createMcpServer ?? ((opts) => new SaphrenMcpServer(opts));
     this.agentEnvironment = options.agentEnvironment;
     this.onWatcherError = options.onWatcherError;
+    this.autoSaveDelayMs = Math.max(0, options.autoSaveDelayMs ?? DEFAULT_AUTO_SAVE_DELAY_MS);
   }
 
   /** Returns the currently active `WorkspaceState`, or `null` if no folder is open. */
@@ -244,6 +260,15 @@ export class AppController {
   /** Lists all registered workspaces with live on-disk existence status re-verified. */
   listWorkspaces(): WorkspaceRegistrySnapshot {
     return this.getRegistrySnapshot();
+  }
+
+  /** Searches `.md` files in the active workspace (including live unsaved buffer edits). */
+  searchWorkspace(query: string, options?: WorkspaceSearchOptions): WorkspaceSearchResult {
+    this.assertNotDisposed();
+    if (!this.workspaceState || typeof query !== "string" || query.length === 0) {
+      return { matches: [], truncated: false, totalFilesMatched: 0 };
+    }
+    return this.workspaceState.searchWorkspace(query, options);
   }
 
   /** Prompts the user to pick a directory via the injected OS dialog without opening it. */
@@ -475,6 +500,7 @@ export class AppController {
 
     // Clear active state before awaiting watcher teardown so in-flight MCP calls
     // receive NoWorkspaceOpen rather than reading or proposing against stale state.
+    this.clearAutoSaveTimer();
     this.workspaceState = null;
     this.activeWorkspaceMeta = null;
     await this.stopWatcher();
@@ -498,18 +524,23 @@ export class AppController {
       if (this.watcher !== nextWatcher || this.disposed) {
         return;
       }
+      if (!this.workspaceState?.activeFile) {
+        this.clearAutoSaveTimer();
+      }
       this.emit(IPC_CHANNELS.EVENT_TREE_UPDATED, event);
     });
     nextWatcher.on("file:reloaded", (buffer) => {
       if (this.watcher !== nextWatcher || this.disposed) {
         return;
       }
+      this.clearAutoSaveTimer();
       this.emit(IPC_CHANNELS.EVENT_FILE_RELOADED, buffer);
     });
     nextWatcher.on("file:external-conflict", (buffer) => {
       if (this.watcher !== nextWatcher || this.disposed) {
         return;
       }
+      this.clearAutoSaveTimer();
       this.emit(IPC_CHANNELS.EVENT_EXTERNAL_CONFLICT, buffer);
     });
     nextWatcher.on("error", (error) => {
@@ -566,6 +597,7 @@ export class AppController {
   }
 
   private async teardownActiveWorkspace(): Promise<void> {
+    this.clearAutoSaveTimer();
     this.workspaceGeneration += 1;
     this.workspaceState = null;
     this.activeWorkspaceMeta = null;
@@ -613,7 +645,13 @@ export class AppController {
 
   /** Opens a Markdown file into the active in-memory buffer. */
   openFile(relPath: string, options?: OpenFileOptions): OpenFileBuffer {
-    return this.requireWorkspace().openFile(relPath, options);
+    const state = this.requireWorkspace();
+    const previousPath = state.activeFile?.path ?? null;
+    const opened = state.openFile(relPath, options);
+    if (opened.path !== previousPath || !opened.isDirty) {
+      this.clearAutoSaveTimer();
+    }
+    return opened;
   }
 
   /** Closes the currently active file buffer, if any. */
@@ -622,6 +660,7 @@ export class AppController {
       return;
     }
     this.workspaceState.closeActiveFile(options);
+    this.clearAutoSaveTimer();
   }
 
   /** Updates the live unsaved text of the currently open file buffer. */
@@ -631,17 +670,62 @@ export class AppController {
     if (!active) {
       throw WorkspaceError.noOpenFile();
     }
-    return state.updateBuffer(active.path, content);
+    const updated = state.updateBuffer(active.path, content);
+    if (updated.isDirty && !updated.hasExternalConflict) {
+      this.scheduleAutoSave();
+    } else {
+      this.clearAutoSaveTimer();
+    }
+    return updated;
   }
 
   /** Saves the active file buffer to disk with external-conflict detection. */
   saveFile(options?: SaveActiveFileOptions): SaveActiveFileResult {
+    this.clearAutoSaveTimer();
     return this.requireWorkspace().saveActiveFile(options);
+  }
+
+  /**
+   * Immediately flushes any pending auto-save for the active dirty buffer without
+   * force-overwriting external disk conflicts. Emits `file:auto-saved`,
+   * `file:external-conflict`, or `file:auto-save-error` when a save is attempted.
+   */
+  flushAutoSave(): AutoSaveFlushResult {
+    this.clearAutoSaveTimer();
+    if (this.disposed || !this.workspaceState) {
+      return { status: "noop" };
+    }
+    const active = this.workspaceState.activeFile;
+    if (!active || !active.isDirty) {
+      return { status: "noop" };
+    }
+    if (active.hasExternalConflict) {
+      return { status: "conflict", buffer: active };
+    }
+
+    try {
+      const result = this.workspaceState.saveActiveFile();
+      if (result.status === "saved") {
+        this.emit(IPC_CHANNELS.EVENT_FILE_AUTO_SAVED, result.buffer);
+        return { status: "saved", buffer: result.buffer };
+      }
+      this.emit(IPC_CHANNELS.EVENT_EXTERNAL_CONFLICT, result.buffer);
+      return { status: "conflict", buffer: result.buffer };
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      this.emit(IPC_CHANNELS.EVENT_FILE_AUTO_SAVE_ERROR, {
+        path: active.path,
+        message,
+      });
+      return { status: "error", path: active.path, message };
+    }
   }
 
   /** Discards unsaved edits and reloads the active file from disk. */
   reloadFileFromDisk(): OpenFileBuffer {
-    return this.requireWorkspace().reloadActiveFile();
+    const reloaded = this.requireWorkspace().reloadActiveFile();
+    this.clearAutoSaveTimer();
+    return reloaded;
   }
 
   /**
@@ -759,6 +843,7 @@ export class AppController {
     const created = state.createUntitledFile(options?.parentDir, {
       discardDirty: options?.discardDirty,
     });
+    this.clearAutoSaveTimer();
     const tree = state.listTree();
     this.emit(IPC_CHANNELS.EVENT_TREE_UPDATED, tree);
     return {
@@ -959,11 +1044,23 @@ export class AppController {
 
     const generation = this.workspaceGeneration;
     const watcher = this.watcher;
+    if (impact.affectsActiveFile) {
+      // Cancel any pending auto-save so it cannot recreate the file mid-trash.
+      this.clearAutoSaveTimer();
+    }
     watcher?.suppressDelete(impact.path, kind);
     try {
       await this.trashItemFn(impact.targetPath);
     } catch (err) {
       watcher?.clearSuppressedDelete(impact.path, kind);
+      if (
+        impact.affectsActiveFile &&
+        !this.disposed &&
+        this.workspaceGeneration === generation &&
+        this.workspaceState === state
+      ) {
+        this.scheduleAutoSave();
+      }
       throw err;
     }
 
@@ -981,6 +1078,9 @@ export class AppController {
     }
 
     const applied = state.applyDeleted(impact.path, kind, impact.canonicalPath);
+    if (applied.closedActiveFile) {
+      this.clearAutoSaveTimer();
+    }
     const tree = state.listTree();
     this.emit(IPC_CHANNELS.EVENT_TREE_UPDATED, tree);
     if (applied.droppedProposalIds.length > 0) {
@@ -1014,6 +1114,9 @@ export class AppController {
       if (result.kind === "create_file" || result.kind === "create_folder") {
         this.emit(IPC_CHANNELS.EVENT_TREE_UPDATED, state.listTree());
       }
+      if (result.openFile) {
+        this.clearAutoSaveTimer();
+      }
       this.pushProposalsUpdated();
     }
     return result;
@@ -1037,6 +1140,9 @@ export class AppController {
         )
       ) {
         this.emit(IPC_CHANNELS.EVENT_TREE_UPDATED, state.listTree());
+      }
+      if (result.accepted.some((item) => item.openFile !== null)) {
+        this.clearAutoSaveTimer();
       }
       this.pushProposalsUpdated();
     }
@@ -1201,6 +1307,7 @@ export class AppController {
     }
 
     this.disposed = true;
+    this.clearAutoSaveTimer();
     this.workspaceGeneration += 1;
 
     this.disposePromise = (async () => {
@@ -1440,6 +1547,28 @@ export class AppController {
       configuredPort > 0 ? `http://${DEFAULT_BIND_HOST}:${configuredPort}${MCP_PATH}` : null;
     const token = this.peekMcpToken();
     return { url, token };
+  }
+
+  private clearAutoSaveTimer(): void {
+    if (this.autoSaveTimer !== null) {
+      clearTimeout(this.autoSaveTimer);
+      this.autoSaveTimer = null;
+    }
+  }
+
+  private scheduleAutoSave(): void {
+    this.clearAutoSaveTimer();
+    if (this.disposed) {
+      return;
+    }
+    const active = this.workspaceState?.activeFile;
+    if (!active || !active.isDirty || active.hasExternalConflict) {
+      return;
+    }
+    this.autoSaveTimer = setTimeout(() => {
+      this.autoSaveTimer = null;
+      this.flushAutoSave();
+    }, this.autoSaveDelayMs);
   }
 
   private async stopWatcher(): Promise<void> {

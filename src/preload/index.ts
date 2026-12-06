@@ -35,6 +35,8 @@ import {
   type TreeContextMenuAction,
   type Unsubscribe,
   type WorkspaceRegistrySnapshot,
+  type WorkspaceSearchOptions,
+  type WorkspaceSearchResult,
   type WorkspaceSnapshot,
 } from "@shared/ipc";
 
@@ -72,6 +74,12 @@ const api: SaphrenApi = {
       ) as Promise<WorkspaceSnapshot>,
     reveal: (id: string) =>
       ipcRenderer.invoke(IPC_CHANNELS.WORKSPACE_REVEAL, id) as Promise<boolean>,
+    search: (query: string, options?: WorkspaceSearchOptions) =>
+      ipcRenderer.invoke(
+        IPC_CHANNELS.WORKSPACE_SEARCH,
+        query,
+        options,
+      ) as Promise<WorkspaceSearchResult>,
   },
 
   file: {
@@ -173,6 +181,8 @@ const api: SaphrenApi = {
 
   onTreeUpdated: (listener) => subscribe(IPC_CHANNELS.EVENT_TREE_UPDATED, listener),
   onWorkspacesUpdated: (listener) => subscribe(IPC_CHANNELS.EVENT_WORKSPACES_UPDATED, listener),
+  onFileAutoSaved: (listener) => subscribe(IPC_CHANNELS.EVENT_FILE_AUTO_SAVED, listener),
+  onFileAutoSaveError: (listener) => subscribe(IPC_CHANNELS.EVENT_FILE_AUTO_SAVE_ERROR, listener),
   onFileReloaded: (listener) => subscribe(IPC_CHANNELS.EVENT_FILE_RELOADED, listener),
   onExternalConflict: (listener) => subscribe(IPC_CHANNELS.EVENT_EXTERNAL_CONFLICT, listener),
   onProposalsUpdated: (listener) =>

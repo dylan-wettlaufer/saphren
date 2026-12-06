@@ -1,6 +1,12 @@
 import { randomUUID } from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
+import type {
+  WorkspaceEntry,
+  WorkspaceKind,
+  WorkspaceListItem,
+  WorkspaceRegistrySnapshot,
+} from "@shared/workspace-types";
 import { writeFileAtomically } from "./atomic-file";
 import { getErrnoCode } from "./errno";
 import { WorkspaceError } from "./error";
@@ -30,23 +36,7 @@ This folder is a plain Markdown directory on your machine—no lock-in, no hidde
 - **Collaborate with AI agents** by enabling the local MCP server in the status bar—agent edits arrive as proposals for you to review and accept or reject.
 `;
 
-/** Distinguishes Saphren-managed workspaces from arbitrary opened local folders. */
-export type WorkspaceKind = "managed" | "folder";
-
-/** Persisted workspace entry stored in `workspaces.json`. */
-export interface WorkspaceEntry {
-  readonly id: string;
-  readonly name: string;
-  readonly path: string;
-  readonly kind: WorkspaceKind;
-  readonly createdAt: string;
-  readonly lastOpenedAt: string;
-}
-
-/** Workspace entry augmented with live on-disk directory existence status. */
-export interface WorkspaceListItem extends WorkspaceEntry {
-  readonly exists: boolean;
-}
+export type { WorkspaceKind };
 
 /** On-disk JSON format of `workspaces.json`. */
 export interface WorkspaceRegistryFile {
@@ -54,13 +44,6 @@ export interface WorkspaceRegistryFile {
   readonly bootstrapped: boolean;
   readonly lastActiveId: string | null;
   readonly workspaces: readonly WorkspaceEntry[];
-}
-
-/** Snapshot of all registered workspaces and current selection metadata. */
-export interface WorkspaceRegistrySnapshot {
-  readonly workspaces: readonly WorkspaceListItem[];
-  readonly activeWorkspaceId: string | null;
-  readonly defaultWorkspacesDir: string;
 }
 
 /** Result returned by `WorkspaceRegistry.bootstrap()`. */

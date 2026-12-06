@@ -23,7 +23,7 @@ export function ProposalBanner({
   onReject,
 }: ProposalBannerProps) {
   const [nowMs, setNowMs] = useState(() => Date.now());
-  const isMac = useMemo(() => isMacPlatform(), []);
+  const isMac = isMacPlatform();
 
   useEffect(() => {
     setNowMs(Date.now());

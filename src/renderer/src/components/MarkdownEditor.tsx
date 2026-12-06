@@ -3,7 +3,7 @@ import { defaultKeymap, history, historyKeymap, indentWithTab } from "@codemirro
 import { markdown, markdownLanguage } from "@codemirror/lang-markdown";
 import { syntaxHighlighting } from "@codemirror/language";
 import { languages } from "@codemirror/language-data";
-import { Annotation, Compartment, EditorState, type Extension } from "@codemirror/state";
+import { Annotation, Compartment, EditorSelection, EditorState, type Extension } from "@codemirror/state";
 import { drawSelection, EditorView, keymap, lineNumbers } from "@codemirror/view";
 import { markdownEditingKeymap } from "../editor/commands";
 import { createLivePreviewExtension } from "../editor/live-preview";
@@ -12,7 +12,7 @@ import {
   saphrenHighlightStyle,
   sourceEditorTheme,
 } from "../editor/theme";
-import type { CursorPosition, EditorMode } from "../types";
+import type { CursorPosition, EditorMode, SearchRevealTarget } from "../types";
 import { InlineFileTitle, type RenameOutcome } from "./InlineFileTitle";
 
 interface MarkdownEditorProps {
@@ -21,6 +21,7 @@ interface MarkdownEditorProps {
   readonly content: string;
   readonly reloadVersion: number;
   readonly mode: EditorMode;
+  readonly revealTarget?: SearchRevealTarget | null;
   readonly autoFocusTitle?: boolean;
   readonly renameDisabled?: boolean;
   readonly onChange: (content: string) => void;
@@ -54,6 +55,7 @@ export function MarkdownEditor({
   content,
   reloadVersion,
   mode,
+  revealTarget = null,
   autoFocusTitle = false,
   renameDisabled = false,
   onChange,
@@ -67,6 +69,7 @@ export function MarkdownEditor({
   const editorHostRef = useRef<HTMLDivElement | null>(null);
   const viewRef = useRef<EditorView | null>(null);
   const loadedRef = useRef<{ documentId: number; reloadVersion: number } | null>(null);
+  const lastAppliedRevealIdRef = useRef<number | null>(null);
   const modeCompartmentRef = useRef<Compartment>(new Compartment());
 
   const contentRef = useRef(content);
@@ -220,6 +223,43 @@ export function MarkdownEditor({
       }
     }
   }, [documentId, reloadVersion, createState]);
+
+  useEffect(() => {
+    const view = viewRef.current;
+    if (!view || !revealTarget || revealTarget.path !== filePath) {
+      return;
+    }
+    if (lastAppliedRevealIdRef.current === revealTarget.id) {
+      return;
+    }
+    lastAppliedRevealIdRef.current = revealTarget.id;
+
+    const lineNumber = Math.min(
+      Math.max(1, Math.floor(revealTarget.line)),
+      view.state.doc.lines,
+    );
+    const lineInfo = view.state.doc.line(lineNumber);
+    const lineLength = lineInfo.to - lineInfo.from;
+    const clampedStart =
+      revealTarget.startCol !== undefined
+        ? Math.min(Math.max(0, Math.floor(revealTarget.startCol)), lineLength)
+        : 0;
+    const clampedEnd =
+      revealTarget.endCol !== undefined
+        ? Math.min(Math.max(clampedStart, Math.floor(revealTarget.endCol)), lineLength)
+        : clampedStart;
+
+    const anchor = lineInfo.from + clampedStart;
+    const head = lineInfo.from + clampedEnd;
+
+    view.focus();
+    view.dispatch({
+      selection: EditorSelection.range(anchor, head),
+      effects: EditorView.scrollIntoView(EditorSelection.range(anchor, head), {
+        y: "center",
+      }),
+    });
+  }, [revealTarget, filePath, documentId, reloadVersion]);
 
   const handleCanvasMouseDown = (event: React.MouseEvent<HTMLDivElement>) => {
     const view = viewRef.current;

@@ -1225,4 +1225,102 @@ describe("WorkspaceState proposals", () => {
     expect(fs.readFileSync(path.join(dir, "existing.md"), "utf8")).toBe("v2\n");
     expect(fs.readFileSync(path.join(dir, "taken.md"), "utf8")).toBe("# Already on disk\n");
   });
+
+  it("searchWorkspace returns per-line ranges, supports case sensitivity, live unsaved buffers, and truncation", () => {
+    const dir = makeTempDir();
+    fs.mkdirSync(path.join(dir, "docs"));
+    fs.writeFileSync(path.join(dir, "alpha.md"), "Alpha and alpha on line 1\nSecond line\n");
+    fs.writeFileSync(path.join(dir, "docs/beta.md"), "beta Alpha BETA\nalpha again\n");
+    fs.writeFileSync(path.join(dir, "gamma.md"), Buffer.from([0xff, 0xfe, 0x00, 0x61]));
+
+    const state = WorkspaceState.open(dir);
+
+    expect(state.searchWorkspace("")).toEqual({
+      matches: [],
+      truncated: false,
+      totalFilesMatched: 0,
+    });
+
+    // Case-insensitive search returns all non-overlapping ranges on each line and skips invalid UTF-8.
+    const insensitive = state.searchWorkspace("alpha");
+    expect(insensitive).toEqual({
+      matches: [
+        {
+          path: "alpha.md",
+          line: 1,
+          snippet: "Alpha and alpha on line 1",
+          ranges: [
+            { start: 0, end: 5 },
+            { start: 10, end: 15 },
+          ],
+        },
+        {
+          path: "docs/beta.md",
+          line: 1,
+          snippet: "beta Alpha BETA",
+          ranges: [{ start: 5, end: 10 }],
+        },
+        {
+          path: "docs/beta.md",
+          line: 2,
+          snippet: "alpha again",
+          ranges: [{ start: 0, end: 5 }],
+        },
+      ],
+      truncated: false,
+      totalFilesMatched: 2,
+    });
+
+    // Case-sensitive search only matches exact casing.
+    const sensitive = state.searchWorkspace("Alpha", { caseSensitive: true });
+    expect(sensitive).toEqual({
+      matches: [
+        {
+          path: "alpha.md",
+          line: 1,
+          snippet: "Alpha and alpha on line 1",
+          ranges: [{ start: 0, end: 5 }],
+        },
+        {
+          path: "docs/beta.md",
+          line: 1,
+          snippet: "beta Alpha BETA",
+          ranges: [{ start: 5, end: 10 }],
+        },
+      ],
+      truncated: false,
+      totalFilesMatched: 2,
+    });
+
+    // Live unsaved buffer replaces disk content (and stays searchable even if deleted externally).
+    state.openFile("alpha.md");
+    state.updateBuffer("alpha.md", "unsaved alpha line\nalpha two\n");
+    fs.rmSync(path.join(dir, "alpha.md"));
+
+    const liveResult = state.searchWorkspace("alpha");
+    expect(liveResult.matches.map((m) => `${m.path}:${m.line}`)).toEqual([
+      "alpha.md:1",
+      "alpha.md:2",
+      "docs/beta.md:1",
+      "docs/beta.md:2",
+    ]);
+    expect(liveResult.totalFilesMatched).toBe(2);
+    expect(liveResult.truncated).toBe(false);
+
+    // Truncation caps returned matches and flags `truncated: true`.
+    const capped = state.searchWorkspace("alpha", { maxMatches: 2 });
+    expect(capped.matches).toHaveLength(2);
+    expect(capped.matches.map((m) => `${m.path}:${m.line}`)).toEqual([
+      "alpha.md:1",
+      "alpha.md:2",
+    ]);
+    expect(capped.truncated).toBe(true);
+    expect(capped.totalFilesMatched).toBe(1);
+
+    // Exact match count equal to maxMatches is not marked truncated.
+    const exactCap = state.searchWorkspace("alpha", { maxMatches: 4 });
+    expect(exactCap.matches).toHaveLength(4);
+    expect(exactCap.truncated).toBe(false);
+    expect(exactCap.totalFilesMatched).toBe(2);
+  });
 });

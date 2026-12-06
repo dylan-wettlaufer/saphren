@@ -124,3 +124,104 @@ export interface AcceptAllProposalsResult {
   readonly accepted: readonly AcceptedProposalResult[];
   readonly conflicted: readonly ConflictedProposalResult[];
 }
+
+/** Distinguishes Saphren-managed workspaces from arbitrary opened local folders. */
+export type WorkspaceKind = "managed" | "folder";
+
+/** Persisted workspace entry stored in `workspaces.json`. */
+export interface WorkspaceEntry {
+  readonly id: string;
+  readonly name: string;
+  readonly path: string;
+  readonly kind: WorkspaceKind;
+  readonly createdAt: string;
+  readonly lastOpenedAt: string;
+}
+
+/** Workspace entry augmented with live on-disk directory existence status. */
+export interface WorkspaceListItem extends WorkspaceEntry {
+  readonly exists: boolean;
+}
+
+/** Snapshot of all registered workspaces and current selection metadata. */
+export interface WorkspaceRegistrySnapshot {
+  readonly workspaces: readonly WorkspaceListItem[];
+  readonly activeWorkspaceId: string | null;
+  readonly defaultWorkspacesDir: string;
+}
+
+/** Kind of workspace tree entry targeted for deletion or OS actions. */
+export type DeleteEntryKind = "file" | "folder";
+
+/** Supported installable MCP client agent IDs. */
+export type McpInstallableAgentId =
+  | "claude-code"
+  | "cursor"
+  | "codex"
+  | "vscode"
+  | "antigravity";
+
+/** Manual installation snippet metadata for a supported agent. */
+export interface McpAgentManualConfig {
+  readonly format: "json" | "toml";
+  readonly configPathDisplay: string;
+  readonly configSnippet: string;
+  readonly cliCommand: string | null;
+}
+
+/** Detection and config-sync state for one supported MCP client agent. */
+export interface McpAgentStatus {
+  readonly id: McpInstallableAgentId;
+  readonly name: string;
+  readonly installed: boolean;
+  readonly configured: boolean;
+  readonly upToDate: boolean;
+  readonly stale: boolean;
+  readonly format: "json" | "toml";
+  readonly configPathDisplay: string;
+  readonly configError: string | null;
+  readonly manual: McpAgentManualConfig;
+}
+
+/** Full agent detection snapshot returned to the main controller and UI. */
+export interface McpAgentsSnapshot {
+  readonly url: string | null;
+  readonly token: string | null;
+  readonly genericJsonConfig: string | null;
+  readonly agents: readonly McpAgentStatus[];
+}
+
+/** Options controlling a workspace-wide text search. */
+export interface WorkspaceSearchOptions {
+  /** When `true`, matches query text with exact casing (defaults to `false`). */
+  caseSensitive?: boolean;
+  /** Maximum number of matching lines to return before truncating (defaults to 500). */
+  maxMatches?: number;
+}
+
+/** 0-based inclusive-start / exclusive-end UTF-16 column range within a line snippet. */
+export interface WorkspaceSearchMatchRange {
+  readonly start: number;
+  readonly end: number;
+}
+
+/** A single matching line returned by `searchWorkspace`. */
+export interface WorkspaceSearchMatch {
+  /** Forward-slash path relative to the workspace root. */
+  readonly path: string;
+  /** 1-based line number of the matching line. */
+  readonly line: number;
+  /** Contents of the matching line without trailing line endings. */
+  readonly snippet: string;
+  /** Non-overlapping 0-based UTF-16 column ranges of all matches on this line. */
+  readonly ranges: readonly WorkspaceSearchMatchRange[];
+}
+
+/** Structured result returned by `searchWorkspace`. */
+export interface WorkspaceSearchResult {
+  readonly matches: readonly WorkspaceSearchMatch[];
+  /** `true` when additional matching lines existed beyond `maxMatches`. */
+  readonly truncated: boolean;
+  /** Count of distinct files represented in `matches`. */
+  readonly totalFilesMatched: number;
+}

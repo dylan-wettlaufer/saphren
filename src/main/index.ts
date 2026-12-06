@@ -16,8 +16,9 @@ import {
   type OpenFileOptions,
   type SaveActiveFileOptions,
   type TreeContextMenuAction,
+  type WorkspaceSearchOptions,
 } from "@shared/ipc";
-import { AppController } from "./app-controller";
+import { AppController, type AutoSaveFlushResult } from "./app-controller";
 import { parseSafeExternalUrl } from "./external-url";
 
 function broadcastEvent<K extends IpcEventChannel>(
@@ -88,6 +89,11 @@ function registerIpcHandlers(appController: AppController): void {
   );
   ipcMain.handle(IPC_CHANNELS.WORKSPACE_REVEAL, (_event, id: string) =>
     appController.revealWorkspace(id),
+  );
+  ipcMain.handle(
+    IPC_CHANNELS.WORKSPACE_SEARCH,
+    (_event, query: string, options?: WorkspaceSearchOptions) =>
+      appController.searchWorkspace(query, options),
   );
 
   ipcMain.handle(
@@ -266,6 +272,25 @@ function createWindow(): BrowserWindow {
     mainWindow.show();
   });
 
+  mainWindow.on("blur", () => {
+    controller?.flushAutoSave();
+  });
+
+  mainWindow.on("close", (event) => {
+    if (isQuitting || !controller) {
+      return;
+    }
+    const flushResult = controller.flushAutoSave();
+    if (
+      process.platform !== "darwin" &&
+      BrowserWindow.getAllWindows().length <= 1 &&
+      (flushResult.status === "conflict" || flushResult.status === "error")
+    ) {
+      event.preventDefault();
+      promptQuitDespiteUnsavedChanges(flushResult, mainWindow);
+    }
+  });
+
   const rendererUrl = process.env["ELECTRON_RENDERER_URL"];
   if (!app.isPackaged && rendererUrl) {
     void mainWindow.loadURL(rendererUrl);
@@ -277,17 +302,77 @@ function createWindow(): BrowserWindow {
 }
 
 let isQuitting = false;
+let isConfirmingQuit = false;
+
+function finalizeQuit(): void {
+  if (isQuitting || !controller) {
+    return;
+  }
+  isQuitting = true;
+  void controller.dispose().finally(() => {
+    app.quit();
+  });
+}
+
+function promptQuitDespiteUnsavedChanges(
+  flushResult: Extract<AutoSaveFlushResult, { readonly status: "conflict" | "error" }>,
+  owner?: BrowserWindow,
+): void {
+  if (isConfirmingQuit || isQuitting) {
+    return;
+  }
+  isConfirmingQuit = true;
+
+  const filePath =
+    flushResult.status === "conflict" ? flushResult.buffer.path : flushResult.path;
+  const detail =
+    flushResult.status === "conflict"
+      ? `"${filePath}" was modified or deleted on disk and could not be auto-saved. Quitting now will discard your unsaved local edits.`
+      : `"${filePath}" could not be saved: ${flushResult.message}. Quitting now will discard your unsaved local edits.`;
+
+  const options: Electron.MessageBoxOptions = {
+    type: "warning",
+    buttons: ["Cancel", "Quit anyway"],
+    defaultId: 0,
+    cancelId: 0,
+    title: "Unsaved changes could not be saved",
+    message: `Could not auto-save ${filePath}`,
+    detail,
+  };
+
+  const targetWindow =
+    owner && !owner.isDestroyed()
+      ? owner
+      : (BrowserWindow.getFocusedWindow() ?? BrowserWindow.getAllWindows()[0]);
+  const prompt =
+    targetWindow && !targetWindow.isDestroyed()
+      ? dialog.showMessageBox(targetWindow, options)
+      : dialog.showMessageBox(options);
+
+  void prompt
+    .then(({ response }) => {
+      isConfirmingQuit = false;
+      if (response === 1) {
+        finalizeQuit();
+      }
+    })
+    .catch(() => {
+      isConfirmingQuit = false;
+    });
+}
 
 app.on("before-quit", (event) => {
   if (isQuitting || !controller) {
     return;
   }
-  // Hold process exit until the file watcher and MCP HTTP server shut down cleanly.
+  // Hold process exit until pending auto-save flushes and watcher/MCP shut down cleanly.
   event.preventDefault();
-  isQuitting = true;
-  void controller.dispose().finally(() => {
-    app.quit();
-  });
+  const flushResult = controller.flushAutoSave();
+  if (flushResult.status === "conflict" || flushResult.status === "error") {
+    promptQuitDespiteUnsavedChanges(flushResult);
+    return;
+  }
+  finalizeQuit();
 });
 
 void app.whenReady().then(() => {

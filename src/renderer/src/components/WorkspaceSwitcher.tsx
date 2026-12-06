@@ -29,9 +29,9 @@ export function WorkspaceSwitcher({
 }: WorkspaceSwitcherProps) {
   const [open, setOpen] = useState(false);
   const containerRef = useRef<HTMLDivElement | null>(null);
-  const isMac = useMemo(() => isMacPlatform(), []);
+  const isMac = isMacPlatform();
   const openFolderShortcut = isMac ? "⌘O" : "Ctrl+O";
-  const revealLabel = isMac ? "Reveal in Finder" : "Reveal in file manager";
+  const revealLabel = isMac ? "Reveal in Finder" : "Reveal in File Manager";
 
   const workspaceMeta = workspaceRoot ? formatWorkspaceRoot(workspaceRoot) : null;
   const displayName = activeWorkspaceName ?? workspaceMeta?.name ?? "Open workspace";

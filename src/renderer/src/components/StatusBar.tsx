@@ -4,6 +4,7 @@ import type { CursorPosition, EditorMode, ProposalViewMode } from "../types";
 interface StatusBarProps {
   mcpStatus: McpStatus;
   openFile: OpenFileBuffer | null;
+  saveError: string | null;
   hasActiveProposal: boolean;
   activeProposalKind?: ProposalKind | null;
   isReviewingCreation?: boolean;
@@ -18,6 +19,7 @@ interface StatusBarProps {
 export function StatusBar({
   mcpStatus,
   openFile,
+  saveError,
   hasActiveProposal,
   activeProposalKind = null,
   isReviewingCreation = false,
@@ -46,6 +48,7 @@ export function StatusBar({
 
   let statusLabel = "";
   let statusColor = "text-text-secondary";
+  let statusTitle: string | undefined;
   if (isReviewingCreation) {
     if (hasActiveStaleConflict) {
       statusLabel = "Conflict";
@@ -61,15 +64,13 @@ export function StatusBar({
     if (openFile.hasExternalConflict || hasActiveStaleConflict) {
       statusLabel = "Conflict";
       statusColor = "text-conflict";
+    } else if (saveError) {
+      statusLabel = "Save error";
+      statusColor = "text-danger";
+      statusTitle = saveError;
     } else if (hasActiveProposal && proposalViewMode === "diff") {
       statusLabel = "Reviewing diff";
       statusColor = "text-accent";
-    } else if (openFile.isDirty) {
-      statusLabel = "Unsaved";
-      statusColor = "text-text-primary";
-    } else {
-      statusLabel = "Saved";
-      statusColor = "text-text-secondary";
     }
   }
 
@@ -115,7 +116,11 @@ export function StatusBar({
                   Ln {cursor.line}, Col {cursor.column}
                 </span>
               )}
-              <span className={statusColor}>{statusLabel}</span>
+              {statusLabel && (
+                <span title={statusTitle} className={statusColor}>
+                  {statusLabel}
+                </span>
+              )}
             </>
           )
         )}

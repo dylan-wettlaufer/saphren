@@ -37,28 +37,58 @@ export interface ExternalConflictState {
   readonly deletedOnDisk: boolean;
 }
 
-/** Pending file, file-creation, or workspace transition paused while confirming unsaved edits or proposals. */
+/** Reason an auto-save flush blocked a file or workspace transition. */
+export type UnsavedBlockReason = "conflict" | "save-error";
+
+/** Save error recorded when persisting the currently open file fails. */
+export interface SaveErrorState {
+  readonly path: string;
+  readonly message: string;
+}
+
+/** Active panel displayed in the workspace sidebar. */
+export type SidebarMode = "files" | "search";
+
+/** Target location to reveal and select inside `MarkdownEditor` after clicking a search match. */
+export interface SearchRevealTarget {
+  /** Monotonic request ID so clicking the same match again still scrolls and focuses. */
+  readonly id: number;
+  /** Forward-slash workspace-relative file path the reveal applies to. */
+  readonly path: string;
+  /** 1-based line number to scroll into view. */
+  readonly line: number;
+  /** Optional 0-based inclusive start column within `line`. */
+  readonly startCol?: number;
+  /** Optional 0-based exclusive end column within `line`. */
+  readonly endCol?: number;
+}
+
+/** Pending file, file-creation, or workspace transition paused due to a conflict, save error, or pending proposals. */
 export type UnsavedSwitchGuard =
   | {
       readonly kind: "file";
       readonly targetPath: string;
+      readonly reason: UnsavedBlockReason;
+      readonly revealTarget?: SearchRevealTarget;
+      readonly forceEditView?: boolean;
     }
   | {
       readonly kind: "create-file";
       readonly parentDir?: string;
+      readonly reason: UnsavedBlockReason;
     }
   | {
       readonly kind: "workspace-switch";
       readonly workspaceId: string;
       readonly targetLabel: string;
-      readonly hasDirtyFile: boolean;
+      readonly unsavedReason: UnsavedBlockReason | null;
       readonly pendingProposalCount: number;
     }
   | {
       readonly kind: "workspace-open-folder";
       readonly folderPath: string;
       readonly targetLabel: string;
-      readonly hasDirtyFile: boolean;
+      readonly unsavedReason: UnsavedBlockReason | null;
       readonly pendingProposalCount: number;
     }
   | {
@@ -66,14 +96,14 @@ export type UnsavedSwitchGuard =
       readonly name: string;
       readonly parentDir?: string;
       readonly targetLabel: string;
-      readonly hasDirtyFile: boolean;
+      readonly unsavedReason: UnsavedBlockReason | null;
       readonly pendingProposalCount: number;
     }
   | {
       readonly kind: "workspace-remove";
       readonly workspaceId: string;
       readonly targetLabel: string;
-      readonly hasDirtyFile: boolean;
+      readonly unsavedReason: UnsavedBlockReason | null;
       readonly pendingProposalCount: number;
     };
 

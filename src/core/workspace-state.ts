@@ -8,6 +8,7 @@ import type {
   AcceptProposalResult,
   CloseActiveFileOptions,
   ConflictedProposalResult,
+  DeleteEntryKind,
   DiffLine,
   OpenFileBuffer,
   OpenFileOptions,
@@ -15,6 +16,9 @@ import type {
   ProposalKind,
   SaveActiveFileOptions,
   SaveActiveFileResult,
+  WorkspaceSearchMatch,
+  WorkspaceSearchOptions,
+  WorkspaceSearchResult,
 } from "@shared/workspace-types";
 import { computeLineDiff } from "./diff";
 import { getErrnoCode } from "./errno";
@@ -22,10 +26,11 @@ import { WorkspaceError } from "./error";
 import { hashContent } from "./hash";
 import * as sandbox from "./sandbox";
 import {
+  DEFAULT_MAX_SEARCH_MATCHES,
   matchContentLines,
+  matchContentLinesWithRanges,
   Workspace,
   type CreateWorkspaceFolderResult,
-  type DeleteEntryKind,
   type SearchMatch,
   type WorkspaceTree,
 } from "./workspace";
@@ -890,6 +895,133 @@ export class WorkspaceState {
     }
 
     return matches;
+  }
+
+  /**
+   * Performs a structured substring search across `.md` files with optional
+   * case-sensitivity, per-line match column ranges, and a result cap, substituting
+   * the live in-memory buffer for the currently open file.
+   */
+  searchWorkspace(query: string, options?: WorkspaceSearchOptions): WorkspaceSearchResult {
+    if (query.length === 0) {
+      return { matches: [], truncated: false, totalFilesMatched: 0 };
+    }
+
+    const caseSensitive = options?.caseSensitive === true;
+    const rawLimit = options?.maxMatches;
+    const maxMatches =
+      rawLimit === undefined || !Number.isFinite(rawLimit)
+        ? DEFAULT_MAX_SEARCH_MATCHES
+        : Math.max(1, Math.floor(rawLimit));
+    const needleLower = query.toLowerCase();
+
+    const files = this.workspace.listFiles();
+    const activeBuffer = this.activeBuffer;
+
+    // Include an externally-deleted open buffer in sorted path order so truncation stays deterministic.
+    if (
+      activeBuffer &&
+      !files.includes(activeBuffer.path) &&
+      !fs.existsSync(activeBuffer.canonicalPath)
+    ) {
+      files.push(activeBuffer.path);
+      files.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+    }
+
+    const matches: WorkspaceSearchMatch[] = [];
+    let truncated = false;
+
+    for (const relPath of files) {
+      if (activeBuffer && relPath === activeBuffer.path) {
+        if (
+          matchContentLinesWithRanges(
+            relPath,
+            activeBuffer.content,
+            query,
+            needleLower,
+            caseSensitive,
+            maxMatches,
+            matches,
+          )
+        ) {
+          truncated = true;
+          break;
+        }
+        continue;
+      }
+
+      let resolved: string;
+      try {
+        resolved = sandbox.resolveExisting(this.workspace.root, relPath);
+      } catch (err) {
+        if (err instanceof WorkspaceError && err.code === "NotFound") {
+          continue;
+        }
+        throw err;
+      }
+
+      if (activeBuffer && resolved === activeBuffer.canonicalPath) {
+        if (
+          matchContentLinesWithRanges(
+            relPath,
+            activeBuffer.content,
+            query,
+            needleLower,
+            caseSensitive,
+            maxMatches,
+            matches,
+          )
+        ) {
+          truncated = true;
+          break;
+        }
+        continue;
+      }
+
+      let bytes: Buffer;
+      try {
+        bytes = fs.readFileSync(resolved);
+      } catch (err) {
+        if (getErrnoCode(err) === "ENOENT") {
+          continue;
+        }
+        throw WorkspaceError.io(resolved, err);
+      }
+
+      // Skip non-UTF-8 files rather than aborting a workspace-wide search.
+      let content: string;
+      try {
+        content = utf8Decoder.decode(bytes);
+      } catch {
+        continue;
+      }
+
+      if (
+        matchContentLinesWithRanges(
+          relPath,
+          content,
+          query,
+          needleLower,
+          caseSensitive,
+          maxMatches,
+          matches,
+        )
+      ) {
+        truncated = true;
+        break;
+      }
+    }
+
+    const matchedFiles = new Set<string>();
+    for (const match of matches) {
+      matchedFiles.add(match.path);
+    }
+
+    return {
+      matches,
+      truncated,
+      totalFilesMatched: matchedFiles.size,
+    };
   }
 
   /**
