@@ -1459,4 +1459,32 @@ describe("AppController", () => {
       vi.useRealTimers();
     }
   });
+
+  it("searchWorkspace returns empty without an active workspace and delegates with live buffer edits once opened", async () => {
+    const { controller } = createController();
+
+    expect(controller.searchWorkspace("hello")).toEqual({
+      matches: [],
+      truncated: false,
+      totalFilesMatched: 0,
+    });
+
+    const dir = createWorkspaceDir({
+      "notes.md": "Hello world\n",
+      "other.md": "hello again\n",
+    });
+    await controller.openWorkspace(dir);
+
+    controller.openFile("notes.md");
+    controller.updateBuffer("Hello live edit\n");
+
+    const insensitive = controller.searchWorkspace("hello");
+    expect(insensitive.matches).toHaveLength(2);
+    expect(insensitive.matches[0]?.snippet).toBe("Hello live edit");
+    expect(insensitive.totalFilesMatched).toBe(2);
+
+    const sensitive = controller.searchWorkspace("Hello", { caseSensitive: true });
+    expect(sensitive.matches).toHaveLength(1);
+    expect(sensitive.matches[0]?.path).toBe("notes.md");
+  });
 });

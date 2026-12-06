@@ -35,6 +35,8 @@ import {
   type TreeContextMenuAction,
   type Unsubscribe,
   type WorkspaceRegistrySnapshot,
+  type WorkspaceSearchOptions,
+  type WorkspaceSearchResult,
   type WorkspaceSnapshot,
 } from "@shared/ipc";
 
@@ -72,6 +74,12 @@ const api: SaphrenApi = {
       ) as Promise<WorkspaceSnapshot>,
     reveal: (id: string) =>
       ipcRenderer.invoke(IPC_CHANNELS.WORKSPACE_REVEAL, id) as Promise<boolean>,
+    search: (query: string, options?: WorkspaceSearchOptions) =>
+      ipcRenderer.invoke(
+        IPC_CHANNELS.WORKSPACE_SEARCH,
+        query,
+        options,
+      ) as Promise<WorkspaceSearchResult>,
   },
 
   file: {

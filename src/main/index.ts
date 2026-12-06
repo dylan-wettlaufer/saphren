@@ -16,6 +16,7 @@ import {
   type OpenFileOptions,
   type SaveActiveFileOptions,
   type TreeContextMenuAction,
+  type WorkspaceSearchOptions,
 } from "@shared/ipc";
 import { AppController, type AutoSaveFlushResult } from "./app-controller";
 import { parseSafeExternalUrl } from "./external-url";
@@ -88,6 +89,11 @@ function registerIpcHandlers(appController: AppController): void {
   );
   ipcMain.handle(IPC_CHANNELS.WORKSPACE_REVEAL, (_event, id: string) =>
     appController.revealWorkspace(id),
+  );
+  ipcMain.handle(
+    IPC_CHANNELS.WORKSPACE_SEARCH,
+    (_event, query: string, options?: WorkspaceSearchOptions) =>
+      appController.searchWorkspace(query, options),
   );
 
   ipcMain.handle(
