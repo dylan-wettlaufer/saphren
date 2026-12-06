@@ -160,12 +160,12 @@ export function ConnectAgentModal({
   onInstallAgent,
   onClose,
 }: ConnectAgentModalProps) {
-  const [selectedAgentId, setSelectedAgentId] = useState<McpAgentId>(() =>
-    pickInitialAgentId(mcpAgents),
-  );
+  const [userSelectedAgentId, setUserSelectedAgentId] = useState<McpAgentId | null>(null);
+  const selectedAgentId: McpAgentId = userSelectedAgentId ?? pickInitialAgentId(mcpAgents);
   const [manualExpanded, setManualExpanded] = useState(false);
   const [showOtherToken, setShowOtherToken] = useState(false);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const [copyError, setCopyError] = useState<string | null>(null);
   const [tokenRotatedNotice, setTokenRotatedNotice] = useState(false);
   const [installNotice, setInstallNotice] = useState<{
     readonly agentId: McpInstallableAgentId;
@@ -176,20 +176,12 @@ export function ConnectAgentModal({
     readonly message: string;
   } | null>(null);
 
-  const hasAutoSelectedRef = useRef(mcpAgents !== null);
   const copyTimerRef = useRef<number | null>(null);
   const tokenNoticeTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
     void onRefreshAgents();
   }, [onRefreshAgents]);
-
-  useEffect(() => {
-    if (!hasAutoSelectedRef.current && mcpAgents !== null) {
-      hasAutoSelectedRef.current = true;
-      setSelectedAgentId(pickInitialAgentId(mcpAgents));
-    }
-  }, [mcpAgents]);
 
   useEffect(() => {
     return () => {
@@ -217,8 +209,13 @@ export function ConnectAgentModal({
   }, [onClose]);
 
   const copyValue = (key: string, value: string) => {
+    setCopyError(null);
+    if (!navigator.clipboard?.writeText) {
+      setCopyError("Could not copy to clipboard: clipboard API is unavailable.");
+      return;
+    }
     void navigator.clipboard
-      ?.writeText(value)
+      .writeText(value)
       .then(() => {
         setCopiedKey(key);
         if (copyTimerRef.current !== null) {
@@ -228,8 +225,10 @@ export function ConnectAgentModal({
           setCopiedKey((current) => (current === key ? null : current));
         }, 1500);
       })
-      .catch(() => {
-        // Ignore clipboard write rejections in restricted environments.
+      .catch((err: unknown) => {
+        setCopiedKey((current) => (current === key ? null : current));
+        const detail = err instanceof Error && err.message ? `: ${err.message}` : "";
+        setCopyError(`Could not copy to clipboard${detail}.`);
       });
   };
 
@@ -271,6 +270,7 @@ export function ConnectAgentModal({
   );
 
   const handleRegenerateToken = async () => {
+    setUserSelectedAgentId(selectedAgentId);
     setInstallNotice(null);
     setInstallError(null);
     await onRegenerateMcpToken();
@@ -284,6 +284,7 @@ export function ConnectAgentModal({
   };
 
   const handleInstallClick = async (agent: McpAgentStatus) => {
+    setUserSelectedAgentId(agent.id);
     setInstallNotice(null);
     setInstallError(null);
     const outcome = await onInstallAgent(agent.id);
@@ -392,7 +393,7 @@ export function ConnectAgentModal({
                   key={meta.id}
                   type="button"
                   onClick={() => {
-                    setSelectedAgentId(meta.id);
+                    setUserSelectedAgentId(meta.id);
                     setInstallNotice(null);
                     setInstallError(null);
                   }}
@@ -429,7 +430,7 @@ export function ConnectAgentModal({
             <button
               type="button"
               onClick={() => {
-                setSelectedAgentId("other");
+                setUserSelectedAgentId("other");
                 setInstallNotice(null);
                 setInstallError(null);
               }}
@@ -874,9 +875,15 @@ export function ConnectAgentModal({
 
         {/* Footer */}
         <div className="flex shrink-0 items-center justify-between gap-3 border-t border-white/[0.08] px-5 py-3.5">
-          <span className="text-xs/4 text-text-muted">
-            Agent edits always stage as proposals for your review.
-          </span>
+          {copyError ? (
+            <span role="alert" className="text-xs/4 text-danger-text">
+              {copyError}
+            </span>
+          ) : (
+            <span className="text-xs/4 text-text-muted">
+              Agent edits always stage as proposals for your review.
+            </span>
+          )}
           <button
             type="button"
             onClick={onClose}

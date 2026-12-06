@@ -251,6 +251,7 @@ export function MarkdownEditor({
       >
         <div ref={titleContainerRef}>
           <InlineFileTitle
+            key={filePath}
             filePath={filePath}
             documentId={documentId}
             mode={mode}

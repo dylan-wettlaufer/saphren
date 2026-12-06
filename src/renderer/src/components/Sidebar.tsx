@@ -57,6 +57,7 @@ interface SidebarProps {
   onOpenFolder: () => void;
   onRevealWorkspace: (id: string) => void;
   onRemoveWorkspace: (id: string) => void;
+  onError: (err: unknown) => void;
 }
 
 function collectAllFolderPaths(nodes: readonly FileTreeNode[], out: Set<string>): void {
@@ -162,10 +163,15 @@ export function Sidebar({
   onOpenFolder,
   onRevealWorkspace,
   onRemoveWorkspace,
+  onError,
 }: SidebarProps) {
   const isMac = useMemo(() => isMacPlatform(), []);
   const tree = useMemo(() => buildFileTree(files, folders), [files, folders]);
-  const [expandedFolders, setExpandedFolders] = useState<Set<string>>(() => new Set());
+  const [expandedFolders, setExpandedFolders] = useState<Set<string>>(() => {
+    const initial = new Set<string>();
+    collectAllFolderPaths(tree, initial);
+    return initial;
+  });
   const [renamingEntry, setRenamingEntry] = useState<RenamingTreeEntry | null>(null);
   const [renameDraft, setRenameDraft] = useState("");
   const [renameError, setRenameError] = useState<string | null>(null);
@@ -189,21 +195,6 @@ export function Sidebar({
       hoverExpandTimerRef.current = null;
     }
   };
-
-  // Expand all folders and clear transient rename, menu, and drag state when switching workspaces.
-  useEffect(() => {
-    const next = new Set<string>();
-    collectAllFolderPaths(tree, next);
-    setExpandedFolders(next);
-    setRenamingEntry(null);
-    setRenameDraft("");
-    setRenameError(null);
-    setContextMenuTargetPath(null);
-    setDraggedItem(null);
-    draggedItemRef.current = null;
-    setDropTargetDir(null);
-    clearHoverExpandTimer();
-  }, [workspaceRoot]);
 
   useEffect(() => {
     return () => {
@@ -475,8 +466,9 @@ export function Sidebar({
           void onDeleteEntry(relPath, kind);
           break;
       }
-    } catch {
+    } catch (err) {
       setContextMenuTargetPath(null);
+      onError(err);
     }
   };
 

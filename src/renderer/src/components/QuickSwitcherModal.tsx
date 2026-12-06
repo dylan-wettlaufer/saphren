@@ -150,9 +150,14 @@ export function QuickSwitcherModal({
     [files, recentFiles, activePath, query],
   );
 
-  const [selectedIndex, setSelectedIndex] = useState(() =>
-    getInitialSelectedIndex(results, query),
-  );
+  const [rawSelectedIndex, setRawSelectedIndex] = useState<number | null>(null);
+
+  const selectedIndex =
+    results.length === 0
+      ? 0
+      : rawSelectedIndex === null
+        ? getInitialSelectedIndex(results, query)
+        : Math.min(rawSelectedIndex, results.length - 1);
 
   const inputRef = useRef<HTMLInputElement | null>(null);
   const itemRefs = useRef<Array<HTMLButtonElement | null>>([]);
@@ -183,21 +188,6 @@ export function QuickSwitcherModal({
       }
     };
   }, []);
-
-  // Reset selection to the default match whenever the query changes.
-  useEffect(() => {
-    navSourceRef.current = "keyboard";
-    setSelectedIndex(getInitialSelectedIndex(results, query));
-  }, [query]);
-
-  // Keep selection in bounds if files disappear while the switcher is open.
-  useEffect(() => {
-    if (results.length === 0) {
-      setSelectedIndex(0);
-      return;
-    }
-    setSelectedIndex((prev) => (prev >= results.length ? results.length - 1 : prev));
-  }, [results.length]);
 
   // Scroll the keyboard-highlighted row into view without fighting mouse hover.
   useEffect(() => {
@@ -238,7 +228,7 @@ export function QuickSwitcherModal({
       event.preventDefault();
       if (results.length > 0) {
         navSourceRef.current = "keyboard";
-        setSelectedIndex((prev) => (prev + 1) % results.length);
+        setRawSelectedIndex((selectedIndex + 1) % results.length);
       }
       return;
     }
@@ -247,7 +237,7 @@ export function QuickSwitcherModal({
       event.preventDefault();
       if (results.length > 0) {
         navSourceRef.current = "keyboard";
-        setSelectedIndex((prev) => (prev - 1 + results.length) % results.length);
+        setRawSelectedIndex((selectedIndex - 1 + results.length) % results.length);
       }
       return;
     }
@@ -288,7 +278,11 @@ export function QuickSwitcherModal({
             aria-activedescendant={activeOptionId}
             aria-autocomplete="list"
             value={query}
-            onChange={(event) => setQuery(event.target.value)}
+            onChange={(event) => {
+              navSourceRef.current = "keyboard";
+              setQuery(event.target.value);
+              setRawSelectedIndex(null);
+            }}
             onKeyDown={handleInputKeyDown}
             placeholder="Open note…"
             spellCheck={false}
@@ -334,7 +328,7 @@ export function QuickSwitcherModal({
                     }
                     if (selectedIndex !== index) {
                       navSourceRef.current = "pointer";
-                      setSelectedIndex(index);
+                      setRawSelectedIndex(index);
                     }
                   }}
                   onClick={() => openSelected(index)}

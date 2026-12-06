@@ -359,9 +359,11 @@ export class AppController {
         wasActive: false,
         activeWorkspace: this.currentSnapshot(),
         registry: removal.snapshot,
+        notice: null,
       };
     }
 
+    let notice: string | null = null;
     if (removal.wasActive) {
       await this.teardownActiveWorkspace();
 
@@ -372,7 +374,9 @@ export class AppController {
             name: removal.nextValid.name,
             kind: removal.nextValid.kind,
           });
-        } catch {
+        } catch (err) {
+          const detail = err instanceof Error ? err.message : String(err);
+          notice = `Could not open workspace "${removal.nextValid.name}": ${detail}`;
           this.emit(IPC_CHANNELS.EVENT_TREE_UPDATED, { files: [], folders: [] });
           this.emit(IPC_CHANNELS.EVENT_PROPOSALS_UPDATED, []);
         }
@@ -390,6 +394,7 @@ export class AppController {
       wasActive: removal.wasActive,
       activeWorkspace: this.currentSnapshot(),
       registry: snapshot,
+      notice,
     };
   }
 

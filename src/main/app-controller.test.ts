@@ -836,6 +836,62 @@ describe("AppController", () => {
     expect(emptyText).toContain("NoWorkspaceOpen");
   });
 
+  it("surfaces a notice when fallback workspace mount fails during removeWorkspace", async () => {
+    const tmpBase = createWorkspaceDir({});
+    const registry = new WorkspaceRegistry({
+      registryFilePath: path.join(tmpBase, "workspaces.json"),
+      defaultWorkspacesDir: path.join(tmpBase, "Workspaces"),
+    });
+
+    let failNextStart = false;
+    const events: Array<{ channel: string; payload: unknown }> = [];
+    const controller = new AppController({
+      registry,
+      emit: (channel, payload) => {
+        events.push({ channel, payload });
+      },
+      createWatcher: () => {
+        let running = false;
+        const stub: ControllerWatcher = {
+          get isRunning() {
+            return running;
+          },
+          start: async () => {
+            if (failNextStart) {
+              failNextStart = false;
+              throw new Error("simulated watcher failure");
+            }
+            running = true;
+          },
+          stop: async () => {
+            running = false;
+          },
+          on: () => stub as unknown as ReturnType<ControllerWatcher["on"]>,
+          removeAllListeners: () =>
+            stub as unknown as ReturnType<ControllerWatcher["removeAllListeners"]>,
+          suppressRename: () => {},
+          clearSuppressedRename: () => {},
+          suppressFolderRename: () => {},
+          clearSuppressedFolderRename: () => {},
+          suppressDelete: () => {},
+          clearSuppressedDelete: () => {},
+        };
+        return stub;
+      },
+    });
+    controllers.push(controller);
+
+    await controller.bootstrapWorkspace();
+    const workSnap = await controller.createWorkspace({ name: "Work" });
+
+    failNextStart = true;
+    const removal = await controller.removeWorkspace(workSnap.id!);
+    expect(removal.wasActive).toBe(true);
+    expect(removal.activeWorkspace).toBeNull();
+    expect(removal.notice).toContain("Personal");
+    expect(removal.notice).toContain("simulated watcher failure");
+  });
+
   it("returns NoWorkspaceOpen to in-flight MCP requests while awaiting old watcher teardown mid-switch", async () => {
     const folderA = createWorkspaceDir({ "a.md": "# A\n" });
     const folderB = createWorkspaceDir({ "b.md": "# B\n" });

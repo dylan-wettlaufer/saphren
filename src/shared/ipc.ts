@@ -126,6 +126,7 @@ export interface RemoveWorkspaceResult {
   readonly wasActive: boolean;
   readonly activeWorkspace: WorkspaceSnapshot | null;
   readonly registry: WorkspaceRegistrySnapshot;
+  readonly notice: string | null;
 }
 
 /** Outcome returned by `file.rename`. */
