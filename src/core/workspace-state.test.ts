@@ -498,6 +498,7 @@ describe("WorkspaceState proposals", () => {
     expect(closedResult).toEqual({
       status: "accepted",
       id: closedProposal.id,
+      kind: "edit",
       path: "closed.md",
       openFile: null,
     });
@@ -512,6 +513,7 @@ describe("WorkspaceState proposals", () => {
     expect(openResult).toEqual({
       status: "accepted",
       id: openProposal.id,
+      kind: "edit",
       path: "open.md",
       openFile: {
         path: "open.md",
@@ -546,6 +548,8 @@ describe("WorkspaceState proposals", () => {
       status: "conflict",
       proposal,
       currentHash: hashContent("user newer edit\n"),
+      conflictReason: "hash_mismatch",
+      canForceOverwrite: true,
     });
     // Proposal stays in the queue; disk and live buffer are untouched.
     expect(state.proposals.size).toBe(1);
@@ -560,6 +564,7 @@ describe("WorkspaceState proposals", () => {
     expect(forced).toEqual({
       status: "accepted",
       id: proposal.id,
+      kind: "edit",
       path: "notes.md",
       openFile: {
         path: "notes.md",
@@ -581,6 +586,8 @@ describe("WorkspaceState proposals", () => {
       status: "conflict",
       proposal: deletedProposal,
       currentHash: null,
+      conflictReason: "hash_mismatch",
+      canForceOverwrite: true,
     });
     expect(state.getProposal(deletedProposal.id)).toEqual(deletedProposal);
 
@@ -647,6 +654,8 @@ describe("WorkspaceState proposals", () => {
         status: "conflict",
         proposal: propB,
         currentHash: hashContent("B edited externally\n"),
+        conflictReason: "hash_mismatch",
+        canForceOverwrite: true,
       },
     ]);
 
@@ -1005,6 +1014,216 @@ describe("WorkspaceState proposals", () => {
     expect(renamed.migratedProposal?.id).toBe(pOther.id);
     expect(renamed.migratedProposal?.path).toBe("renamed.md");
     expect(state.getProposalForPath("renamed.md")?.id).toBe(pOther.id);
+  });
+
+  it("stages file and folder creation proposals without touching disk and creates nested parents on accept", () => {
+    const dir = makeTempDir();
+    const state = WorkspaceState.open(dir);
+
+    const fileProp = state.proposeCreateFile(
+      "projects/q4/plan.md",
+      "# Q4 Plan\nLine 2\n",
+      "Draft Q4 plan",
+    );
+    expect(fileProp.kind).toBe("create_file");
+    expect(fileProp.path).toBe("projects/q4/plan.md");
+    expect(fileProp.baseHash).toBeNull();
+    expect(fileProp.diffLines).toEqual([
+      { type: "added", value: "# Q4 Plan" },
+      { type: "added", value: "Line 2" },
+    ]);
+
+    const folderProp = state.proposeCreateFolder("archive/2026", "Archive folder");
+    expect(folderProp.kind).toBe("create_folder");
+    expect(folderProp.path).toBe("archive/2026");
+    expect(folderProp.baseHash).toBeNull();
+    expect(folderProp.proposedContent).toBe("");
+    expect(folderProp.diffLines).toEqual([]);
+
+    // Staging MUST NOT create files or parent directories on disk.
+    expect(fs.existsSync(path.join(dir, "projects"))).toBe(false);
+    expect(fs.existsSync(path.join(dir, "archive"))).toBe(false);
+
+    // Re-proposing the same path replaces the prior creation proposal.
+    const replaced = state.proposeCreateFile(
+      "projects/q4/plan.md",
+      "# Q4 Plan v2\n",
+      "Revised draft",
+    );
+    expect(replaced.id).not.toBe(fileProp.id);
+    expect(state.getProposal(fileProp.id)).toBeNull();
+    expect(state.getProposal(replaced.id)?.proposedContent).toBe("# Q4 Plan v2\n");
+
+    // Accepting creates missing parents and materializes file and folder on disk.
+    const acceptedFile = state.acceptProposal(replaced.id);
+    expect(acceptedFile).toEqual({
+      status: "accepted",
+      id: replaced.id,
+      kind: "create_file",
+      path: "projects/q4/plan.md",
+      openFile: null,
+    });
+    expect(fs.readFileSync(path.join(dir, "projects/q4/plan.md"), "utf8")).toBe("# Q4 Plan v2\n");
+
+    const acceptedFolder = state.acceptProposal(folderProp.id);
+    expect(acceptedFolder).toEqual({
+      status: "accepted",
+      id: folderProp.id,
+      kind: "create_folder",
+      path: "archive/2026",
+      openFile: null,
+    });
+    expect(fs.statSync(path.join(dir, "archive/2026")).isDirectory()).toBe(true);
+    expect(state.listProposals()).toEqual([]);
+  });
+
+  it("blocks incompatible pending proposals including pending ancestor-file collisions", () => {
+    const dir = makeTempDir();
+    fs.writeFileSync(path.join(dir, "existing.md"), "# Existing\n");
+    const state = WorkspaceState.open(dir);
+
+    // Existing disk collisions and ancestor-file blocks.
+    expectErrorCode(
+      () => state.proposeCreateFile("existing.md", "dup", "Duplicate"),
+      "AlreadyExists",
+    );
+    expectErrorCode(
+      () => state.proposeCreateFile("existing.md/child.md", "bad", "Under disk file"),
+      "NotADirectory",
+    );
+    expectErrorCode(
+      () => state.proposeCreateFolder("existing.md/sub", "Under disk file"),
+      "NotADirectory",
+    );
+
+    // Pending create_file at `foo.md` blocks nested proposals under `foo.md/...` and a folder at `foo.md`.
+    const fooFile = state.proposeCreateFile("foo.md", "# Foo\n", "Create foo");
+    expectErrorCode(
+      () => state.proposeCreateFile("foo.md/bar.md", "# Bar\n", "Nested under pending file"),
+      "NotADirectory",
+    );
+    expectErrorCode(
+      () => state.proposeCreateFolder("foo.md/sub", "Folder under pending file"),
+      "NotADirectory",
+    );
+    expectErrorCode(
+      () => state.proposeCreateFolder("foo.md", "Folder colliding with pending file"),
+      "AlreadyExists",
+    );
+
+    // Pending nested proposal at `bar.md/child.md` blocks a create_file at `bar.md`.
+    state.proposeCreateFile("bar.md/child.md", "# Child\n", "Nested child");
+    expectErrorCode(
+      () => state.proposeCreateFile("bar.md", "# Bar\n", "File colliding with pending parent"),
+      "AlreadyExists",
+    );
+
+    // Compatible parent folder + nested file proposals are both allowed.
+    const docsFolder = state.proposeCreateFolder("docs", "Docs dir");
+    const docsGuide = state.proposeCreateFile("docs/guide.md", "# Guide\n", "Docs guide");
+    expect(docsFolder.kind).toBe("create_folder");
+    expect(docsGuide.kind).toBe("create_file");
+
+    // Rejecting fooFile leaves disk untouched and unblocks creating a folder at foo.md.
+    state.rejectProposal(fooFile.id);
+    expect(fs.existsSync(path.join(dir, "foo.md"))).toBe(false);
+    expect(state.proposeCreateFolder("foo.md", "Now allowed").kind).toBe("create_folder");
+  });
+
+  it("handles accept-time collisions: forceable file conflict, idempotent folder accept, and non-forceable type mismatches", () => {
+    const dir = makeTempDir();
+    const state = WorkspaceState.open(dir);
+
+    // 1. File appears on disk after staging create_file -> conflict (canForceOverwrite: true).
+    const fileProp = state.proposeCreateFile("race.md", "# Agent\n", "Create race");
+    fs.writeFileSync(path.join(dir, "race.md"), "# User\n");
+
+    const fileConflict = state.acceptProposal(fileProp.id);
+    expect(fileConflict).toEqual({
+      status: "conflict",
+      proposal: fileProp,
+      currentHash: hashContent("# User\n"),
+      conflictReason: "already_exists",
+      canForceOverwrite: true,
+    });
+    expect(fs.readFileSync(path.join(dir, "race.md"), "utf8")).toBe("# User\n");
+
+    // Force-accepting overwrites the file and updates the open buffer if open.
+    state.openFile("race.md");
+    const forcedFile = state.acceptProposal(fileProp.id, { force: true });
+    expect(forcedFile.status).toBe("accepted");
+    if (forcedFile.status === "accepted") {
+      expect(forcedFile.kind).toBe("create_file");
+      expect(forcedFile.openFile?.content).toBe("# Agent\n");
+      expect(forcedFile.openFile?.isDirty).toBe(false);
+    }
+    expect(fs.readFileSync(path.join(dir, "race.md"), "utf8")).toBe("# Agent\n");
+
+    // 2. Directory appears at create_file path -> non-forceable type_mismatch even with force: true.
+    const fileVsDir = state.proposeCreateFile("clash.md", "# Clash\n", "File vs dir");
+    fs.mkdirSync(path.join(dir, "clash.md"));
+    const dirClash = state.acceptProposal(fileVsDir.id, { force: true });
+    expect(dirClash).toEqual({
+      status: "conflict",
+      proposal: fileVsDir,
+      currentHash: null,
+      conflictReason: "type_mismatch",
+      canForceOverwrite: false,
+    });
+    expect(fs.statSync(path.join(dir, "clash.md")).isDirectory()).toBe(true);
+
+    // 3. Directory appears at create_folder path -> idempotent accept.
+    const folderProp = state.proposeCreateFolder("ready-dir", "Create folder");
+    fs.mkdirSync(path.join(dir, "ready-dir"));
+    const idempotent = state.acceptProposal(folderProp.id);
+    expect(idempotent).toEqual({
+      status: "accepted",
+      id: folderProp.id,
+      kind: "create_folder",
+      path: "ready-dir",
+      openFile: null,
+    });
+    expect(state.getProposal(folderProp.id)).toBeNull();
+
+    // 4. File appears at create_folder path -> non-forceable type_mismatch even with force: true.
+    const folderVsFile = state.proposeCreateFolder("file-here", "Folder vs file");
+    fs.writeFileSync(path.join(dir, "file-here"), "data");
+    const fileClash = state.acceptProposal(folderVsFile.id, { force: true });
+    expect(fileClash).toEqual({
+      status: "conflict",
+      proposal: folderVsFile,
+      currentHash: null,
+      conflictReason: "type_mismatch",
+      canForceOverwrite: false,
+    });
+    expect(fs.statSync(path.join(dir, "file-here")).isFile()).toBe(true);
+  });
+
+  it("applies mixed edit, create_file, and create_folder proposals cleanly in acceptAllProposals", () => {
+    const dir = makeTempDir();
+    fs.writeFileSync(path.join(dir, "existing.md"), "v1\n");
+    const state = WorkspaceState.open(dir);
+
+    // Queue nested file BEFORE its parent folder proposal to confirm order independence.
+    state.proposeCreateFile("guides/intro.md", "# Intro\n", "Create intro");
+    state.proposeCreateFolder("guides", "Create guides folder");
+    state.proposeEdit("existing.md", "v2\n", "Update existing");
+    const conflicted = state.proposeCreateFile("taken.md", "# Taken\n", "Will collide");
+    fs.writeFileSync(path.join(dir, "taken.md"), "# Already on disk\n");
+
+    const batch = state.acceptAllProposals();
+    expect(batch.accepted.map((item) => `${item.kind}:${item.path}`)).toEqual([
+      "create_file:guides/intro.md",
+      "create_folder:guides",
+      "edit:existing.md",
+    ]);
+    expect(batch.conflicted).toHaveLength(1);
+    expect(batch.conflicted[0]?.proposal.id).toBe(conflicted.id);
+    expect(batch.conflicted[0]?.conflictReason).toBe("already_exists");
+    expect(fs.readFileSync(path.join(dir, "guides/intro.md"), "utf8")).toBe("# Intro\n");
+    expect(fs.statSync(path.join(dir, "guides")).isDirectory()).toBe(true);
+    expect(fs.readFileSync(path.join(dir, "existing.md"), "utf8")).toBe("v2\n");
+    expect(fs.readFileSync(path.join(dir, "taken.md"), "utf8")).toBe("# Already on disk\n");
   });
 
   it("searchWorkspace returns per-line ranges, supports case sensitivity, live unsaved buffers, and truncation", () => {

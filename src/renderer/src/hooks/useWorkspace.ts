@@ -173,7 +173,10 @@ export interface UseWorkspaceResult {
   searchRevealTarget: SearchRevealTarget | null;
   proposals: readonly PendingChange[];
   proposalsByPath: ReadonlyMap<string, PendingChange>;
+  selectedProposalId: string | null;
+  reviewingProposal: PendingChange | null;
   activeProposal: PendingChange | null;
+  lastAcceptedFolder: { readonly path: string; readonly seq: number } | null;
   proposalViewMode: ProposalViewMode;
   setProposalViewMode: (mode: ProposalViewMode) => void;
   staleConflicts: ReadonlyMap<string, StaleProposalConflict>;
@@ -206,6 +209,8 @@ export interface UseWorkspaceResult {
   pickFolderLocation: () => Promise<string | null>;
   openFolder: () => Promise<void>;
   selectFile: (relPath: string, options?: { discardDirty?: boolean }) => Promise<void>;
+  selectProposal: (proposalId: string) => Promise<void>;
+  selectProposalOrFileByPath: (relPath: string) => Promise<void>;
   openFileAtMatch: (
     relPath: string,
     line: number,
@@ -256,6 +261,11 @@ export function useWorkspace(): UseWorkspaceResult {
   const [searchRevealTarget, setSearchRevealTarget] = useState<SearchRevealTarget | null>(null);
   const revealSeqRef = useRef(0);
   const [proposals, setProposals] = useState<readonly PendingChange[]>([]);
+  const [selectedProposalId, setSelectedProposalId] = useState<string | null>(null);
+  const [lastAcceptedFolder, setLastAcceptedFolder] = useState<{
+    readonly path: string;
+    readonly seq: number;
+  } | null>(null);
   const [proposalViewMode, setProposalViewMode] = useState<ProposalViewMode>("diff");
   const [staleConflicts, setStaleConflicts] = useState<Map<string, StaleProposalConflict>>(
     () => new Map(),
@@ -292,6 +302,11 @@ export function useWorkspace(): UseWorkspaceResult {
   const proposalsRef = useRef<readonly PendingChange[]>([]);
   proposalsRef.current = proposals;
 
+  const selectedProposalIdRef = useRef<string | null>(null);
+  selectedProposalIdRef.current = selectedProposalId;
+  const selectedProposalPathRef = useRef<string | null>(null);
+  const acceptedFolderSeqRef = useRef(0);
+
   // Monotonic sequence so out-of-order IPC responses from rapid typing never clobber newer text.
   const bufferSyncSeqRef = useRef(0);
   // Latest in-flight `file.updateBuffer` promise so rename can flush pending keystrokes first.
@@ -318,12 +333,22 @@ export function useWorkspace(): UseWorkspaceResult {
     return map;
   }, [proposals]);
 
+  const reviewingProposal = useMemo(() => {
+    if (!selectedProposalId) {
+      return null;
+    }
+    return proposals.find((p) => p.id === selectedProposalId) ?? null;
+  }, [proposals, selectedProposalId]);
+
   const activeProposal = useMemo(() => {
+    if (reviewingProposal) {
+      return reviewingProposal;
+    }
     if (!openFile) {
       return null;
     }
     return proposalsByPath.get(openFile.path) ?? null;
-  }, [openFile, proposalsByPath]);
+  }, [reviewingProposal, openFile, proposalsByPath]);
 
   const activeStaleConflict = useMemo(() => {
     if (!activeProposal) {
@@ -374,6 +399,9 @@ export function useWorkspace(): UseWorkspaceResult {
       setAcceptAllNotice(null);
       setUnsavedSwitchGuard(null);
       setDeleteConfirmGuard(null);
+      setSelectedProposalId(null);
+      selectedProposalPathRef.current = null;
+      setLastAcceptedFolder(null);
       setProposalViewMode("diff");
       if (!snapshot) {
         setProposals([]);
@@ -544,6 +572,33 @@ export function useWorkspace(): UseWorkspaceResult {
         }
         return changed ? pruned : prev;
       });
+
+      const selectedId = selectedProposalIdRef.current;
+      if (selectedId) {
+        const stillPresent = nextProposals.find((p) => p.id === selectedId);
+        if (!stillPresent) {
+          const prevPath = selectedProposalPathRef.current;
+          const replacement =
+            prevPath !== null
+              ? nextProposals.find(
+                  (p) =>
+                    p.path === prevPath &&
+                    (p.kind === "create_file" || p.kind === "create_folder"),
+                )
+              : undefined;
+          if (replacement) {
+            selectedProposalIdRef.current = replacement.id;
+            selectedProposalPathRef.current = replacement.path;
+            setSelectedProposalId(replacement.id);
+          } else {
+            selectedProposalIdRef.current = null;
+            selectedProposalPathRef.current = null;
+            setSelectedProposalId(null);
+          }
+        } else {
+          selectedProposalPathRef.current = stillPresent.path;
+        }
+      }
 
       const current = openFileRef.current;
       if (current) {
@@ -877,6 +932,9 @@ export function useWorkspace(): UseWorkspaceResult {
       }
       const current = openFileRef.current;
       if (current && current.path === targetPath) {
+        selectedProposalIdRef.current = null;
+        selectedProposalPathRef.current = null;
+        setSelectedProposalId(null);
         if (options?.forceEditView) {
           setProposalViewMode("edit");
           if (revealTarget) {
@@ -911,6 +969,9 @@ export function useWorkspace(): UseWorkspaceResult {
           targetPath,
           options?.discardDirty ? { discardDirty: true } : undefined,
         );
+        selectedProposalIdRef.current = null;
+        selectedProposalPathRef.current = null;
+        setSelectedProposalId(null);
         openFileRef.current = buffer;
         setOpenFile(buffer);
         setRecentFiles((prev) => {
@@ -997,6 +1058,9 @@ export function useWorkspace(): UseWorkspaceResult {
         });
         openFileRef.current = result.buffer;
         filesRef.current = result.files;
+        selectedProposalIdRef.current = null;
+        selectedProposalPathRef.current = null;
+        setSelectedProposalId(null);
         setFiles(result.files);
         setFolders(result.folders);
         setOpenFile(result.buffer);
@@ -1789,59 +1853,116 @@ export function useWorkspace(): UseWorkspaceResult {
     await runGuardedTransition(guard);
   }, [unsavedSwitchGuard, runGuardedTransition]);
 
-  const acceptProposal = useCallback(async (id: string, force = false) => {
-    setProposalBusy(true);
-    setErrorMessage(null);
-    try {
-      const result = await window.saphren.proposals.accept(id, { force });
-      if (result.status === "accepted") {
-        if (result.openFile) {
-          bufferSyncSeqRef.current += 1;
-          openFileRef.current = result.openFile;
-          setOpenFile(result.openFile);
-          setReloadVersion((v) => v + 1);
-          setExternalConflict(null);
-          setSaveError(null);
-        }
-        setStaleConflicts((prev) => {
-          if (!prev.has(id)) {
-            return prev;
-          }
-          const next = new Map(prev);
-          next.delete(id);
-          return next;
-        });
-        setAcceptAllNotice((prev) => {
-          if (!prev) {
-            return null;
-          }
-          const remaining = prev.conflictedPaths.filter((p) => p !== result.path);
-          return remaining.length === 0 ? null : { ...prev, conflictedPaths: remaining };
-        });
-      } else {
-        setStaleConflicts((prev) => {
-          const next = new Map(prev);
-          next.set(result.proposal.id, {
-            proposalId: result.proposal.id,
-            path: result.proposal.path,
-            currentHash: result.currentHash,
-          });
-          return next;
-        });
+  const selectProposal = useCallback(
+    async (proposalId: string) => {
+      const target = proposalsRef.current.find((p) => p.id === proposalId);
+      if (!target) {
+        return;
       }
-    } catch (err) {
-      setErrorMessage(getErrorMessage(err));
-    } finally {
-      setProposalBusy(false);
-    }
-  }, []);
+      if (target.kind === "edit") {
+        await selectFile(target.path);
+        return;
+      }
+      setErrorMessage(null);
+      selectedProposalIdRef.current = target.id;
+      selectedProposalPathRef.current = target.path;
+      setSelectedProposalId(target.id);
+      setProposalViewMode("diff");
+    },
+    [selectFile],
+  );
+
+  const selectProposalOrFileByPath = useCallback(
+    async (relPath: string) => {
+      const pending = proposalsRef.current.find((p) => p.path === relPath);
+      if (pending && (pending.kind === "create_file" || pending.kind === "create_folder")) {
+        await selectProposal(pending.id);
+        return;
+      }
+      await selectFile(relPath);
+    },
+    [selectFile, selectProposal],
+  );
+
+  const acceptProposal = useCallback(
+    async (id: string, force = false) => {
+      const wasReviewing = selectedProposalIdRef.current === id;
+      setProposalBusy(true);
+      setErrorMessage(null);
+      try {
+        const result = await window.saphren.proposals.accept(id, { force });
+        if (result.status === "accepted") {
+          if (wasReviewing) {
+            selectedProposalIdRef.current = null;
+            selectedProposalPathRef.current = null;
+            setSelectedProposalId(null);
+          }
+          if (result.openFile) {
+            bufferSyncSeqRef.current += 1;
+            openFileRef.current = result.openFile;
+            setOpenFile(result.openFile);
+            setReloadVersion((v) => v + 1);
+            setExternalConflict(null);
+            setSaveError(null);
+          } else if (
+            result.kind === "create_file" &&
+            wasReviewing &&
+            (!openFileRef.current || !openFileRef.current.isDirty)
+          ) {
+            await selectFile(result.path);
+          } else if (result.kind === "create_folder") {
+            acceptedFolderSeqRef.current += 1;
+            setLastAcceptedFolder({ path: result.path, seq: acceptedFolderSeqRef.current });
+          }
+          setStaleConflicts((prev) => {
+            if (!prev.has(id)) {
+              return prev;
+            }
+            const next = new Map(prev);
+            next.delete(id);
+            return next;
+          });
+          setAcceptAllNotice((prev) => {
+            if (!prev) {
+              return null;
+            }
+            const remaining = prev.conflictedPaths.filter((p) => p !== result.path);
+            return remaining.length === 0 ? null : { ...prev, conflictedPaths: remaining };
+          });
+        } else {
+          setStaleConflicts((prev) => {
+            const next = new Map(prev);
+            next.set(result.proposal.id, {
+              proposalId: result.proposal.id,
+              path: result.proposal.path,
+              currentHash: result.currentHash,
+              conflictReason: result.conflictReason,
+              canForceOverwrite: result.canForceOverwrite,
+            });
+            return next;
+          });
+        }
+      } catch (err) {
+        setErrorMessage(getErrorMessage(err));
+      } finally {
+        setProposalBusy(false);
+      }
+    },
+    [selectFile],
+  );
 
   const rejectProposal = useCallback(async (id: string) => {
     const targetProposal = proposalsRef.current.find((p) => p.id === id);
+    const wasReviewing = selectedProposalIdRef.current === id;
     setProposalBusy(true);
     setErrorMessage(null);
     try {
       await window.saphren.proposals.reject(id);
+      if (wasReviewing) {
+        selectedProposalIdRef.current = null;
+        selectedProposalPathRef.current = null;
+        setSelectedProposalId(null);
+      }
       setStaleConflicts((prev) => {
         if (!prev.has(id)) {
           return prev;
@@ -1870,10 +1991,13 @@ export function useWorkspace(): UseWorkspaceResult {
     if (proposalsRef.current.length === 0) {
       return;
     }
+    const reviewedId = selectedProposalIdRef.current;
     setProposalBusy(true);
     setErrorMessage(null);
     try {
       const result = await window.saphren.proposals.acceptAll();
+      let reviewedAcceptedFile: string | null = null;
+      let lastAcceptedFolderPath: string | null = null;
       for (const accepted of result.accepted) {
         if (accepted.openFile) {
           bufferSyncSeqRef.current += 1;
@@ -1883,6 +2007,25 @@ export function useWorkspace(): UseWorkspaceResult {
           setExternalConflict(null);
           setSaveError(null);
         }
+        if (accepted.id === reviewedId) {
+          selectedProposalIdRef.current = null;
+          selectedProposalPathRef.current = null;
+          setSelectedProposalId(null);
+          if (accepted.kind === "create_file" && !accepted.openFile) {
+            reviewedAcceptedFile = accepted.path;
+          }
+        }
+        if (accepted.kind === "create_folder") {
+          lastAcceptedFolderPath = accepted.path;
+        }
+      }
+
+      if (lastAcceptedFolderPath) {
+        acceptedFolderSeqRef.current += 1;
+        setLastAcceptedFolder({
+          path: lastAcceptedFolderPath,
+          seq: acceptedFolderSeqRef.current,
+        });
       }
 
       if (result.conflicted.length > 0) {
@@ -1896,6 +2039,8 @@ export function useWorkspace(): UseWorkspaceResult {
               proposalId: conflict.proposal.id,
               path: conflict.proposal.path,
               currentHash: conflict.currentHash,
+              conflictReason: conflict.conflictReason,
+              canForceOverwrite: conflict.canForceOverwrite,
             });
           }
           return next;
@@ -1906,17 +2051,33 @@ export function useWorkspace(): UseWorkspaceResult {
           conflictedPaths,
         });
 
+        const firstConflict = result.conflicted[0];
         const current = openFileRef.current;
-        const firstConflictedPath = conflictedPaths[0];
-        if (
-          firstConflictedPath &&
-          (!current || (!current.isDirty && !conflictedPaths.includes(current.path)))
-        ) {
-          await selectFile(firstConflictedPath);
+        if (firstConflict) {
+          if (
+            firstConflict.proposal.kind === "create_file" ||
+            firstConflict.proposal.kind === "create_folder"
+          ) {
+            selectedProposalIdRef.current = firstConflict.proposal.id;
+            selectedProposalPathRef.current = firstConflict.proposal.path;
+            setSelectedProposalId(firstConflict.proposal.id);
+            setProposalViewMode("diff");
+          } else if (
+            !current ||
+            (!current.isDirty && !conflictedPaths.includes(current.path))
+          ) {
+            await selectFile(firstConflict.proposal.path);
+          }
         }
       } else {
         setStaleConflicts(new Map());
         setAcceptAllNotice(null);
+        if (
+          reviewedAcceptedFile &&
+          (!openFileRef.current || !openFileRef.current.isDirty)
+        ) {
+          await selectFile(reviewedAcceptedFile);
+        }
       }
     } catch (err) {
       setErrorMessage(getErrorMessage(err));
@@ -1930,15 +2091,24 @@ export function useWorkspace(): UseWorkspaceResult {
     if (list.length === 0) {
       return;
     }
+    const selectedId = selectedProposalIdRef.current;
     const currentPath = openFileRef.current?.path ?? null;
-    const currentIndex = currentPath ? list.findIndex((p) => p.path === currentPath) : -1;
+    const currentIndex = selectedId
+      ? list.findIndex((p) => p.id === selectedId)
+      : currentPath
+        ? list.findIndex((p) => p.path === currentPath)
+        : -1;
     const nextProposal = list[(currentIndex + 1) % list.length]!;
-    if (nextProposal.path === currentPath) {
+    if (nextProposal.kind === "create_file" || nextProposal.kind === "create_folder") {
+      await selectProposal(nextProposal.id);
+      return;
+    }
+    if (nextProposal.path === currentPath && !selectedId) {
       setProposalViewMode("diff");
       return;
     }
     await selectFile(nextProposal.path);
-  }, [selectFile]);
+  }, [selectFile, selectProposal]);
 
   const refreshMcpAgents = useCallback(async () => {
     setMcpAgentsLoading(true);
@@ -2074,7 +2244,10 @@ export function useWorkspace(): UseWorkspaceResult {
     searchRevealTarget,
     proposals,
     proposalsByPath,
+    selectedProposalId,
+    reviewingProposal,
     activeProposal,
+    lastAcceptedFolder,
     proposalViewMode,
     setProposalViewMode,
     staleConflicts,
@@ -2107,6 +2280,8 @@ export function useWorkspace(): UseWorkspaceResult {
     pickFolderLocation,
     openFolder,
     selectFile,
+    selectProposal,
+    selectProposalOrFileByPath,
     openFileAtMatch,
     createFile,
     createFolder,

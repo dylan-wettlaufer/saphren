@@ -13,6 +13,7 @@ import type {
   OpenFileBuffer,
   OpenFileOptions,
   PendingChange,
+  ProposalKind,
   SaveActiveFileOptions,
   SaveActiveFileResult,
   WorkspaceSearchMatch,
@@ -184,9 +185,10 @@ interface InternalBuffer {
 
 interface InternalProposal {
   readonly id: string;
+  readonly kind: ProposalKind;
   readonly path: string;
   readonly canonicalPath: string;
-  readonly baseHash: string;
+  readonly baseHash: string | null;
   readonly proposedContent: string;
   readonly reason: string;
   readonly diffLines: readonly DiffLine[];
@@ -215,6 +217,7 @@ function toSnapshot(buffer: InternalBuffer): OpenFileBuffer {
 function toProposalSnapshot(proposal: InternalProposal): PendingChange {
   return {
     id: proposal.id,
+    kind: proposal.kind,
     path: proposal.path,
     baseHash: proposal.baseHash,
     proposedContent: proposal.proposedContent,
@@ -1046,6 +1049,7 @@ export class WorkspaceState {
 
     const proposal: InternalProposal = {
       id: randomUUID(),
+      kind: "edit",
       path: current.path,
       canonicalPath,
       baseHash: current.contentHash,
@@ -1062,12 +1066,146 @@ export class WorkspaceState {
   }
 
   /**
-   * Accepts a pending proposal by `id`, writing its `proposedContent` atomically
-   * to disk and updating the active open buffer if that file is currently open.
+   * Stages a proposed new `.md` file without writing to disk.
    *
-   * Unless `options.force` is `true`, verifies the current content hash (live
-   * buffer if open, else disk) still matches `proposal.baseHash`. On mismatch,
-   * keeps the proposal queued and returns `{ status: "conflict", ... }`.
+   * Validates path segments and sandbox boundaries, rejects existing disk entries,
+   * ancestor-file blocks (on disk or in pending proposals), and incompatible pending
+   * proposals. Replaces any prior pending `create_file` proposal for the same path.
+   */
+  proposeCreateFile(relPath: string, content: string, reason: string): PendingChange {
+    const normalized = sandbox.validateNewFilePath(relPath);
+    const inspection = this.workspace.inspectCreateTarget(normalized);
+    if (inspection.status === "ancestor_not_directory") {
+      throw WorkspaceError.notADirectory(normalized);
+    }
+    if (inspection.status === "exists_file" || inspection.status === "exists_directory") {
+      throw WorkspaceError.alreadyExists(normalized);
+    }
+    if (this.activeBuffer && this.matchesActive(normalized, inspection.resolvedPath)) {
+      throw WorkspaceError.alreadyExists(normalized);
+    }
+
+    const normalizedLower = normalized.toLowerCase();
+    let replacedProposal: InternalProposal | null = null;
+    for (const existing of this.pendingProposals.values()) {
+      const existingLower = existing.path.toLowerCase();
+      const samePath =
+        existing.canonicalPath === inspection.resolvedPath || existingLower === normalizedLower;
+      if (samePath) {
+        if (existing.kind === "create_file") {
+          replacedProposal = existing;
+          continue;
+        }
+        throw WorkspaceError.alreadyExists(normalized);
+      }
+
+      // Block creating under a pending file path (e.g. `foo.md/bar.md` when `foo.md` is pending).
+      if (
+        (existing.kind === "create_file" || existing.kind === "edit") &&
+        normalizedLower.startsWith(`${existingLower}/`)
+      ) {
+        throw WorkspaceError.notADirectory(normalized);
+      }
+
+      // Block creating a file where a pending descendant already assumes a folder.
+      if (existingLower.startsWith(`${normalizedLower}/`)) {
+        throw WorkspaceError.alreadyExists(normalized);
+      }
+    }
+
+    if (replacedProposal) {
+      this.removeProposal(replacedProposal);
+    }
+
+    const proposal: InternalProposal = {
+      id: randomUUID(),
+      kind: "create_file",
+      path: normalized,
+      canonicalPath: inspection.resolvedPath,
+      baseHash: null,
+      proposedContent: content,
+      reason,
+      diffLines: computeLineDiff("", content),
+      createdAt: new Date().toISOString(),
+    };
+
+    this.pendingProposals.set(proposal.id, proposal);
+    this.proposalIdByCanonicalPath.set(proposal.canonicalPath, proposal.id);
+
+    return toProposalSnapshot(proposal);
+  }
+
+  /**
+   * Stages a proposed new directory without writing to disk.
+   *
+   * Validates path segments and sandbox boundaries, rejects existing disk entries,
+   * ancestor-file blocks (on disk or in pending proposals), and incompatible pending
+   * proposals. Replaces any prior pending `create_folder` proposal for the same path.
+   */
+  proposeCreateFolder(relPath: string, reason: string): PendingChange {
+    const normalized = sandbox.validateNewFolderPath(relPath);
+    const inspection = this.workspace.inspectCreateTarget(normalized);
+    if (inspection.status === "ancestor_not_directory") {
+      throw WorkspaceError.notADirectory(normalized);
+    }
+    if (inspection.status === "exists_file" || inspection.status === "exists_directory") {
+      throw WorkspaceError.alreadyExists(normalized);
+    }
+
+    const normalizedLower = normalized.toLowerCase();
+    let replacedProposal: InternalProposal | null = null;
+    for (const existing of this.pendingProposals.values()) {
+      const existingLower = existing.path.toLowerCase();
+      const samePath =
+        existing.canonicalPath === inspection.resolvedPath || existingLower === normalizedLower;
+      if (samePath) {
+        if (existing.kind === "create_folder") {
+          replacedProposal = existing;
+          continue;
+        }
+        throw WorkspaceError.alreadyExists(normalized);
+      }
+
+      // Block creating a folder under a pending file path (e.g. `foo.md/sub`).
+      if (
+        (existing.kind === "create_file" || existing.kind === "edit") &&
+        normalizedLower.startsWith(`${existingLower}/`)
+      ) {
+        throw WorkspaceError.notADirectory(normalized);
+      }
+    }
+
+    if (replacedProposal) {
+      this.removeProposal(replacedProposal);
+    }
+
+    const proposal: InternalProposal = {
+      id: randomUUID(),
+      kind: "create_folder",
+      path: normalized,
+      canonicalPath: inspection.resolvedPath,
+      baseHash: null,
+      proposedContent: "",
+      reason,
+      diffLines: [],
+      createdAt: new Date().toISOString(),
+    };
+
+    this.pendingProposals.set(proposal.id, proposal);
+    this.proposalIdByCanonicalPath.set(proposal.canonicalPath, proposal.id);
+
+    return toProposalSnapshot(proposal);
+  }
+
+  /**
+   * Accepts a pending proposal by `id`, applying edits or creations atomically to disk
+   * and updating the active open buffer if that file is currently open.
+   *
+   * For `edit` proposals, verifies the current content hash still matches `baseHash`
+   * unless `options.force` is `true`. For `create_file`, flags a forceable conflict if
+   * a file appeared at the path (or a non-forceable conflict on type mismatch). For
+   * `create_folder`, accepts idempotently if the directory already exists and returns
+   * a non-forceable conflict on any file-vs-folder type mismatch.
    */
   acceptProposal(id: string, options?: AcceptProposalOptions): AcceptProposalResult {
     const proposal = this.pendingProposals.get(id);
@@ -1075,17 +1213,101 @@ export class WorkspaceState {
       throw WorkspaceError.proposalNotFound(id);
     }
 
+    const force = options?.force === true;
+
+    if (proposal.kind === "create_folder") {
+      const inspection = this.workspace.inspectCreateTarget(proposal.path);
+      if (inspection.status === "exists_file" || inspection.status === "ancestor_not_directory") {
+        return {
+          status: "conflict",
+          proposal: toProposalSnapshot(proposal),
+          currentHash: null,
+          conflictReason: "type_mismatch",
+          canForceOverwrite: false,
+        };
+      }
+      if (inspection.status === "available") {
+        this.workspace.createFolder(proposal.path);
+      }
+      // If `exists_directory`, treat as an idempotent accept.
+      this.removeProposal(proposal);
+      return {
+        status: "accepted",
+        id: proposal.id,
+        kind: proposal.kind,
+        path: proposal.path,
+        openFile: null,
+      };
+    }
+
+    if (proposal.kind === "create_file") {
+      const inspection = this.workspace.inspectCreateTarget(proposal.path);
+      if (
+        inspection.status === "exists_directory" ||
+        inspection.status === "ancestor_not_directory"
+      ) {
+        return {
+          status: "conflict",
+          proposal: toProposalSnapshot(proposal),
+          currentHash: null,
+          conflictReason: "type_mismatch",
+          canForceOverwrite: false,
+        };
+      }
+
+      const isActive = this.matchesProposalActive(proposal);
+      const existsOnDisk = inspection.status === "exists_file";
+      if ((existsOnDisk || isActive) && !force) {
+        const currentHash = isActive
+          ? this.activeBuffer!.contentHash
+          : this.readDiskHashOrNull(proposal.path);
+        return {
+          status: "conflict",
+          proposal: toProposalSnapshot(proposal),
+          currentHash,
+          conflictReason: "already_exists",
+          canForceOverwrite: true,
+        };
+      }
+
+      this.workspace.saveFile(proposal.path, proposal.proposedContent);
+
+      let openFile: OpenFileBuffer | null = null;
+      if (this.activeBuffer && isActive) {
+        const nextHash = hashContent(proposal.proposedContent);
+        this.activeBuffer.canonicalPath = sandbox.resolveExisting(
+          this.workspace.root,
+          this.activeBuffer.path,
+        );
+        this.activeBuffer.content = proposal.proposedContent;
+        this.activeBuffer.contentHash = nextHash;
+        this.activeBuffer.diskHash = nextHash;
+        this.activeBuffer.hasExternalConflict = false;
+        openFile = toSnapshot(this.activeBuffer);
+      }
+
+      this.removeProposal(proposal);
+      return {
+        status: "accepted",
+        id: proposal.id,
+        kind: proposal.kind,
+        path: proposal.path,
+        openFile,
+      };
+    }
+
     const isActive = this.matchesProposalActive(proposal);
     const currentHash = isActive
       ? this.activeBuffer!.contentHash
       : this.readDiskHashOrNull(proposal.path);
 
-    const force = options?.force === true;
     if (!force && currentHash !== proposal.baseHash) {
       return {
         status: "conflict",
         proposal: toProposalSnapshot(proposal),
         currentHash,
+        conflictReason: "hash_mismatch",
+        canForceOverwrite: true,
       };
     }
 
@@ -1110,6 +1332,7 @@ export class WorkspaceState {
     return {
       status: "accepted",
       id: proposal.id,
+      kind: proposal.kind,
       path: proposal.path,
       openFile,
     };

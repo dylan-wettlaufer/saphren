@@ -3,6 +3,7 @@ import type { DiffLine } from "@shared/ipc";
 
 interface DiffViewProps {
   diffLines: readonly DiffLine[];
+  isNewFile?: boolean;
 }
 
 interface NumberedDiffRow {
@@ -12,7 +13,7 @@ interface NumberedDiffRow {
   readonly value: string;
 }
 
-export function DiffView({ diffLines }: DiffViewProps) {
+export function DiffView({ diffLines, isNewFile = false }: DiffViewProps) {
   const { rows, hasChanges } = useMemo(() => {
     let oldLine = 0;
     let newLine = 0;
@@ -47,7 +48,9 @@ export function DiffView({ diffLines }: DiffViewProps) {
       <div className="mx-auto flex w-full max-w-[784px] flex-col font-mono">
         {!hasChanges && (
           <div className="mb-4 rounded-[5px] border border-border bg-surface-elevated px-3 py-2 font-sans text-xs/5 text-text-muted">
-            This proposal matches the base content with no line changes.
+            {isNewFile
+              ? "This proposal creates an empty Markdown file."
+              : "This proposal matches the base content with no line changes."}
           </div>
         )}
 

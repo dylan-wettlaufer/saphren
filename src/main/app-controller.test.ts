@@ -1186,6 +1186,71 @@ describe("AppController", () => {
     ).toThrow(/Unsupported MCP agent/);
   });
 
+  it("routes MCP create_file and create_folder proposals through human approval and immediately emits tree updates on accept", async () => {
+    const dir = createWorkspaceDir({ "notes.md": "# Notes\n" });
+    const { controller, events } = createController();
+    await controller.openWorkspace(dir);
+
+    const mcpStatus = await controller.startMcp();
+    const conn = await connectMcpClient(mcpStatus);
+    clients.push(conn);
+
+    events.length = 0;
+
+    const fileRes = parseToolJson<{ id: string; kind: string }>(
+      await conn.client.callTool({
+        name: "propose_create_file",
+        arguments: {
+          path: "Specs/design.md",
+          content: "# Design\n",
+          reason: "Create design doc",
+        },
+      }),
+    );
+    const folderRes = parseToolJson<{ id: string; kind: string }>(
+      await conn.client.callTool({
+        name: "propose_create_folder",
+        arguments: {
+          path: "Archive/2026",
+          reason: "Create archive folder",
+        },
+      }),
+    );
+
+    // Proposals are pushed to the renderer, while disk remains untouched.
+    expect(controller.listProposals().map((p) => p.kind)).toEqual([
+      "create_file",
+      "create_folder",
+    ]);
+    expect(fs.existsSync(path.join(dir, "Specs"))).toBe(false);
+    expect(fs.existsSync(path.join(dir, "Archive"))).toBe(false);
+
+    // Accepting a single creation proposal immediately emits EVENT_TREE_UPDATED and EVENT_PROPOSALS_UPDATED.
+    events.length = 0;
+    const acceptedFolder = controller.acceptProposal(folderRes.id);
+    expect(acceptedFolder.status).toBe("accepted");
+    expect(fs.statSync(path.join(dir, "Archive/2026")).isDirectory()).toBe(true);
+
+    const folderTreeEvent = events.find((e) => e.channel === IPC_CHANNELS.EVENT_TREE_UPDATED);
+    expect(folderTreeEvent?.payload).toEqual({
+      files: ["notes.md"],
+      folders: ["Archive", "Archive/2026"],
+    });
+    expect(events.some((e) => e.channel === IPC_CHANNELS.EVENT_PROPOSALS_UPDATED)).toBe(true);
+
+    // acceptAllProposals also emits EVENT_TREE_UPDATED immediately for remaining creation proposals.
+    events.length = 0;
+    const batch = controller.acceptAllProposals();
+    expect(batch.accepted.map((a) => a.id)).toEqual([fileRes.id]);
+    expect(fs.readFileSync(path.join(dir, "Specs/design.md"), "utf8")).toBe("# Design\n");
+
+    const fileTreeEvent = events.find((e) => e.channel === IPC_CHANNELS.EVENT_TREE_UPDATED);
+    expect(fileTreeEvent?.payload).toEqual({
+      files: ["Specs/design.md", "notes.md"],
+      folders: ["Archive", "Archive/2026", "Specs"],
+    });
+  });
+
   function createNoopWatcher(): ControllerWatcher {
     return {
       isRunning: true,

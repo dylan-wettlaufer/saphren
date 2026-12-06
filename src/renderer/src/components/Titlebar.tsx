@@ -11,6 +11,7 @@ interface TitlebarProps {
   workspaceRoot: string | null;
   workspaceName?: string | null;
   openFile: OpenFileBuffer | null;
+  previewPath?: string | null;
   saveError: string | null;
   pendingCount: number;
   conflictCount: number;
@@ -28,6 +29,7 @@ export function Titlebar({
   workspaceRoot,
   workspaceName: explicitWorkspaceName,
   openFile,
+  previewPath = null,
   saveError,
   pendingCount,
   conflictCount,
@@ -43,7 +45,8 @@ export function Titlebar({
   const isMac = isMacPlatform();
   const workspaceName =
     explicitWorkspaceName ?? (workspaceRoot ? formatWorkspaceRoot(workspaceRoot).name : null);
-  const pathSegments = openFile ? openFile.path.split("/").filter(Boolean) : [];
+  const displayPath = previewPath ?? openFile?.path ?? null;
+  const pathSegments = displayPath ? displayPath.split("/").filter(Boolean) : [];
 
   const hasWorkspace = workspaceRoot !== null;
 
@@ -152,9 +155,9 @@ export function Titlebar({
         <div className={isMac ? "h-full w-20 shrink-0" : "h-full w-3 shrink-0"} />
       )}
 
-      {/* Center breadcrumb (shown only when a file is open) */}
+      {/* Center breadcrumb (shown when a file is open or a creation proposal is being reviewed) */}
       <div className="flex min-w-0 grow items-center gap-1.5 overflow-hidden px-4 text-[13px]/4 sm:px-5">
-        {workspaceName && openFile && (
+        {workspaceName && displayPath && (
           <>
             <span className="hidden shrink-0 text-text-muted sm:inline">{workspaceName}</span>
             {pathSegments.map((segment, index) => {
@@ -182,7 +185,11 @@ export function Titlebar({
                 </Fragment>
               );
             })}
-            {openFile.hasExternalConflict ? (
+            {previewPath ? (
+              <span className="ml-1 shrink-0 rounded bg-diff-add-bg px-1.5 py-0.5 text-[10px]/3 font-medium text-diff-add">
+                New
+              </span>
+            ) : openFile?.hasExternalConflict ? (
               <span
                 title="External conflict"
                 className="ml-1 size-1.5 shrink-0 rounded-full bg-conflict"

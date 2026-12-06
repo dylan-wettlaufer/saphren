@@ -99,6 +99,27 @@ export interface MoveWorkspaceFolderResult {
   readonly changed: boolean;
 }
 
+/** Pre-flight disk inspection result for a proposed file or folder creation path. */
+export type CreateTargetInspection =
+  | {
+      readonly status: "available";
+      readonly normalizedPath: string;
+      readonly resolvedPath: string;
+    }
+  | {
+      readonly status: "exists_file";
+      readonly normalizedPath: string;
+      readonly resolvedPath: string;
+    }
+  | {
+      readonly status: "exists_directory";
+      readonly normalizedPath: string;
+      readonly resolvedPath: string;
+    }
+  | {
+      readonly status: "ancestor_not_directory";
+      readonly normalizedPath: string;
+    };
 /** Validated, sandboxed filesystem target ready to be sent to the OS trash. */
 export interface ResolvedDeleteTarget {
   /** Forward-slash path relative to the workspace root. */
@@ -627,6 +648,110 @@ export class Workspace {
       const canonicalPath = sandbox.resolveExisting(this.root, relPath);
       return { path: relPath, canonicalPath };
     }
+  }
+
+  /**
+   * Inspects the filesystem state of a workspace-relative creation target without
+   * mutating disk, enforcing sandbox boundaries and case-insensitive sibling checks.
+   */
+  inspectCreateTarget(relPath: string): CreateTargetInspection {
+    const normalizedPath = sandbox.normalizeRelative(relPath).split(path.sep).join("/");
+    let resolvedPath: string;
+    try {
+      resolvedPath = sandbox.resolveForWrite(this.root, normalizedPath);
+    } catch (err) {
+      if (err instanceof WorkspaceError && err.code === "NotADirectory") {
+        return { status: "ancestor_not_directory", normalizedPath };
+      }
+      throw err;
+    }
+
+    let lstat: fs.Stats | null = null;
+    try {
+      lstat = fs.lstatSync(resolvedPath);
+    } catch (err) {
+      const code = getErrnoCode(err);
+      if (code === "ENOTDIR") {
+        return { status: "ancestor_not_directory", normalizedPath };
+      }
+      if (code !== "ENOENT") {
+        throw WorkspaceError.io(resolvedPath, err);
+      }
+    }
+
+    if (lstat !== null) {
+      let stat = lstat;
+      if (lstat.isSymbolicLink()) {
+        try {
+          stat = fs.statSync(resolvedPath);
+        } catch (err) {
+          if (getErrnoCode(err) === "ENOENT") {
+            return { status: "exists_file", normalizedPath, resolvedPath };
+          }
+          throw WorkspaceError.io(resolvedPath, err);
+        }
+      }
+      return stat.isDirectory()
+        ? { status: "exists_directory", normalizedPath, resolvedPath }
+        : { status: "exists_file", normalizedPath, resolvedPath };
+    }
+
+    // Check for case-insensitive collisions along the existing parent chain so
+    // behavior stays consistent between case-sensitive and case-insensitive filesystems.
+    const parentDir = path.dirname(resolvedPath);
+    const leafName = path.basename(resolvedPath);
+    if (parentDir && parentDir !== resolvedPath) {
+      try {
+        const parentStat = fs.statSync(parentDir);
+        if (parentStat.isDirectory()) {
+          const sibling = fs
+            .readdirSync(parentDir)
+            .find((entry) => entry.toLowerCase() === leafName.toLowerCase());
+          if (sibling !== undefined) {
+            const siblingPath = path.join(parentDir, sibling);
+            const siblingStat = fs.statSync(siblingPath);
+            return siblingStat.isDirectory()
+              ? { status: "exists_directory", normalizedPath, resolvedPath }
+              : { status: "exists_file", normalizedPath, resolvedPath };
+          }
+        }
+      } catch (err) {
+        const code = getErrnoCode(err);
+        if (code !== "ENOENT" && code !== "ENOTDIR") {
+          throw WorkspaceError.io(parentDir, err);
+        }
+      }
+    }
+
+    return { status: "available", normalizedPath, resolvedPath };
+  }
+
+  /**
+   * Creates a directory (and any missing parent directories) inside the workspace
+   * sandbox. Intended for user-initiated or user-approved operations only.
+   */
+  createFolder(relPath: string): CreateWorkspaceFolderResult {
+    const normalized = sandbox.validateNewFolderPath(relPath);
+    const inspection = this.inspectCreateTarget(normalized);
+    if (inspection.status === "ancestor_not_directory") {
+      throw WorkspaceError.notADirectory(normalized);
+    }
+    if (inspection.status === "exists_file" || inspection.status === "exists_directory") {
+      throw WorkspaceError.alreadyExists(normalized);
+    }
+
+    try {
+      fs.mkdirSync(inspection.resolvedPath, { recursive: true });
+    } catch (err) {
+      throw WorkspaceError.io(inspection.resolvedPath, err);
+    }
+
+    const canonicalPath = sandbox.resolveExisting(this.root, normalized);
+    if (!fs.statSync(canonicalPath).isDirectory()) {
+      throw WorkspaceError.notADirectory(normalized);
+    }
+
+    return { path: normalized, canonicalPath };
   }
 
   /**

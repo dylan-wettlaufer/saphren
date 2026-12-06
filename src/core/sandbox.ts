@@ -309,6 +309,84 @@ export function validateFolderName(rawName: string): string {
   return trimmed;
 }
 
+const RESERVED_FOLDER_NAMES = new Set(["node_modules"]);
+
+/**
+ * Validates a workspace-relative `.md` file path for creation (may include nested
+ * parent folders that do not exist yet).
+ *
+ * Enforces sandbox containment, rejects dotfiles/dot-folders, `node_modules`,
+ * invalid characters, leading/trailing whitespace in path segments, and non-`.md` files.
+ */
+export function validateNewFilePath(rawRelPath: string): string {
+  const normalized = normalizeRelative(rawRelPath);
+  if (normalized.length === 0) {
+    throw WorkspaceError.invalidFileName(rawRelPath, "file path cannot be empty");
+  }
+
+  const segments = normalized.split(path.sep);
+  for (let i = 0; i < segments.length - 1; i += 1) {
+    const segment = segments[i]!;
+    if (segment !== segment.trim()) {
+      throw WorkspaceError.invalidFileName(
+        rawRelPath,
+        "folder name cannot have leading or trailing whitespace",
+      );
+    }
+    const validatedFolder = validateFolderName(segment);
+    if (RESERVED_FOLDER_NAMES.has(validatedFolder.toLowerCase())) {
+      throw WorkspaceError.invalidFileName(
+        rawRelPath,
+        `folder name '${validatedFolder}' is not allowed`,
+      );
+    }
+  }
+
+  const fileSegment = segments[segments.length - 1]!;
+  if (fileSegment !== fileSegment.trim()) {
+    throw WorkspaceError.invalidFileName(
+      rawRelPath,
+      "file name cannot have leading or trailing whitespace",
+    );
+  }
+  validateRenameFileName(fileSegment);
+
+  return segments.join("/");
+}
+
+/**
+ * Validates a workspace-relative directory path for creation (may include nested
+ * parent folders that do not exist yet).
+ *
+ * Enforces sandbox containment and rejects root/empty paths, dotfiles/dot-folders,
+ * `node_modules`, invalid characters, and leading/trailing whitespace in segments.
+ */
+export function validateNewFolderPath(rawRelPath: string): string {
+  const normalized = normalizeRelative(rawRelPath);
+  if (normalized.length === 0) {
+    throw WorkspaceError.invalidFileName(rawRelPath, "folder path cannot be empty");
+  }
+
+  const segments = normalized.split(path.sep);
+  for (const segment of segments) {
+    if (segment !== segment.trim()) {
+      throw WorkspaceError.invalidFileName(
+        rawRelPath,
+        "folder name cannot have leading or trailing whitespace",
+      );
+    }
+    const validatedFolder = validateFolderName(segment);
+    if (RESERVED_FOLDER_NAMES.has(validatedFolder.toLowerCase())) {
+      throw WorkspaceError.invalidFileName(
+        rawRelPath,
+        `folder name '${validatedFolder}' is not allowed`,
+      );
+    }
+  }
+
+  return segments.join("/");
+}
+
 /**
  * Computes the forward-slash workspace-relative path resulting from an in-place
  * rename of `oldRelPath` to `newFileName`, validating both inputs.

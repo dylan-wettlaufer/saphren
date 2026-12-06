@@ -1,17 +1,25 @@
-import type { DeleteImpactView } from "@shared/ipc";
+import type { DeleteImpactView, ProposalConflictReason } from "@shared/ipc";
 
-/** Node in the nested workspace file tree built from flat relative Markdown paths. */
+/** Node in the nested workspace file tree built from flat relative Markdown paths and pending creations. */
 export type FileTreeNode =
   | {
       readonly kind: "folder";
       readonly name: string;
       readonly path: string;
+      /** True when this folder does not exist on disk yet (proposed folder or synthesized virtual parent). */
+      readonly isVirtual: boolean;
+      /** Pending proposal ID if this folder itself is targeted by a `create_folder` proposal. */
+      readonly pendingProposalId?: string;
       readonly children: readonly FileTreeNode[];
     }
   | {
       readonly kind: "file";
       readonly name: string;
       readonly path: string;
+      /** True when this file does not exist on disk yet (pending `create_file` proposal). */
+      readonly isVirtual: boolean;
+      /** Pending proposal ID if this file is targeted by a `create_file` proposal. */
+      readonly pendingProposalId?: string;
     };
 
 /** Conflict state recorded after `proposals.accept` or `acceptAll` returns `status: "conflict"`. */
@@ -19,6 +27,8 @@ export interface StaleProposalConflict {
   readonly proposalId: string;
   readonly path: string;
   readonly currentHash: string | null;
+  readonly conflictReason: ProposalConflictReason;
+  readonly canForceOverwrite: boolean;
 }
 
 /** External disk conflict details for the currently open file buffer. */

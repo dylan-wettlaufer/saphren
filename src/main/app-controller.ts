@@ -1106,11 +1106,14 @@ export class AppController {
     return this.workspaceState.listProposals();
   }
 
-  /** Accepts a pending proposal by ID and pushes updated proposals when resolved. */
+  /** Accepts a pending proposal by ID and pushes updated tree/proposals when resolved. */
   acceptProposal(id: string, options?: AcceptProposalOptions): AcceptProposalResult {
     const state = this.requireWorkspace();
     const result = state.acceptProposal(id, options);
     if (result.status === "accepted") {
+      if (result.kind === "create_file" || result.kind === "create_folder") {
+        this.emit(IPC_CHANNELS.EVENT_TREE_UPDATED, state.listTree());
+      }
       if (result.openFile) {
         this.clearAutoSaveTimer();
       }
@@ -1126,11 +1129,18 @@ export class AppController {
     this.pushProposalsUpdated();
   }
 
-  /** Accepts all non-conflicting pending proposals and pushes updated proposals if any resolved. */
+  /** Accepts all non-conflicting pending proposals and pushes updated tree/proposals if any resolved. */
   acceptAllProposals(): AcceptAllProposalsResult {
     const state = this.requireWorkspace();
     const result = state.acceptAllProposals();
     if (result.accepted.length > 0) {
+      if (
+        result.accepted.some(
+          (item) => item.kind === "create_file" || item.kind === "create_folder",
+        )
+      ) {
+        this.emit(IPC_CHANNELS.EVENT_TREE_UPDATED, state.listTree());
+      }
       if (result.accepted.some((item) => item.openFile !== null)) {
         this.clearAutoSaveTimer();
       }

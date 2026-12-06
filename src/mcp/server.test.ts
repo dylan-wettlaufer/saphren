@@ -438,6 +438,8 @@ describe("SaphrenMcpServer", () => {
       const { tools } = await conn.client.listTools();
       expect(tools.map((t) => t.name).sort()).toEqual([
         "list_files",
+        "propose_create_file",
+        "propose_create_folder",
         "propose_edit",
         "read_file",
         "search_files",
@@ -468,6 +470,25 @@ describe("SaphrenMcpServer", () => {
         },
       });
       expect(getToolErrorText(proposeRes)).toContain("NoWorkspaceOpen");
+
+      const createFileRes = await conn.client.callTool({
+        name: "propose_create_file",
+        arguments: {
+          path: "new.md",
+          content: "# New\n",
+          reason: "Test without workspace",
+        },
+      });
+      expect(getToolErrorText(createFileRes)).toContain("NoWorkspaceOpen");
+
+      const createFolderRes = await conn.client.callTool({
+        name: "propose_create_folder",
+        arguments: {
+          path: "new-folder",
+          reason: "Test without workspace",
+        },
+      });
+      expect(getToolErrorText(createFolderRes)).toContain("NoWorkspaceOpen");
     });
 
     it("rejects path traversal, escaping symlinks, and non-.md paths with isError: true", async () => {
@@ -782,6 +803,142 @@ describe("SaphrenMcpServer", () => {
         await conn2.client.callTool({ name: "list_files", arguments: {} }),
       );
       expect(stillWorking.files).toEqual(["doc.md"]);
+    });
+
+    it("lists folders (including empty ones) and stages file/folder creations without writing to disk", async () => {
+      const wsDir = createWorkspaceDir({
+        "notes.md": "# Notes\n",
+      });
+      fs.mkdirSync(path.join(wsDir, "EmptyFolder"), { recursive: true });
+      fs.mkdirSync(path.join(wsDir, "Projects/Q1"), { recursive: true });
+
+      const state = WorkspaceState.open(wsDir);
+      const createdProposals: PendingChange[] = [];
+      const onProposalCreated = vi.fn((proposal: PendingChange) => {
+        createdProposals.push(proposal);
+      });
+
+      const server = new SaphrenMcpServer({
+        getWorkspaceState: () => state,
+        onProposalCreated,
+        port: 0,
+      });
+      servers.push(server);
+
+      const status = await server.start();
+      const conn = await connectClient(status);
+      clients.push(conn);
+
+      // list_files includes both files and folders (including empty directories).
+      const listed = parseToolJson<{ files: string[]; folders: string[] }>(
+        await conn.client.callTool({ name: "list_files", arguments: {} }),
+      );
+      expect(listed).toEqual({
+        files: ["notes.md"],
+        folders: ["EmptyFolder", "Projects", "Projects/Q1"],
+      });
+
+      // propose_create_file with nested missing parents + optional empty content.
+      const fileRes = parseToolJson<{
+        id: string;
+        path: string;
+        kind: string;
+        status: string;
+      }>(
+        await conn.client.callTool({
+          name: "propose_create_file",
+          arguments: {
+            path: "Projects/Q2/roadmap.md",
+            content: "# Q2 Roadmap\n",
+            reason: "Draft Q2 roadmap",
+          },
+        }),
+      );
+      expect(fileRes.kind).toBe("create_file");
+      expect(fileRes.path).toBe("Projects/Q2/roadmap.md");
+      expect(fileRes.status).toBe("pending_review");
+
+      const emptyFileRes = parseToolJson<{
+        id: string;
+        path: string;
+        kind: string;
+        status: string;
+      }>(
+        await conn.client.callTool({
+          name: "propose_create_file",
+          arguments: {
+            path: "scratch.md",
+            reason: "Create empty scratchpad",
+          },
+        }),
+      );
+      expect(state.getProposal(emptyFileRes.id)?.proposedContent).toBe("");
+
+      // propose_create_folder with nested missing parents.
+      const folderRes = parseToolJson<{
+        id: string;
+        path: string;
+        kind: string;
+        status: string;
+      }>(
+        await conn.client.callTool({
+          name: "propose_create_folder",
+          arguments: {
+            path: "Research/2026",
+            reason: "Organize 2026 research notes",
+          },
+        }),
+      );
+      expect(folderRes.kind).toBe("create_folder");
+      expect(folderRes.path).toBe("Research/2026");
+      expect(folderRes.status).toBe("pending_review");
+
+      expect(onProposalCreated).toHaveBeenCalledTimes(3);
+      expect(createdProposals.map((p) => p.kind)).toEqual([
+        "create_file",
+        "create_file",
+        "create_folder",
+      ]);
+
+      // Disk MUST remain completely untouched.
+      expect(fs.existsSync(path.join(wsDir, "Projects/Q2"))).toBe(false);
+      expect(fs.existsSync(path.join(wsDir, "scratch.md"))).toBe(false);
+      expect(fs.existsSync(path.join(wsDir, "Research"))).toBe(false);
+
+      // Rejects existing paths, traversal, dotfiles, and non-.md files without leaking OS paths.
+      const existingErr = getToolErrorText(
+        await conn.client.callTool({
+          name: "propose_create_file",
+          arguments: { path: "notes.md", content: "dup", reason: "Duplicate" },
+        }),
+      );
+      expect(existingErr).toContain("AlreadyExists");
+      expect(existingErr).not.toContain(wsDir);
+
+      const traversalErr = getToolErrorText(
+        await conn.client.callTool({
+          name: "propose_create_folder",
+          arguments: { path: "../escape", reason: "Escape" },
+        }),
+      );
+      expect(traversalErr).toContain("PathOutsideRoot");
+      expect(traversalErr).not.toContain(wsDir);
+
+      const dotfileErr = getToolErrorText(
+        await conn.client.callTool({
+          name: "propose_create_file",
+          arguments: { path: ".secret.md", content: "x", reason: "Hidden" },
+        }),
+      );
+      expect(dotfileErr).toContain("InvalidFileName");
+
+      const nonMdErr = getToolErrorText(
+        await conn.client.callTool({
+          name: "propose_create_file",
+          arguments: { path: "script.ts", content: "x", reason: "Non md" },
+        }),
+      );
+      expect(nonMdErr).toContain("UnsupportedFileType");
     });
   });
 });

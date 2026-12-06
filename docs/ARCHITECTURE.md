@@ -81,10 +81,12 @@ saphren/
 
 | **Tool** | **Input JSON** | **Output JSON** | **Notes** |
 |---|---|---|---|
-| `list_files` | `{ "subpath"?: string }` | `{ "files": string[] }` | Lists `.md` files relative to workspace root |
+| `list_files` | `{ "subpath"?: string }` | `{ "files": string[], "folders": string[] }` | Lists `.md` files and subdirectories (including empty folders) relative to workspace root |
 | `read_file` | `{ "path": string }` | `{ "path": string, "content": string, "contentHash": string, "isDirty": boolean }` | Reads live in-memory buffer if file is currently open, else disk |
 | `search_files` | `{ "query": string }` | `{ "matches": [{ "path", "line", "snippet" }] }` | Case-insensitive substring search across `.md` files (live buffer for open file) |
 | `propose_edit` | `{ "path": string, "newContent": string, "reason": string, "expectedBaseHash"?: string }` | `{ "id": string, "path": string, "baseHash": string, "status": "pending_review" }` | Rejects stale `expectedBaseHash`, computes diff, queues `PendingChange`, triggers optional `onProposalCreated` hook |
+| `propose_create_file` | `{ "path": string, "content"?: string, "reason": string }` | `{ "id": string, "path": string, "kind": "create_file", "status": "pending_review" }` | Stages a new `.md` file proposal without writing to disk; missing parent folders are created upon approval |
+| `propose_create_folder` | `{ "path": string, "reason": string }` | `{ "id": string, "path": string, "kind": "create_folder", "status": "pending_review" }` | Stages a new directory proposal without writing to disk; missing parent folders are created upon approval |
 
 ## 4. Electron IPC Contract (`src/main/` <-> `src/preload/` <-> `src/renderer/`)
 

@@ -555,4 +555,36 @@ describe("Workspace", () => {
       expectErrorCode(() => ws.resolveDeleteTarget("escape.md", "file"), "PathOutsideRoot");
     }
   });
+
+  it("creates nested folders and inspects creation targets inside the sandbox", () => {
+    const dir = makeTempDir();
+    const outsideDir = makeTempDir();
+    fs.writeFileSync(path.join(dir, "existing.md"), "# Existing\n");
+    if (process.platform !== "win32") {
+      fs.symlinkSync(outsideDir, path.join(dir, "escape-dir"));
+    }
+
+    const ws = Workspace.open(dir);
+
+    expect(ws.inspectCreateTarget("projects/q4/specs").status).toBe("available");
+    expect(ws.inspectCreateTarget("existing.md").status).toBe("exists_file");
+    expect(ws.inspectCreateTarget("EXISTING.MD").status).toBe("exists_file");
+    expect(ws.inspectCreateTarget("existing.md/child").status).toBe("ancestor_not_directory");
+
+    const created = ws.createFolder("projects/q4/specs");
+    expect(created.path).toBe("projects/q4/specs");
+    expect(fs.statSync(path.join(dir, "projects/q4/specs")).isDirectory()).toBe(true);
+    expect(ws.inspectCreateTarget("projects/q4/specs").status).toBe("exists_directory");
+    expect(ws.inspectCreateTarget("projects/q4/SPECS").status).toBe("exists_directory");
+
+    expectErrorCode(() => ws.createFolder("projects/q4/specs"), "AlreadyExists");
+    expectErrorCode(() => ws.createFolder("existing.md"), "AlreadyExists");
+    expectErrorCode(() => ws.createFolder("existing.md/sub"), "NotADirectory");
+    expectErrorCode(() => ws.createFolder("../outside"), "PathOutsideRoot");
+    expectErrorCode(() => ws.createFolder(".hidden"), "InvalidFileName");
+    expectErrorCode(() => ws.createFolder("node_modules/sub"), "InvalidFileName");
+    if (process.platform !== "win32") {
+      expectErrorCode(() => ws.createFolder("escape-dir/nested"), "PathOutsideRoot");
+    }
+  });
 });
