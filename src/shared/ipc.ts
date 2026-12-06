@@ -7,6 +7,8 @@ import type {
   OpenFileBuffer,
   OpenFileOptions,
   PendingChange,
+  ProposalConflictReason,
+  ProposalKind,
   SaveActiveFileOptions,
   SaveActiveFileResult,
 } from "./workspace-types";
@@ -20,6 +22,8 @@ export type {
   OpenFileBuffer,
   OpenFileOptions,
   PendingChange,
+  ProposalConflictReason,
+  ProposalKind,
   SaveActiveFileOptions,
   SaveActiveFileResult,
 };

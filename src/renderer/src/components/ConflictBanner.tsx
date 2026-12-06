@@ -74,7 +74,26 @@ export function StaleProposalConflictBanner({
   onKeepMyEdits,
   onOverwriteWithProposal,
 }: StaleProposalConflictBannerProps) {
-  const deletedOnDisk = conflict.currentHash === null;
+  const deletedOnDisk =
+    conflict.conflictReason === "hash_mismatch" && conflict.currentHash === null;
+
+  let title = "Proposal conflict — file changed since proposal was created";
+  let description = deletedOnDisk
+    ? "The file was removed on disk after this proposal was staged."
+    : "Your current content no longer matches the proposal base hash. Choose whether to keep your edits or overwrite with the proposal.";
+  let rejectLabel = "Keep my edits";
+
+  if (conflict.conflictReason === "already_exists") {
+    title = "Proposal conflict — file already exists at this path";
+    description =
+      "A file was created at this path after this proposal was staged. Choose whether to keep the existing file or overwrite it with the proposal.";
+    rejectLabel = "Keep existing file";
+  } else if (conflict.conflictReason === "type_mismatch") {
+    title = "Proposal conflict — incompatible entry exists at this path";
+    description =
+      "A file or folder of a different type already exists along this path, so this proposal cannot be applied.";
+    rejectLabel = "Reject proposal";
+  }
 
   return (
     <div
@@ -84,14 +103,8 @@ export function StaleProposalConflictBanner({
       <div className="h-5 w-0.5 shrink-0 rounded-[1px] bg-conflict" />
 
       <div className="min-w-0 grow">
-        <div className="text-[13px]/4 font-medium text-conflict-title">
-          Proposal conflict — file changed since proposal was created
-        </div>
-        <p className="mt-0.5 text-xs/4 text-conflict-text">
-          {deletedOnDisk
-            ? "The file was removed on disk after this proposal was staged."
-            : "Your current content no longer matches the proposal base hash. Choose whether to keep your edits or overwrite with the proposal."}
-        </p>
+        <div className="text-[13px]/4 font-medium text-conflict-title">{title}</div>
+        <p className="mt-0.5 text-xs/4 text-conflict-text">{description}</p>
       </div>
 
       <div className="flex shrink-0 flex-wrap items-center gap-2">
@@ -101,16 +114,18 @@ export function StaleProposalConflictBanner({
           disabled={busy}
           className="h-7 rounded-[5px] border border-border-control bg-surface/60 px-2.5 text-xs/4 font-medium text-text-body transition-colors duration-150 hover:border-border-control-hover hover:bg-surface-sidebar hover:text-text-primary disabled:cursor-not-allowed disabled:opacity-50"
         >
-          Keep my edits
+          {rejectLabel}
         </button>
-        <button
-          type="button"
-          onClick={onOverwriteWithProposal}
-          disabled={busy}
-          className="h-7 rounded-[5px] bg-conflict px-2.5 text-xs/4 font-medium text-accent-ink transition-colors duration-150 hover:bg-conflict-hover disabled:cursor-not-allowed disabled:opacity-50"
-        >
-          Overwrite with proposal
-        </button>
+        {conflict.canForceOverwrite && (
+          <button
+            type="button"
+            onClick={onOverwriteWithProposal}
+            disabled={busy}
+            className="h-7 rounded-[5px] bg-conflict px-2.5 text-xs/4 font-medium text-accent-ink transition-colors duration-150 hover:bg-conflict-hover disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            Overwrite with proposal
+          </button>
+        )}
       </div>
     </div>
   );

@@ -1,10 +1,12 @@
-import type { McpStatus, OpenFileBuffer } from "@shared/ipc";
+import type { McpStatus, OpenFileBuffer, ProposalKind } from "@shared/ipc";
 import type { CursorPosition, EditorMode, ProposalViewMode } from "../types";
 
 interface StatusBarProps {
   mcpStatus: McpStatus;
   openFile: OpenFileBuffer | null;
   hasActiveProposal: boolean;
+  activeProposalKind?: ProposalKind | null;
+  isReviewingCreation?: boolean;
   proposalViewMode: ProposalViewMode;
   hasActiveStaleConflict: boolean;
   editorMode: EditorMode;
@@ -17,6 +19,8 @@ export function StatusBar({
   mcpStatus,
   openFile,
   hasActiveProposal,
+  activeProposalKind = null,
+  isReviewingCreation = false,
   proposalViewMode,
   hasActiveStaleConflict,
   editorMode,
@@ -42,7 +46,18 @@ export function StatusBar({
 
   let statusLabel = "";
   let statusColor = "text-text-secondary";
-  if (openFile) {
+  if (isReviewingCreation) {
+    if (hasActiveStaleConflict) {
+      statusLabel = "Conflict";
+      statusColor = "text-conflict";
+    } else if (activeProposalKind === "create_folder") {
+      statusLabel = "Reviewing new folder";
+      statusColor = "text-accent";
+    } else {
+      statusLabel = "Reviewing new file";
+      statusColor = "text-accent";
+    }
+  } else if (openFile) {
     if (openFile.hasExternalConflict || hasActiveStaleConflict) {
       statusLabel = "Conflict";
       statusColor = "text-conflict";
@@ -79,26 +94,30 @@ export function StatusBar({
 
       {/* Right editor metadata */}
       <div className="flex items-center gap-3 sm:gap-4">
-        {openFile && (
-          <>
-            {(!hasActiveProposal || proposalViewMode === "edit") && (
-              <button
-                type="button"
-                onClick={onToggleEditorMode}
-                title="Toggle live preview and source mode"
-                className="hidden rounded-sm px-1 py-0.5 text-text-muted transition-colors duration-150 hover:bg-surface-sidebar hover:text-text-primary sm:inline"
-              >
-                {editorMode === "live-preview" ? "Live preview" : "Source"}
-              </button>
-            )}
-            <span className="hidden text-text-muted sm:inline">UTF-8</span>
-            {(!hasActiveProposal || proposalViewMode === "edit") && (
-              <span className="text-text-muted">
-                Ln {cursor.line}, Col {cursor.column}
-              </span>
-            )}
-            <span className={statusColor}>{statusLabel}</span>
-          </>
+        {isReviewingCreation ? (
+          <span className={statusColor}>{statusLabel}</span>
+        ) : (
+          openFile && (
+            <>
+              {(!hasActiveProposal || proposalViewMode === "edit") && (
+                <button
+                  type="button"
+                  onClick={onToggleEditorMode}
+                  title="Toggle live preview and source mode"
+                  className="hidden rounded-sm px-1 py-0.5 text-text-muted transition-colors duration-150 hover:bg-surface-sidebar hover:text-text-primary sm:inline"
+                >
+                  {editorMode === "live-preview" ? "Live preview" : "Source"}
+                </button>
+              )}
+              <span className="hidden text-text-muted sm:inline">UTF-8</span>
+              {(!hasActiveProposal || proposalViewMode === "edit") && (
+                <span className="text-text-muted">
+                  Ln {cursor.line}, Col {cursor.column}
+                </span>
+              )}
+              <span className={statusColor}>{statusLabel}</span>
+            </>
+          )
         )}
       </div>
     </footer>

@@ -19,7 +19,7 @@ import { UnsavedChangesDialog } from "./components/UnsavedChangesDialog";
 import { useSidebarWidth } from "./hooks/useSidebarWidth";
 import { useWorkspace } from "./hooks/useWorkspace";
 import type { CursorPosition, EditorMode } from "./types";
-import { isMacPlatform } from "./utils/file-tree";
+import { getAncestorFolderPaths, isMacPlatform } from "./utils/file-tree";
 
 const EDITOR_MODE_STORAGE_KEY = "saphren:editor-mode";
 
@@ -75,6 +75,7 @@ export default function App() {
   const {
     workspaceRoot,
     openFile,
+    reviewingProposal,
     activeProposal,
     proposalViewMode,
     unsavedSwitchGuard,
@@ -86,6 +87,7 @@ export default function App() {
     acceptProposal,
     rejectProposal,
   } = workspace;
+  const isReviewingCreation = reviewingProposal !== null;
 
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
@@ -134,7 +136,7 @@ export default function App() {
         return;
       }
 
-      if (key === "s" && openFile) {
+      if (key === "s" && openFile && !isReviewingCreation) {
         event.preventDefault();
         void saveFile();
         return;
@@ -145,6 +147,7 @@ export default function App() {
         isPrimaryMod &&
         !event.shiftKey &&
         openFile &&
+        !isReviewingCreation &&
         !(activeProposal && proposalViewMode === "diff")
       ) {
         event.preventDefault();
@@ -180,6 +183,7 @@ export default function App() {
     workspaceRoot,
     selectedFolderPath,
     openFile,
+    isReviewingCreation,
     activeProposal,
     proposalViewMode,
     unsavedSwitchGuard,
@@ -198,9 +202,17 @@ export default function App() {
 
   const showDiffView = Boolean(activeProposal && proposalViewMode === "diff");
   const activeExternalConflict =
-    openFile && (openFile.hasExternalConflict || workspace.externalConflict?.path === openFile.path)
+    !isReviewingCreation &&
+    openFile &&
+    (openFile.hasExternalConflict || workspace.externalConflict?.path === openFile.path)
       ? workspace.externalConflict ?? { path: openFile.path, deletedOnDisk: false }
       : null;
+
+  const missingParentsForPreview = reviewingProposal
+    ? getAncestorFolderPaths(reviewingProposal.path).filter(
+        (ancestor) => !workspace.folders.includes(ancestor),
+      )
+    : [];
 
   return (
     <div
@@ -212,6 +224,7 @@ export default function App() {
         workspaceRoot={workspace.workspaceRoot}
         workspaceName={workspace.activeWorkspaceName}
         openFile={workspace.openFile}
+        previewPath={reviewingProposal?.path ?? null}
         pendingCount={workspace.proposals.length}
         conflictCount={workspace.staleConflicts.size}
         proposalBusy={workspace.proposalBusy}
@@ -232,14 +245,18 @@ export default function App() {
             workspaces={workspace.workspaces}
             files={workspace.files}
             folders={workspace.folders}
+            proposals={workspace.proposals}
             activePath={workspace.openFile?.path ?? null}
+            selectedProposalId={workspace.selectedProposalId}
             selectedFolderPath={selectedFolderPath}
+            lastAcceptedFolder={workspace.lastAcceptedFolder}
             proposalsByPath={workspace.proposalsByPath}
             staleConflicts={workspace.staleConflicts}
             sidebarResize={sidebarResize}
             mcpStatus={workspace.mcpStatus}
             onOpenConnectAgent={() => setConnectAgentModalOpen(true)}
             onSelectFile={(path) => void workspace.selectFile(path)}
+            onSelectProposal={(id) => void workspace.selectProposal(id)}
             onSelectFolder={setSelectedFolderPath}
             onCreateFile={(parentDir) => workspace.createFile(parentDir)}
             onCreateFolder={(parentDir) => workspace.createFolder(parentDir)}
@@ -324,7 +341,7 @@ export default function App() {
           {workspace.acceptAllNotice && (
             <AcceptAllNoticeBanner
               notice={workspace.acceptAllNotice}
-              onSelectFile={(path) => void workspace.selectFile(path)}
+              onSelectFile={(path) => void workspace.selectProposalOrFileByPath(path)}
               onDismiss={workspace.dismissAcceptAllNotice}
             />
           )}
@@ -361,7 +378,48 @@ export default function App() {
             />
           )}
 
-          {workspace.openFile ? (
+          {reviewingProposal ? (
+            reviewingProposal.kind === "create_file" ? (
+              <DiffView diffLines={reviewingProposal.diffLines} isNewFile />
+            ) : (
+              <div
+                aria-label="New folder proposal preview"
+                className="min-h-0 grow overflow-y-auto bg-surface px-4 pt-10 pb-16 sm:px-12"
+              >
+                <div className="mx-auto flex w-full max-w-[640px] flex-col gap-4 rounded-lg border border-border bg-surface-elevated p-5">
+                  <div className="flex items-center gap-2.5">
+                    <span className="flex size-7 shrink-0 items-center justify-center rounded-[5px] bg-diff-add-bg font-mono text-sm font-medium text-diff-add">
+                      +
+                    </span>
+                    <div className="min-w-0">
+                      <div className="text-xs/4 font-medium text-text-muted">Target folder</div>
+                      <div className="truncate font-mono text-sm/5 font-medium text-text-primary">
+                        {reviewingProposal.path}/
+                      </div>
+                    </div>
+                  </div>
+
+                  {missingParentsForPreview.length > 0 && (
+                    <div className="rounded-[5px] border border-border bg-surface px-3 py-2.5 text-xs/5 text-text-secondary">
+                      <div className="font-medium text-text-primary">
+                        Missing parent folders will also be created:
+                      </div>
+                      <ul className="mt-1 flex flex-col gap-0.5 font-mono text-text-muted">
+                        {missingParentsForPreview.map((parent) => (
+                          <li key={parent}>{parent}/</li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
+
+                  <p className="text-xs/5 text-text-muted">
+                    No folders have been created on disk yet. Accept this proposal to create the
+                    directory inside the workspace.
+                  </p>
+                </div>
+              </div>
+            )
+          ) : workspace.openFile ? (
             showDiffView && workspace.activeProposal ? (
               <DiffView diffLines={workspace.activeProposal.diffLines} />
             ) : (
@@ -414,6 +472,8 @@ export default function App() {
         mcpStatus={workspace.mcpStatus}
         openFile={workspace.openFile}
         hasActiveProposal={workspace.activeProposal !== null}
+        activeProposalKind={workspace.activeProposal?.kind ?? null}
+        isReviewingCreation={isReviewingCreation}
         proposalViewMode={workspace.proposalViewMode}
         hasActiveStaleConflict={workspace.activeStaleConflict !== null}
         editorMode={editorMode}

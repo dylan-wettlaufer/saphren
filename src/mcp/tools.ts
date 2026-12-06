@@ -23,6 +23,7 @@ const listFilesInputSchema = {
 
 const listFilesOutputSchema = {
   files: z.array(z.string()),
+  folders: z.array(z.string()),
 };
 
 const readFileInputSchema = {
@@ -73,6 +74,44 @@ const proposeEditOutputSchema = {
   status: z.literal("pending_review"),
 };
 
+const proposeCreateFileInputSchema = {
+  path: z
+    .string()
+    .min(1)
+    .describe(
+      "Relative path for the new .md file inside the workspace (missing parent folders are created on approval).",
+    ),
+  content: z
+    .string()
+    .optional()
+    .describe("Optional initial Markdown content for the new file (defaults to empty)."),
+  reason: z.string().min(1).describe("Brief explanation of why this file should be created."),
+};
+
+const proposeCreateFileOutputSchema = {
+  id: z.string(),
+  path: z.string(),
+  kind: z.literal("create_file"),
+  status: z.literal("pending_review"),
+};
+
+const proposeCreateFolderInputSchema = {
+  path: z
+    .string()
+    .min(1)
+    .describe(
+      "Relative path for the new folder inside the workspace (missing parent folders are created on approval).",
+    ),
+  reason: z.string().min(1).describe("Brief explanation of why this folder should be created."),
+};
+
+const proposeCreateFolderOutputSchema = {
+  id: z.string(),
+  path: z.string(),
+  kind: z.literal("create_folder"),
+  status: z.literal("pending_review"),
+};
+
 function okResult<T extends Record<string, unknown>>(payload: T): CallToolResult {
   return {
     content: [{ type: "text", text: JSON.stringify(payload) }],
@@ -97,9 +136,13 @@ function formatWorkspaceError(err: WorkspaceError): string {
     case "NotFound":
       return "NotFound: Target file or directory does not exist in the active workspace.";
     case "NotADirectory":
-      return "NotADirectory: Target subpath is not a directory.";
+      return "NotADirectory: Target subpath or parent path is not a directory.";
     case "NotAFile":
       return "NotAFile: Target path is not a regular file.";
+    case "AlreadyExists":
+      return "AlreadyExists: A file, directory, or conflicting proposal already exists at that path. Use propose_edit to modify an existing file.";
+    case "InvalidFileName":
+      return `InvalidFileName: ${err.reason ?? "Invalid file or folder name."}`;
     case "InvalidWorkspaceRoot":
       return "InvalidWorkspaceRoot: Active workspace root is invalid.";
     case "Io":
@@ -129,10 +172,12 @@ function runWithWorkspace(
 }
 
 /**
- * Registers Saphren's 4 v0.1 workspace tools (`list_files`, `read_file`,
- * `search_files`, and `propose_edit`) on the provided `McpServer`.
+ * Registers Saphren's workspace tools (`list_files`, `read_file`, `search_files`,
+ * `propose_edit`, `propose_create_file`, and `propose_create_folder`) on the
+ * provided `McpServer`.
  *
- * Tools never write directly to disk; all edits are staged via `propose_edit`.
+ * Tools never write directly to disk; all mutations are staged as proposals
+ * awaiting explicit user approval.
  */
 export function registerSaphrenTools(
   server: McpServer,
@@ -143,9 +188,9 @@ export function registerSaphrenTools(
   server.registerTool(
     "list_files",
     {
-      title: "List Markdown Files",
+      title: "List Workspace Files and Folders",
       description:
-        "Lists all .md file paths in the active Saphren workspace (or under an optional relative subpath).",
+        "Lists all .md file paths and subdirectories (including empty folders) in the active Saphren workspace (or under an optional relative subpath).",
       inputSchema: listFilesInputSchema,
       outputSchema: listFilesOutputSchema,
       annotations: {
@@ -157,8 +202,8 @@ export function registerSaphrenTools(
     },
     ({ subpath }) =>
       runWithWorkspace(getWorkspaceState, (state) => {
-        const files = state.listFiles(subpath);
-        return okResult({ files });
+        const { files, folders } = state.listTree(subpath);
+        return okResult({ files, folders });
       }),
   );
 
@@ -243,7 +288,65 @@ export function registerSaphrenTools(
         return okResult({
           id: proposal.id,
           path: proposal.path,
-          baseHash: proposal.baseHash,
+          baseHash: proposal.baseHash ?? "",
+          status: "pending_review",
+        });
+      }),
+  );
+
+  server.registerTool(
+    "propose_create_file",
+    {
+      title: "Propose New Markdown File",
+      description:
+        "Stages a proposed new .md file for user review without modifying disk. Missing parent folders are created automatically upon approval.",
+      inputSchema: proposeCreateFileInputSchema,
+      outputSchema: proposeCreateFileOutputSchema,
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: false,
+        openWorldHint: false,
+      },
+    },
+    ({ path, content, reason }) =>
+      runWithWorkspace(getWorkspaceState, (state) => {
+        const proposal = state.proposeCreateFile(path, content ?? "", reason);
+        onProposalCreated?.(proposal);
+
+        return okResult({
+          id: proposal.id,
+          path: proposal.path,
+          kind: "create_file",
+          status: "pending_review",
+        });
+      }),
+  );
+
+  server.registerTool(
+    "propose_create_folder",
+    {
+      title: "Propose New Folder",
+      description:
+        "Stages a proposed new folder for user review without modifying disk. Missing parent folders are created automatically upon approval.",
+      inputSchema: proposeCreateFolderInputSchema,
+      outputSchema: proposeCreateFolderOutputSchema,
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: false,
+        openWorldHint: false,
+      },
+    },
+    ({ path, reason }) =>
+      runWithWorkspace(getWorkspaceState, (state) => {
+        const proposal = state.proposeCreateFolder(path, reason);
+        onProposalCreated?.(proposal);
+
+        return okResult({
+          id: proposal.id,
+          path: proposal.path,
+          kind: "create_folder",
           status: "pending_review",
         });
       }),

@@ -34,14 +34,18 @@ interface SidebarProps {
   workspaces: readonly WorkspaceListItem[];
   files: readonly string[];
   folders: readonly string[];
+  proposals: readonly PendingChange[];
   activePath: string | null;
+  selectedProposalId: string | null;
   selectedFolderPath: string | null;
+  lastAcceptedFolder: { readonly path: string; readonly seq: number } | null;
   proposalsByPath: ReadonlyMap<string, PendingChange>;
   staleConflicts: ReadonlyMap<string, StaleProposalConflict>;
   sidebarResize: SidebarResizeState;
   mcpStatus: McpStatus;
   onOpenConnectAgent: () => void;
   onSelectFile: (relPath: string) => void;
+  onSelectProposal: (proposalId: string) => void;
   onSelectFolder: (folderPath: string | null) => void;
   onCreateFile: (parentDir?: string) => Promise<string | null>;
   onCreateFolder: (parentDir?: string) => Promise<string | null>;
@@ -140,14 +144,18 @@ export function Sidebar({
   workspaces,
   files,
   folders,
+  proposals,
   activePath,
+  selectedProposalId,
   selectedFolderPath,
+  lastAcceptedFolder,
   proposalsByPath,
   staleConflicts,
   sidebarResize,
   mcpStatus,
   onOpenConnectAgent,
   onSelectFile,
+  onSelectProposal,
   onSelectFolder,
   onCreateFile,
   onCreateFolder,
@@ -166,7 +174,7 @@ export function Sidebar({
   onError,
 }: SidebarProps) {
   const isMac = useMemo(() => isMacPlatform(), []);
-  const tree = useMemo(() => buildFileTree(files, folders), [files, folders]);
+  const tree = useMemo(() => buildFileTree(files, folders, proposals), [files, folders, proposals]);
   const [expandedFolders, setExpandedFolders] = useState<Set<string>>(() => {
     const initial = new Set<string>();
     collectAllFolderPaths(tree, initial);
@@ -184,6 +192,7 @@ export function Sidebar({
   const committingRenameRef = useRef(false);
   const skipNextBlurRef = useRef(false);
   const draggedItemRef = useRef<DraggedTreeItem | null>(null);
+  const seenProposalIdsRef = useRef<Set<string>>(new Set());
   const hoverExpandTimerRef = useRef<{
     readonly folderPath: string;
     readonly timerId: number;
@@ -221,7 +230,8 @@ export function Sidebar({
     }
   }, [files, folders, selectedFolderPath, renamingEntry, onSelectFolder]);
 
-  // Auto-expand ancestor folders when a file is selected or receives a proposal.
+  // Auto-expand ancestor folders when a file is selected or when any new proposal
+  // (edit, create_file, or create_folder) arrives inside a collapsed or virtual folder.
   useEffect(() => {
     const ancestorsToOpen = new Set<string>();
     if (activePath) {
@@ -229,11 +239,23 @@ export function Sidebar({
         ancestorsToOpen.add(ancestor);
       }
     }
-    for (const proposalPath of proposalsByPath.keys()) {
-      for (const ancestor of getAncestorFolderPaths(proposalPath)) {
-        ancestorsToOpen.add(ancestor);
+
+    const activeProposalIds = new Set<string>();
+    for (const proposal of proposals) {
+      activeProposalIds.add(proposal.id);
+      if (!seenProposalIdsRef.current.has(proposal.id)) {
+        seenProposalIdsRef.current.add(proposal.id);
+        for (const ancestor of getAncestorFolderPaths(proposal.path)) {
+          ancestorsToOpen.add(ancestor);
+        }
       }
     }
+    for (const seenId of Array.from(seenProposalIdsRef.current)) {
+      if (!activeProposalIds.has(seenId)) {
+        seenProposalIdsRef.current.delete(seenId);
+      }
+    }
+
     if (ancestorsToOpen.size === 0) {
       return;
     }
@@ -248,7 +270,28 @@ export function Sidebar({
       }
       return changed ? next : prev;
     });
-  }, [activePath, proposalsByPath]);
+  }, [activePath, proposals]);
+
+  // Expand and select a newly accepted folder proposal.
+  useEffect(() => {
+    if (!lastAcceptedFolder) {
+      return;
+    }
+    const targetPath = lastAcceptedFolder.path;
+    const toOpen = [...getAncestorFolderPaths(targetPath), targetPath];
+    setExpandedFolders((prev) => {
+      let changed = false;
+      const next = new Set(prev);
+      for (const folder of toOpen) {
+        if (!next.has(folder)) {
+          next.add(folder);
+          changed = true;
+        }
+      }
+      return changed ? next : prev;
+    });
+    onSelectFolder(targetPath);
+  }, [lastAcceptedFolder, onSelectFolder]);
 
   // Focus and select text (stem only for `.md` files) whenever an entry enters inline rename mode.
   useEffect(() => {
@@ -309,8 +352,10 @@ export function Sidebar({
     });
   };
 
-  const toggleFolder = (folderPath: string) => {
-    onSelectFolder(folderPath);
+  const toggleFolder = (folderPath: string, select = true) => {
+    if (select) {
+      onSelectFolder(folderPath);
+    }
     setExpandedFolders((prev) => {
       const next = new Set(prev);
       if (next.has(folderPath)) {
@@ -621,13 +666,123 @@ export function Sidebar({
     nodes.map((node) => {
       if (node.kind === "folder") {
         const isExpanded = expandedFolders.has(node.path);
-        const isSelected = selectedFolderPath === node.path;
-        const isRenaming = renamingEntry?.kind === "folder" && renamingEntry.path === node.path;
-        const isContextTarget = contextMenuTargetPath === node.path;
-        const isDraggingSelf = draggedItem?.kind === "folder" && draggedItem.path === node.path;
-        const isDropTarget = dropTargetDir === node.path;
+        const hasPendingSelf = node.pendingProposalId !== undefined;
+        const isReviewingSelf =
+          hasPendingSelf && selectedProposalId === node.pendingProposalId;
+        const isSelected =
+          !node.isVirtual && selectedProposalId === null && selectedFolderPath === node.path;
+        const isRenaming =
+          !node.isVirtual && renamingEntry?.kind === "folder" && renamingEntry.path === node.path;
+        const isContextTarget = !node.isVirtual && contextMenuTargetPath === node.path;
+        const isDraggingSelf =
+          !node.isVirtual && draggedItem?.kind === "folder" && draggedItem.path === node.path;
+        const isDropTarget = !node.isVirtual && dropTargetDir === node.path;
         const hasHiddenPending = !isExpanded && foldersWithPending.has(node.path);
+        const hasConflictSelf = hasPendingSelf && conflictedPaths.has(node.path);
         const paddingLeft = 8 + depth * 12;
+
+        if (node.isVirtual) {
+          return (
+            <div key={node.path} className="flex flex-col gap-px">
+              <button
+                type="button"
+                draggable={false}
+                onClick={() => {
+                  if (node.pendingProposalId) {
+                    onSelectFolder(null);
+                    onSelectProposal(node.pendingProposalId);
+                  } else {
+                    toggleFolder(node.path, false);
+                  }
+                }}
+                onContextMenu={(event) => {
+                  event.preventDefault();
+                  event.stopPropagation();
+                }}
+                onDragOver={(event) => {
+                  event.stopPropagation();
+                  clearHoverExpandTimer();
+                  event.dataTransfer.dropEffect = "none";
+                  if (dropTargetDir !== null) {
+                    setDropTargetDir(null);
+                  }
+                }}
+                onDrop={(event) => {
+                  event.preventDefault();
+                  event.stopPropagation();
+                  resetDragState();
+                }}
+                style={{ paddingLeft }}
+                className={
+                  isReviewingSelf
+                    ? "flex h-7 shrink-0 items-center gap-1.5 rounded-[5px] bg-surface-selected pr-2 text-left text-[13px]/4 font-medium text-text-primary"
+                    : "flex h-7 shrink-0 items-center gap-1.5 rounded-[5px] pr-2 text-left text-[13px]/4 text-text-muted transition-colors duration-150 hover:bg-surface-sidebar-hover hover:text-text-secondary"
+                }
+              >
+                <span
+                  onClick={
+                    node.pendingProposalId && node.children.length > 0
+                      ? (event) => {
+                          event.stopPropagation();
+                          toggleFolder(node.path, false);
+                        }
+                      : undefined
+                  }
+                  className="flex w-3 shrink-0 justify-center text-text-muted"
+                >
+                  <svg
+                    width="10"
+                    height="10"
+                    viewBox="0 0 16 16"
+                    fill="none"
+                    xmlns="http://www.w3.org/2000/svg"
+                    aria-hidden="true"
+                  >
+                    {isExpanded ? (
+                      <path d="M4 6l4 4 4-4" stroke="currentColor" strokeWidth="1.8" />
+                    ) : (
+                      <path d="M6 4l4 4-4 4" stroke="currentColor" strokeWidth="1.8" />
+                    )}
+                  </svg>
+                </span>
+                <span className="min-w-0 grow truncate italic">{node.name}</span>
+                <span className="flex shrink-0 items-center justify-end gap-1">
+                  <span
+                    title={
+                      hasPendingSelf
+                        ? "Proposed new folder"
+                        : "Parent folder created on approval"
+                    }
+                    className="font-mono text-[11px]/4 font-medium text-diff-add"
+                  >
+                    +
+                  </span>
+                  {hasConflictSelf && (
+                    <span
+                      title="Proposal conflict"
+                      className="size-1.5 shrink-0 rounded-full bg-conflict"
+                    />
+                  )}
+                  {(hasPendingSelf || hasHiddenPending) && (
+                    <span
+                      title={
+                        hasConflictSelf
+                          ? "Pending folder proposal (conflict)"
+                          : hasPendingSelf
+                            ? "Pending new folder proposal"
+                            : "Contains pending proposals"
+                      }
+                      className={`size-1.5 shrink-0 rounded-full ${
+                        hasPendingSelf ? "bg-accent" : "bg-accent/70"
+                      }`}
+                    />
+                  )}
+                </span>
+              </button>
+              {isExpanded && renderNodes(node.children, depth + 1)}
+            </div>
+          );
+        }
 
         return (
           <div key={node.path} className="flex flex-col gap-px">
@@ -707,7 +862,13 @@ export function Sidebar({
               <button
                 type="button"
                 draggable={!renamingEntry}
-                onClick={() => toggleFolder(node.path)}
+                onClick={() => {
+                  if (node.pendingProposalId) {
+                    onSelectProposal(node.pendingProposalId);
+                  } else {
+                    toggleFolder(node.path);
+                  }
+                }}
                 onDoubleClick={(event) => {
                   event.stopPropagation();
                   startEntryRename("folder", node.path, node.name);
@@ -724,7 +885,7 @@ export function Sidebar({
                     ? "flex h-7 shrink-0 items-center gap-1.5 rounded-[5px] bg-accent/15 pr-2 text-left text-[13px]/4 font-medium text-text-primary ring-1 ring-inset ring-accent/70"
                     : isContextTarget
                       ? "flex h-7 shrink-0 items-center gap-1.5 rounded-[5px] bg-surface-selected pr-2 text-left text-[13px]/4 font-medium text-text-primary ring-1 ring-inset ring-border-control-hover"
-                      : isSelected
+                      : isSelected || isReviewingSelf
                         ? "flex h-7 shrink-0 items-center gap-1.5 rounded-[5px] bg-surface-selected pr-2 text-left text-[13px]/4 font-medium text-text-primary"
                         : "flex h-7 shrink-0 items-center gap-1.5 rounded-[5px] pr-2 text-left text-[13px]/4 text-text-secondary transition-colors duration-150 hover:bg-surface-sidebar-hover hover:text-text-primary"
                 }${isDraggingSelf ? " opacity-45" : ""}`}
@@ -746,11 +907,21 @@ export function Sidebar({
                   </svg>
                 </span>
                 <span className="min-w-0 grow truncate">{node.name}</span>
-                <span className="flex w-4 shrink-0 justify-center">
-                  {hasHiddenPending && (
+                <span className="flex shrink-0 items-center justify-end gap-1">
+                  {hasConflictSelf && (
                     <span
-                      title="Contains pending proposals"
-                      className="size-1.5 rounded-full bg-accent/70"
+                      title="Proposal conflict"
+                      className="size-1.5 shrink-0 rounded-full bg-conflict"
+                    />
+                  )}
+                  {(hasPendingSelf || hasHiddenPending) && (
+                    <span
+                      title={
+                        hasPendingSelf ? "Pending folder proposal" : "Contains pending proposals"
+                      }
+                      className={`size-1.5 shrink-0 rounded-full ${
+                        hasPendingSelf ? "bg-accent" : "bg-accent/70"
+                      }`}
                     />
                   )}
                 </span>
@@ -761,7 +932,71 @@ export function Sidebar({
         );
       }
 
-      const isSelected = activePath === node.path;
+      if (node.isVirtual) {
+        const isReviewingSelf =
+          node.pendingProposalId !== undefined && selectedProposalId === node.pendingProposalId;
+        const hasConflict = conflictedPaths.has(node.path);
+        const paddingLeft = 26 + depth * 12;
+
+        return (
+          <button
+            key={node.path}
+            type="button"
+            draggable={false}
+            onClick={() => {
+              onSelectFolder(null);
+              if (node.pendingProposalId) {
+                onSelectProposal(node.pendingProposalId);
+              }
+            }}
+            onContextMenu={(event) => {
+              event.preventDefault();
+              event.stopPropagation();
+            }}
+            onDragOver={(event) => {
+              event.stopPropagation();
+              clearHoverExpandTimer();
+              event.dataTransfer.dropEffect = "none";
+              if (dropTargetDir !== null) {
+                setDropTargetDir(null);
+              }
+            }}
+            onDrop={(event) => {
+              event.preventDefault();
+              event.stopPropagation();
+              resetDragState();
+            }}
+            style={{ paddingLeft }}
+            className={
+              isReviewingSelf
+                ? "flex h-7 shrink-0 items-center gap-1.5 rounded-[5px] bg-surface-selected pr-2 text-left text-[13px]/4 font-medium text-text-primary"
+                : "flex h-7 shrink-0 items-center gap-1.5 rounded-[5px] pr-2 text-left text-[13px]/4 text-text-muted transition-colors duration-150 hover:bg-surface-sidebar-hover hover:text-text-secondary"
+            }
+          >
+            <span className="min-w-0 grow truncate italic">{node.name}</span>
+            <span className="flex shrink-0 items-center justify-end gap-1">
+              <span
+                title="Proposed new file"
+                className="font-mono text-[11px]/4 font-medium text-diff-add"
+              >
+                +
+              </span>
+              {hasConflict && (
+                <span
+                  title="Proposal conflict"
+                  className="size-1.5 shrink-0 rounded-full bg-conflict"
+                />
+              )}
+              <span
+                title={hasConflict ? "Pending new file (conflict)" : "Pending new file proposal"}
+                className="size-1.5 shrink-0 rounded-full bg-accent"
+              />
+            </span>
+          </button>
+        );
+      }
+
+      const isSelected = selectedProposalId === null && activePath === node.path;
       const isRenamingFile = renamingEntry?.kind === "file" && renamingEntry.path === node.path;
       const isContextTarget = contextMenuTargetPath === node.path;
       const isDraggingSelf = draggedItem?.kind === "file" && draggedItem.path === node.path;

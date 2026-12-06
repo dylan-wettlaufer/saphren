@@ -40,6 +40,13 @@ export function ProposalBanner({
     [proposal.diffLines],
   );
   const relativeTime = formatRelativeTime(proposal.createdAt, nowMs);
+  const isEdit = proposal.kind === "edit";
+  const isNewFile = proposal.kind === "create_file";
+  const headingLabel = isEdit
+    ? "Proposed edit"
+    : isNewFile
+      ? "Proposed new file"
+      : "Proposed new folder";
 
   return (
     <section
@@ -56,29 +63,36 @@ export function ProposalBanner({
         />
 
         <div className="flex min-w-0 grow items-baseline gap-2">
-          <span className="text-[13px]/4 font-medium text-text-primary">Proposed edit</span>
+          <span className="text-[13px]/4 font-medium text-text-primary">{headingLabel}</span>
           {relativeTime && (
             <span className="text-[13px]/4 text-text-muted">· {relativeTime}</span>
           )}
-          <span className="font-mono text-xs/4 text-diff-add">+{added}</span>
-          <span className="font-mono text-xs/4 text-diff-remove">−{removed}</span>
+          {isEdit && (
+            <>
+              <span className="font-mono text-xs/4 text-diff-add">+{added}</span>
+              <span className="font-mono text-xs/4 text-diff-remove">−{removed}</span>
+            </>
+          )}
+          {isNewFile && <span className="font-mono text-xs/4 text-diff-add">+{added}</span>}
         </div>
 
         <div className="flex shrink-0 flex-wrap items-center gap-2">
-          <button
-            type="button"
-            onClick={() => onToggleViewMode(viewMode === "diff" ? "edit" : "diff")}
-            className="flex h-7 items-center gap-1.5 rounded-[5px] border border-border-control px-2.5 text-xs/4 text-text-secondary transition-colors duration-150 hover:border-border-control-hover hover:bg-surface-hover hover:text-text-primary"
-          >
-            {viewMode === "diff" ? (
-              <span>Edit file</span>
-            ) : (
-              <>
-                <span className="size-1.5 rounded-full bg-accent" />
-                <span>View diff</span>
-              </>
-            )}
-          </button>
+          {isEdit && (
+            <button
+              type="button"
+              onClick={() => onToggleViewMode(viewMode === "diff" ? "edit" : "diff")}
+              className="flex h-7 items-center gap-1.5 rounded-[5px] border border-border-control px-2.5 text-xs/4 text-text-secondary transition-colors duration-150 hover:border-border-control-hover hover:bg-surface-hover hover:text-text-primary"
+            >
+              {viewMode === "diff" ? (
+                <span>Edit file</span>
+              ) : (
+                <>
+                  <span className="size-1.5 rounded-full bg-accent" />
+                  <span>View diff</span>
+                </>
+              )}
+            </button>
+          )}
 
           <button
             type="button"

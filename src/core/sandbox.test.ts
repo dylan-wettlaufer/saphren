@@ -7,6 +7,8 @@ import {
   isMarkdownPath,
   normalizeRelative,
   validateFolderName,
+  validateNewFilePath,
+  validateNewFolderPath,
   validateRenameFileName,
 } from "./sandbox";
 
@@ -89,5 +91,36 @@ describe("sandbox path utilities", () => {
     expectErrorCode(() => computeRenamedFolderRelativePath("", "Archive"), "InvalidFileName");
     expectErrorCode(() => computeRenamedFolderRelativePath(".", "Archive"), "InvalidFileName");
     expectErrorCode(() => computeRenamedFolderRelativePath("../out", "Archive"), "PathOutsideRoot");
+  });
+
+  it("validates nested creation paths for files and folders", () => {
+    expect(validateNewFilePath("notes.md")).toBe("notes.md");
+    expect(validateNewFilePath("./projects/q4/plan.md")).toBe("projects/q4/plan.md");
+    expect(validateNewFilePath("a/b/../c/SPEC.MD")).toBe("a/c/SPEC.MD");
+
+    expectErrorCode(() => validateNewFilePath(""), "InvalidFileName");
+    expectErrorCode(() => validateNewFilePath("."), "InvalidFileName");
+    expectErrorCode(() => validateNewFilePath("../escape.md"), "PathOutsideRoot");
+    expectErrorCode(() => validateNewFilePath("/abs/path.md"), "PathOutsideRoot");
+    expectErrorCode(() => validateNewFilePath("notes.txt"), "UnsupportedFileType");
+    expectErrorCode(() => validateNewFilePath(".hidden.md"), "InvalidFileName");
+    expectErrorCode(() => validateNewFilePath(".git/notes.md"), "InvalidFileName");
+    expectErrorCode(() => validateNewFilePath("projects/node_modules/notes.md"), "InvalidFileName");
+    expectErrorCode(() => validateNewFilePath("projects/bad:name.md"), "InvalidFileName");
+    expectErrorCode(() => validateNewFilePath("projects /notes.md"), "InvalidFileName");
+    expectErrorCode(() => validateNewFilePath("projects/ notes.md"), "InvalidFileName");
+
+    expect(validateNewFolderPath("Projects")).toBe("Projects");
+    expect(validateNewFolderPath("./Projects/Q4/Specs")).toBe("Projects/Q4/Specs");
+
+    expectErrorCode(() => validateNewFolderPath(""), "InvalidFileName");
+    expectErrorCode(() => validateNewFolderPath("."), "InvalidFileName");
+    expectErrorCode(() => validateNewFolderPath("../outside"), "PathOutsideRoot");
+    expectErrorCode(() => validateNewFolderPath("/tmp/dir"), "PathOutsideRoot");
+    expectErrorCode(() => validateNewFolderPath(".hidden"), "InvalidFileName");
+    expectErrorCode(() => validateNewFolderPath("a/.hidden/b"), "InvalidFileName");
+    expectErrorCode(() => validateNewFolderPath("a/node_modules/b"), "InvalidFileName");
+    expectErrorCode(() => validateNewFolderPath("a/foo:bar"), "InvalidFileName");
+    expectErrorCode(() => validateNewFolderPath("a/ padded "), "InvalidFileName");
   });
 });

@@ -56,19 +56,33 @@ export type SaveActiveFileResult =
       readonly diskHash: string | null;
     };
 
-/** A staged edit proposal awaiting explicit user approval. */
+/** Discriminates edit proposals from file and folder creation proposals. */
+export type ProposalKind = "edit" | "create_file" | "create_folder";
+
+/** Reason why accepting a pending proposal resulted in a conflict. */
+export type ProposalConflictReason =
+  | "hash_mismatch"
+  | "already_exists"
+  | "type_mismatch";
+
+/** A staged proposal awaiting explicit user approval. */
 export interface PendingChange {
   /** Unique UUID identifying this proposal. */
   readonly id: string;
+  /** Kind of change staged by this proposal. */
+  readonly kind: ProposalKind;
   /** Forward-slash path relative to the workspace root. */
   readonly path: string;
-  /** SHA-256 hex digest of the file content at proposal time (live buffer if open, else disk). */
-  readonly baseHash: string;
-  /** Full proposed Markdown content to write if accepted. */
+  /**
+   * SHA-256 hex digest of the file content at proposal time (live buffer if open, else disk)
+   * for `edit` proposals, or `null` for `create_file` and `create_folder` proposals.
+   */
+  readonly baseHash: string | null;
+  /** Full proposed Markdown content to write if accepted (empty string for `create_folder`). */
   readonly proposedContent: string;
-  /** Human-readable explanation of why the edit was proposed. */
+  /** Human-readable explanation of why the change was proposed. */
   readonly reason: string;
-  /** Line-by-line diff from the base content to `proposedContent`. */
+  /** Line-by-line diff from the base content to `proposedContent` (empty for `create_folder`). */
   readonly diffLines: readonly DiffLine[];
   /** ISO-8601 timestamp when the proposal was created. */
   readonly createdAt: string;
@@ -76,7 +90,7 @@ export interface PendingChange {
 
 /** Options controlling `acceptProposal`. */
 export interface AcceptProposalOptions {
-  /** When `true`, overwrites the file even if its content hash changed since proposal time. */
+  /** When `true`, overwrites the file even if its content hash changed or a file appeared since proposal time. */
   force?: boolean;
 }
 
@@ -84,17 +98,22 @@ export interface AcceptProposalOptions {
 export interface AcceptedProposalResult {
   readonly status: "accepted";
   readonly id: string;
+  readonly kind: ProposalKind;
   readonly path: string;
   /** Updated open file snapshot if the accepted file is currently open, otherwise `null`. */
   readonly openFile: OpenFileBuffer | null;
 }
 
-/** Outcome when accepting a proposal is blocked because the file changed since proposal time. */
+/** Outcome when accepting a proposal is blocked because the workspace state diverged since proposal time. */
 export interface ConflictedProposalResult {
   readonly status: "conflict";
   readonly proposal: PendingChange;
-  /** Current SHA-256 hex digest of the file (live buffer if open, else disk), or `null` if deleted on disk. */
+  /** Current SHA-256 hex digest of the file (live buffer if open, else disk), or `null` if absent/non-file. */
   readonly currentHash: string | null;
+  /** Structured cause of the accept-time conflict. */
+  readonly conflictReason: ProposalConflictReason;
+  /** Whether the user can force-apply (`force: true`) to resolve this conflict. */
+  readonly canForceOverwrite: boolean;
 }
 
 /** Discriminated outcome returned by `acceptProposal`. */

@@ -1,21 +1,32 @@
-import type { DiffLine } from "@shared/ipc";
+import type { DiffLine, PendingChange } from "@shared/ipc";
 import type { FileTreeNode } from "../types";
+
+interface MutableFileEntry {
+  readonly kind: "file";
+  readonly name: string;
+  readonly path: string;
+  isVirtual: boolean;
+  pendingProposalId?: string;
+}
 
 interface MutableFolderNode {
   readonly kind: "folder";
   readonly name: string;
   readonly path: string;
+  isVirtual: boolean;
+  pendingProposalId?: string;
   readonly folders: Map<string, MutableFolderNode>;
-  readonly files: Array<{ readonly kind: "file"; readonly name: string; readonly path: string }>;
+  readonly files: Map<string, MutableFileEntry>;
 }
 
-function createFolderNode(name: string, path: string): MutableFolderNode {
+function createFolderNode(name: string, path: string, isVirtual: boolean): MutableFolderNode {
   return {
     kind: "folder",
     name,
     path,
+    isVirtual,
     folders: new Map(),
-    files: [],
+    files: new Map(),
   };
 }
 
@@ -26,35 +37,51 @@ function finalizeFolder(folder: MutableFolderNode): readonly FileTreeNode[] {
       kind: "folder",
       name: child.name,
       path: child.path,
+      isVirtual: child.isVirtual,
+      ...(child.pendingProposalId !== undefined
+        ? { pendingProposalId: child.pendingProposalId }
+        : {}),
       children: finalizeFolder(child),
     }));
 
-  const sortedFiles: FileTreeNode[] = [...folder.files].sort((a, b) =>
-    a.name.localeCompare(b.name, undefined, { sensitivity: "base" }),
-  );
+  const sortedFiles: FileTreeNode[] = Array.from(folder.files.values())
+    .sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: "base" }))
+    .map((file) => ({
+      kind: "file",
+      name: file.name,
+      path: file.path,
+      isVirtual: file.isVirtual,
+      ...(file.pendingProposalId !== undefined
+        ? { pendingProposalId: file.pendingProposalId }
+        : {}),
+    }));
 
   return [...sortedFolders, ...sortedFiles];
 }
 
 /**
- * Converts flat forward-slash relative file and folder paths into a sorted nested
- * folder/file tree, preserving empty folders alongside populated ones.
+ * Converts flat forward-slash relative file and folder paths (plus any pending
+ * `create_file` / `create_folder` proposals) into a sorted nested tree, preserving
+ * empty folders and synthesizing locked virtual ancestor folders for nested proposals.
  */
 export function buildFileTree(
   files: readonly string[],
   folders: readonly string[] = [],
+  proposals: readonly PendingChange[] = [],
 ): readonly FileTreeNode[] {
-  const root = createFolderNode("", "");
+  const root = createFolderNode("", "", false);
 
-  const ensureFolder = (segments: readonly string[]): MutableFolderNode => {
+  const ensureFolder = (segments: readonly string[], isVirtual: boolean): MutableFolderNode => {
     let current = root;
     for (let i = 0; i < segments.length; i += 1) {
       const segment = segments[i]!;
       const folderPath = segments.slice(0, i + 1).join("/");
       let next = current.folders.get(segment);
       if (!next) {
-        next = createFolderNode(segment, folderPath);
+        next = createFolderNode(segment, folderPath, isVirtual);
         current.folders.set(segment, next);
+      } else if (!isVirtual) {
+        next.isVirtual = false;
       }
       current = next;
     }
@@ -64,7 +91,7 @@ export function buildFileTree(
   for (const relFolder of folders) {
     const segments = relFolder.split("/").filter(Boolean);
     if (segments.length > 0) {
-      ensureFolder(segments);
+      ensureFolder(segments, false);
     }
   }
 
@@ -74,13 +101,44 @@ export function buildFileTree(
       continue;
     }
 
-    const parent = ensureFolder(segments.slice(0, -1));
+    const parent = ensureFolder(segments.slice(0, -1), false);
     const fileName = segments[segments.length - 1]!;
-    parent.files.push({
+    parent.files.set(fileName, {
       kind: "file",
       name: fileName,
       path: relPath,
+      isVirtual: false,
     });
+  }
+
+  for (const proposal of proposals) {
+    if (proposal.kind === "create_folder") {
+      const segments = proposal.path.split("/").filter(Boolean);
+      if (segments.length === 0) {
+        continue;
+      }
+      const node = ensureFolder(segments, true);
+      node.pendingProposalId = proposal.id;
+    } else if (proposal.kind === "create_file") {
+      const segments = proposal.path.split("/").filter(Boolean);
+      if (segments.length === 0) {
+        continue;
+      }
+      const parent = ensureFolder(segments.slice(0, -1), true);
+      const fileName = segments[segments.length - 1]!;
+      const existing = parent.files.get(fileName);
+      if (existing) {
+        existing.pendingProposalId = proposal.id;
+      } else {
+        parent.files.set(fileName, {
+          kind: "file",
+          name: fileName,
+          path: proposal.path,
+          isVirtual: true,
+          pendingProposalId: proposal.id,
+        });
+      }
+    }
   }
 
   return finalizeFolder(root);
