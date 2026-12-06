@@ -24,7 +24,9 @@ import type {
   DeleteConfirmGuard,
   ExternalConflictState,
   ProposalViewMode,
+  SaveErrorState,
   StaleProposalConflict,
+  UnsavedBlockReason,
   UnsavedSwitchGuard,
 } from "../types";
 import { formatWorkspaceRoot } from "../utils/file-tree";
@@ -174,12 +176,12 @@ export interface UseWorkspaceResult {
   staleConflicts: ReadonlyMap<string, StaleProposalConflict>;
   activeStaleConflict: StaleProposalConflict | null;
   externalConflict: ExternalConflictState | null;
+  activeSaveError: string | null;
   acceptAllNotice: AcceptAllNotice | null;
   dismissAcceptAllNotice: () => void;
   unsavedSwitchGuard: UnsavedSwitchGuard | null;
   cancelUnsavedSwitch: () => void;
   confirmDiscardAndSwitch: () => Promise<void>;
-  confirmSaveAndSwitch: () => Promise<void>;
   deleteConfirmGuard: DeleteConfirmGuard | null;
   deleteBusy: boolean;
   cancelDeleteConfirm: () => void;
@@ -249,6 +251,7 @@ export function useWorkspace(): UseWorkspaceResult {
     () => new Map(),
   );
   const [externalConflict, setExternalConflict] = useState<ExternalConflictState | null>(null);
+  const [saveError, setSaveError] = useState<SaveErrorState | null>(null);
   const [acceptAllNotice, setAcceptAllNotice] = useState<AcceptAllNotice | null>(null);
   const [unsavedSwitchGuard, setUnsavedSwitchGuard] = useState<UnsavedSwitchGuard | null>(null);
   const [deleteConfirmGuard, setDeleteConfirmGuard] = useState<DeleteConfirmGuard | null>(null);
@@ -319,6 +322,13 @@ export function useWorkspace(): UseWorkspaceResult {
     return staleConflicts.get(activeProposal.id) ?? null;
   }, [activeProposal, staleConflicts]);
 
+  const activeSaveError = useMemo(() => {
+    if (!openFile || !saveError || saveError.path !== openFile.path) {
+      return null;
+    }
+    return saveError.message;
+  }, [openFile, saveError]);
+
   const applyWorkspaceSnapshot = useCallback(
     (snapshot: WorkspaceSnapshot | null, initialOpenFile: OpenFileBuffer | null = null) => {
       bufferSyncSeqRef.current += 1;
@@ -342,11 +352,13 @@ export function useWorkspace(): UseWorkspaceResult {
       } else {
         setRecentFiles([]);
       }
+      openFileRef.current = initialOpenFile;
       setOpenFile(initialOpenFile);
       setDocumentId((id) => id + 1);
       setAutoFocusTitle(false);
       setReloadVersion((v) => v + 1);
       setExternalConflict(null);
+      setSaveError(null);
       setStaleConflicts(new Map());
       setAcceptAllNotice(null);
       setUnsavedSwitchGuard(null);
@@ -446,8 +458,10 @@ export function useWorkspace(): UseWorkspaceResult {
         }
         if (!current.isDirty) {
           // Core closes clean open files when deleted externally on disk.
+          openFileRef.current = null;
           setOpenFile(null);
           setExternalConflict(null);
+          setSaveError(null);
         } else {
           setExternalConflict({ path: current.path, deletedOnDisk: true });
         }
@@ -460,15 +474,45 @@ export function useWorkspace(): UseWorkspaceResult {
       }
     });
 
+    const unsubAutoSaved = api.onFileAutoSaved((buffer) => {
+      setSaveError((prev) => (prev && prev.path === buffer.path ? null : prev));
+      setOpenFile((prev) => {
+        if (!prev || prev.path !== buffer.path) {
+          return prev;
+        }
+        // Preserve newer keystrokes typed while the auto-save IPC event was in flight.
+        const next =
+          prev.content !== buffer.content
+            ? {
+                ...prev,
+                diskHash: buffer.diskHash,
+                hasExternalConflict: false,
+              }
+            : buffer;
+        openFileRef.current = next;
+        return next;
+      });
+      setExternalConflict((prev) => (prev && prev.path === buffer.path ? null : prev));
+    });
+
+    const unsubAutoSaveError = api.onFileAutoSaveError((error) => {
+      setSaveError(error);
+      setErrorMessage(`Could not auto-save ${error.path}: ${error.message}`);
+    });
+
     const unsubReloaded = api.onFileReloaded((buffer) => {
       bufferSyncSeqRef.current += 1;
+      openFileRef.current = buffer;
       setOpenFile(buffer);
       setReloadVersion((v) => v + 1);
       setExternalConflict(null);
+      setSaveError((prev) => (prev && prev.path === buffer.path ? null : prev));
     });
 
     const unsubExternalConflict = api.onExternalConflict((buffer) => {
+      openFileRef.current = buffer;
       setOpenFile(buffer);
+      setSaveError((prev) => (prev && prev.path === buffer.path ? null : prev));
       const deletedOnDisk = !filesRef.current.includes(buffer.path);
       setExternalConflict({ path: buffer.path, deletedOnDisk });
     });
@@ -510,6 +554,8 @@ export function useWorkspace(): UseWorkspaceResult {
       cancelled = true;
       unsubWorkspaces();
       unsubTree();
+      unsubAutoSaved();
+      unsubAutoSaveError();
       unsubReloaded();
       unsubExternalConflict();
       unsubProposals();
@@ -517,15 +563,74 @@ export function useWorkspace(): UseWorkspaceResult {
     };
   }, [applyWorkspaceSnapshot]);
 
-  const checkWorkspaceTransitionGuard = useCallback(() => {
-    const hasDirtyFile = Boolean(openFileRef.current?.isDirty);
+  const saveFile = useCallback(async (options?: { force?: boolean }): Promise<boolean> => {
+    if (inFlightRenamePromiseRef.current) {
+      await inFlightRenamePromiseRef.current.promise;
+    }
+    if (pendingBufferSyncRef.current) {
+      await pendingBufferSyncRef.current;
+    }
+    const current = openFileRef.current;
+    if (!current) {
+      return false;
+    }
+    setErrorMessage(null);
+    try {
+      const result = await window.saphren.file.save(options);
+      bufferSyncSeqRef.current += 1;
+      openFileRef.current = result.buffer;
+      setOpenFile(result.buffer);
+      setSaveError((prev) => (prev && prev.path === result.buffer.path ? null : prev));
+      if (result.status === "conflict") {
+        setExternalConflict({
+          path: result.buffer.path,
+          deletedOnDisk: result.diskHash === null,
+        });
+        return false;
+      }
+      setExternalConflict(null);
+      return true;
+    } catch (err) {
+      const message = getErrorMessage(err);
+      setSaveError({ path: current.path, message });
+      setErrorMessage(message);
+      return false;
+    }
+  }, []);
+
+  const flushBeforeTransition = useCallback(async (): Promise<
+    { readonly ok: true } | { readonly ok: false; readonly reason: UnsavedBlockReason }
+  > => {
+    if (pendingBufferSyncRef.current) {
+      await pendingBufferSyncRef.current;
+    }
+    const current = openFileRef.current;
+    if (!current || !current.isDirty) {
+      return { ok: true };
+    }
+    if (current.hasExternalConflict) {
+      return { ok: false, reason: "conflict" };
+    }
+    const saved = await saveFile();
+    if (saved) {
+      return { ok: true };
+    }
+    return {
+      ok: false,
+      reason: openFileRef.current?.hasExternalConflict ? "conflict" : "save-error",
+    };
+  }, [saveFile]);
+
+  const prepareWorkspaceTransition = useCallback(async () => {
+    const flush = await flushBeforeTransition();
+    const unsavedReason = flush.ok ? null : flush.reason;
     const pendingProposalCount = proposalsRef.current.length;
     return {
-      needsGuard: hasDirtyFile || pendingProposalCount > 0,
-      hasDirtyFile,
+      needsGuard: unsavedReason !== null || pendingProposalCount > 0,
+      unsavedReason,
       pendingProposalCount,
     };
-  }, []);
+  }, [flushBeforeTransition]);
 
   const refreshWorkspaces = useCallback(async () => {
     try {
@@ -621,20 +726,21 @@ export function useWorkspace(): UseWorkspaceResult {
         return;
       }
       const target = workspacesRef.current.find((w) => w.id === id);
-      const { needsGuard, hasDirtyFile, pendingProposalCount } = checkWorkspaceTransitionGuard();
+      const { needsGuard, unsavedReason, pendingProposalCount } =
+        await prepareWorkspaceTransition();
       if (needsGuard) {
         setUnsavedSwitchGuard({
           kind: "workspace-switch",
           workspaceId: id,
           targetLabel: target?.name ?? "selected workspace",
-          hasDirtyFile,
+          unsavedReason,
           pendingProposalCount,
         });
         return;
       }
       await executeSwitchWorkspace(id);
     },
-    [checkWorkspaceTransitionGuard, executeSwitchWorkspace],
+    [prepareWorkspaceTransition, executeSwitchWorkspace],
   );
 
   const openFolder = useCallback(async () => {
@@ -650,13 +756,14 @@ export function useWorkspace(): UseWorkspaceResult {
       if (isSameDisplayPath(workspaceRootRef.current, selectedPath)) {
         return;
       }
-      const { needsGuard, hasDirtyFile, pendingProposalCount } = checkWorkspaceTransitionGuard();
+      const { needsGuard, unsavedReason, pendingProposalCount } =
+        await prepareWorkspaceTransition();
       if (needsGuard) {
         setUnsavedSwitchGuard({
           kind: "workspace-open-folder",
           folderPath: selectedPath,
           targetLabel: formatWorkspaceRoot(selectedPath).name,
-          hasDirtyFile,
+          unsavedReason,
           pendingProposalCount,
         });
         return;
@@ -665,28 +772,29 @@ export function useWorkspace(): UseWorkspaceResult {
     } catch (err) {
       setErrorMessage(getErrorMessage(err));
     }
-  }, [checkWorkspaceTransitionGuard, executeOpenFolderPath]);
+  }, [prepareWorkspaceTransition, executeOpenFolderPath]);
 
   const createWorkspace = useCallback(
     async (name: string, parentDir?: string): Promise<CreateWorkspaceOutcome> => {
       if (inFlightRenamePromiseRef.current) {
         await inFlightRenamePromiseRef.current.promise;
       }
-      const { needsGuard, hasDirtyFile, pendingProposalCount } = checkWorkspaceTransitionGuard();
+      const { needsGuard, unsavedReason, pendingProposalCount } =
+        await prepareWorkspaceTransition();
       if (needsGuard) {
         setUnsavedSwitchGuard({
           kind: "workspace-create",
           name,
           parentDir,
           targetLabel: name,
-          hasDirtyFile,
+          unsavedReason,
           pendingProposalCount,
         });
         return { ok: false, guarded: true };
       }
       return executeCreateWorkspace(name, parentDir);
     },
-    [checkWorkspaceTransitionGuard, executeCreateWorkspace],
+    [prepareWorkspaceTransition, executeCreateWorkspace],
   );
 
   const removeWorkspace = useCallback(
@@ -696,14 +804,15 @@ export function useWorkspace(): UseWorkspaceResult {
       }
       const isActive = id === activeWorkspaceIdRef.current;
       if (isActive) {
-        const { needsGuard, hasDirtyFile, pendingProposalCount } = checkWorkspaceTransitionGuard();
+        const { needsGuard, unsavedReason, pendingProposalCount } =
+          await prepareWorkspaceTransition();
         if (needsGuard) {
           const target = workspacesRef.current.find((w) => w.id === id);
           setUnsavedSwitchGuard({
             kind: "workspace-remove",
             workspaceId: id,
             targetLabel: target?.name ?? activeWorkspaceName ?? "current workspace",
-            hasDirtyFile,
+            unsavedReason,
             pendingProposalCount,
           });
           return;
@@ -711,7 +820,7 @@ export function useWorkspace(): UseWorkspaceResult {
       }
       await executeRemoveWorkspace(id);
     },
-    [activeWorkspaceName, checkWorkspaceTransitionGuard, executeRemoveWorkspace],
+    [activeWorkspaceName, prepareWorkspaceTransition, executeRemoveWorkspace],
   );
 
   const revealWorkspace = useCallback(async (id: string) => {
@@ -752,15 +861,19 @@ export function useWorkspace(): UseWorkspaceResult {
         }
         return;
       }
-      if (current && current.isDirty && !options?.discardDirty) {
-        setUnsavedSwitchGuard({ kind: "file", targetPath });
-        return;
+      if (!options?.discardDirty) {
+        const flush = await flushBeforeTransition();
+        if (!flush.ok) {
+          setUnsavedSwitchGuard({ kind: "file", targetPath, reason: flush.reason });
+          return;
+        }
       }
 
       setErrorMessage(null);
       try {
         bufferSyncSeqRef.current += 1;
         const buffer = await window.saphren.file.open(targetPath, options);
+        openFileRef.current = buffer;
         setOpenFile(buffer);
         setRecentFiles((prev) => {
           const next = recordRecentFile(prev, buffer.path);
@@ -770,6 +883,7 @@ export function useWorkspace(): UseWorkspaceResult {
         setDocumentId((id) => id + 1);
         setAutoFocusTitle(false);
         setUnsavedSwitchGuard(null);
+        setSaveError(null);
         setExternalConflict(
           buffer.hasExternalConflict
             ? { path: buffer.path, deletedOnDisk: !filesRef.current.includes(buffer.path) }
@@ -780,13 +894,17 @@ export function useWorkspace(): UseWorkspaceResult {
         setProposalViewMode("diff");
       } catch (err) {
         if (isUnsavedChangesError(err)) {
-          setUnsavedSwitchGuard({ kind: "file", targetPath });
+          setUnsavedSwitchGuard({
+            kind: "file",
+            targetPath,
+            reason: openFileRef.current?.hasExternalConflict ? "conflict" : "save-error",
+          });
           return;
         }
         setErrorMessage(getErrorMessage(err));
       }
     },
-    [],
+    [flushBeforeTransition],
   );
 
   const createFile = useCallback(
@@ -797,10 +915,12 @@ export function useWorkspace(): UseWorkspaceResult {
       if (inFlightRenamePromiseRef.current) {
         await inFlightRenamePromiseRef.current.promise;
       }
-      const current = openFileRef.current;
-      if (current && current.isDirty && !options?.discardDirty) {
-        setUnsavedSwitchGuard({ kind: "create-file", parentDir });
-        return null;
+      if (!options?.discardDirty) {
+        const flush = await flushBeforeTransition();
+        if (!flush.ok) {
+          setUnsavedSwitchGuard({ kind: "create-file", parentDir, reason: flush.reason });
+          return null;
+        }
       }
 
       setErrorMessage(null);
@@ -824,19 +944,24 @@ export function useWorkspace(): UseWorkspaceResult {
         setAutoFocusTitle(true);
         setUnsavedSwitchGuard(null);
         setExternalConflict(null);
+        setSaveError(null);
         lastSeenProposalIdForActiveRef.current = null;
         setProposalViewMode("diff");
         return result.path;
       } catch (err) {
         if (isUnsavedChangesError(err)) {
-          setUnsavedSwitchGuard({ kind: "create-file", parentDir });
+          setUnsavedSwitchGuard({
+            kind: "create-file",
+            parentDir,
+            reason: openFileRef.current?.hasExternalConflict ? "conflict" : "save-error",
+          });
           return null;
         }
         setErrorMessage(getErrorMessage(err));
         return null;
       }
     },
-    [],
+    [flushBeforeTransition],
   );
 
   const createFolder = useCallback(async (parentDir?: string): Promise<string | null> => {
@@ -872,6 +997,7 @@ export function useWorkspace(): UseWorkspaceResult {
         if (seq !== bufferSyncSeqRef.current) {
           return;
         }
+        openFileRef.current = updated;
         setOpenFile(updated);
       })
       .catch((err) => {
@@ -889,33 +1015,6 @@ export function useWorkspace(): UseWorkspaceResult {
     pendingBufferSyncRef.current = syncTask;
   }, []);
 
-  const saveFile = useCallback(async (options?: { force?: boolean }): Promise<boolean> => {
-    if (inFlightRenamePromiseRef.current) {
-      await inFlightRenamePromiseRef.current.promise;
-    }
-    if (!openFileRef.current) {
-      return false;
-    }
-    setErrorMessage(null);
-    try {
-      const result = await window.saphren.file.save(options);
-      bufferSyncSeqRef.current += 1;
-      setOpenFile(result.buffer);
-      if (result.status === "conflict") {
-        setExternalConflict({
-          path: result.buffer.path,
-          deletedOnDisk: result.diskHash === null,
-        });
-        return false;
-      }
-      setExternalConflict(null);
-      return true;
-    } catch (err) {
-      setErrorMessage(getErrorMessage(err));
-      return false;
-    }
-  }, []);
-
   const reloadFileFromDisk = useCallback(async () => {
     if (inFlightRenamePromiseRef.current) {
       await inFlightRenamePromiseRef.current.promise;
@@ -928,9 +1027,11 @@ export function useWorkspace(): UseWorkspaceResult {
     try {
       const buffer = await window.saphren.file.reloadFromDisk();
       bufferSyncSeqRef.current += 1;
+      openFileRef.current = buffer;
       setOpenFile(buffer);
       setReloadVersion((v) => v + 1);
       setExternalConflict(null);
+      setSaveError(null);
     } catch (err) {
       if (isNotFoundError(err)) {
         setExternalConflict({ path: current.path, deletedOnDisk: true });
@@ -955,10 +1056,12 @@ export function useWorkspace(): UseWorkspaceResult {
       await window.saphren.file.close(options);
       bufferSyncSeqRef.current += 1;
       lastSeenProposalIdForActiveRef.current = null;
+      openFileRef.current = null;
       setOpenFile(null);
       setDocumentId((id) => id + 1);
       setAutoFocusTitle(false);
       setExternalConflict(null);
+      setSaveError(null);
       setUnsavedSwitchGuard(null);
     } catch (err) {
       setErrorMessage(getErrorMessage(err));
@@ -1008,6 +1111,9 @@ export function useWorkspace(): UseWorkspaceResult {
           return next;
         });
         setExternalConflict((prev) =>
+          prev && prev.path === result.oldPath ? { ...prev, path: result.buffer.path } : prev,
+        );
+        setSaveError((prev) =>
           prev && prev.path === result.oldPath ? { ...prev, path: result.buffer.path } : prev,
         );
         setStaleConflicts((prev) => {
@@ -1107,6 +1213,9 @@ export function useWorkspace(): UseWorkspaceResult {
         setExternalConflict((prev) =>
           prev && prev.path === result.oldPath ? { ...prev, path: result.newPath } : prev,
         );
+        setSaveError((prev) =>
+          prev && prev.path === result.oldPath ? { ...prev, path: result.newPath } : prev,
+        );
         setStaleConflicts((prev) => {
           let changed = false;
           const next = new Map<string, StaleProposalConflict>();
@@ -1193,6 +1302,12 @@ export function useWorkspace(): UseWorkspaceResult {
           }
           return { ...prev, path: remapPath(prev.path) };
         });
+        setSaveError((prev) => {
+          if (!prev || !prev.path.startsWith(oldPrefix)) {
+            return prev;
+          }
+          return { ...prev, path: remapPath(prev.path) };
+        });
         setStaleConflicts((prev) => {
           let changed = false;
           const next = new Map<string, StaleProposalConflict>();
@@ -1261,6 +1376,9 @@ export function useWorkspace(): UseWorkspaceResult {
           setAutoFocusTitle(false);
         }
         setExternalConflict((prev) =>
+          prev && prev.path === result.oldPath ? { ...prev, path: result.newPath } : prev,
+        );
+        setSaveError((prev) =>
           prev && prev.path === result.oldPath ? { ...prev, path: result.newPath } : prev,
         );
         setStaleConflicts((prev) => {
@@ -1349,6 +1467,12 @@ export function useWorkspace(): UseWorkspaceResult {
           }
           return { ...prev, path: remapPath(prev.path) };
         });
+        setSaveError((prev) => {
+          if (!prev || !prev.path.startsWith(oldPrefix)) {
+            return prev;
+          }
+          return { ...prev, path: remapPath(prev.path) };
+        });
         setStaleConflicts((prev) => {
           let changed = false;
           const next = new Map<string, StaleProposalConflict>();
@@ -1399,9 +1523,13 @@ export function useWorkspace(): UseWorkspaceResult {
         setDocumentId((id) => id + 1);
         setAutoFocusTitle(false);
         setExternalConflict(null);
+        setSaveError(null);
         setUnsavedSwitchGuard(null);
       } else {
         setExternalConflict((prev) =>
+          prev && matchesDeletedPath(prev.path, result.deletedPath, result.kind) ? null : prev,
+        );
+        setSaveError((prev) =>
           prev && matchesDeletedPath(prev.path, result.deletedPath, result.kind) ? null : prev,
         );
       }
@@ -1547,13 +1675,13 @@ export function useWorkspace(): UseWorkspaceResult {
   }, []);
 
   const runGuardedTransition = useCallback(
-    async (guard: UnsavedSwitchGuard, discardDirtyForFile: boolean) => {
+    async (guard: UnsavedSwitchGuard) => {
       switch (guard.kind) {
         case "file":
-          await selectFile(guard.targetPath, discardDirtyForFile ? { discardDirty: true } : undefined);
+          await selectFile(guard.targetPath, { discardDirty: true });
           return;
         case "create-file":
-          await createFile(guard.parentDir, discardDirtyForFile ? { discardDirty: true } : undefined);
+          await createFile(guard.parentDir, { discardDirty: true });
           return;
         case "workspace-switch":
           await executeSwitchWorkspace(guard.workspaceId);
@@ -1589,20 +1717,8 @@ export function useWorkspace(): UseWorkspaceResult {
     if (!guard) {
       return;
     }
-    await runGuardedTransition(guard, true);
+    await runGuardedTransition(guard);
   }, [unsavedSwitchGuard, runGuardedTransition]);
-
-  const confirmSaveAndSwitch = useCallback(async () => {
-    const guard = unsavedSwitchGuard;
-    setUnsavedSwitchGuard(null);
-    if (!guard) {
-      return;
-    }
-    const saved = await saveFile();
-    if (saved) {
-      await runGuardedTransition(guard, false);
-    }
-  }, [unsavedSwitchGuard, saveFile, runGuardedTransition]);
 
   const acceptProposal = useCallback(async (id: string, force = false) => {
     setProposalBusy(true);
@@ -1612,9 +1728,11 @@ export function useWorkspace(): UseWorkspaceResult {
       if (result.status === "accepted") {
         if (result.openFile) {
           bufferSyncSeqRef.current += 1;
+          openFileRef.current = result.openFile;
           setOpenFile(result.openFile);
           setReloadVersion((v) => v + 1);
           setExternalConflict(null);
+          setSaveError(null);
         }
         setStaleConflicts((prev) => {
           if (!prev.has(id)) {
@@ -1690,9 +1808,11 @@ export function useWorkspace(): UseWorkspaceResult {
       for (const accepted of result.accepted) {
         if (accepted.openFile) {
           bufferSyncSeqRef.current += 1;
+          openFileRef.current = accepted.openFile;
           setOpenFile(accepted.openFile);
           setReloadVersion((v) => v + 1);
           setExternalConflict(null);
+          setSaveError(null);
         }
       }
 
@@ -1890,12 +2010,12 @@ export function useWorkspace(): UseWorkspaceResult {
     staleConflicts,
     activeStaleConflict,
     externalConflict,
+    activeSaveError,
     acceptAllNotice,
     dismissAcceptAllNotice,
     unsavedSwitchGuard,
     cancelUnsavedSwitch,
     confirmDiscardAndSwitch,
-    confirmSaveAndSwitch,
     deleteConfirmGuard,
     deleteBusy,
     cancelDeleteConfirm,

@@ -27,28 +27,39 @@ export interface ExternalConflictState {
   readonly deletedOnDisk: boolean;
 }
 
-/** Pending file, file-creation, or workspace transition paused while confirming unsaved edits or proposals. */
+/** Reason an auto-save flush blocked a file or workspace transition. */
+export type UnsavedBlockReason = "conflict" | "save-error";
+
+/** Save error recorded when persisting the currently open file fails. */
+export interface SaveErrorState {
+  readonly path: string;
+  readonly message: string;
+}
+
+/** Pending file, file-creation, or workspace transition paused due to a conflict, save error, or pending proposals. */
 export type UnsavedSwitchGuard =
   | {
       readonly kind: "file";
       readonly targetPath: string;
+      readonly reason: UnsavedBlockReason;
     }
   | {
       readonly kind: "create-file";
       readonly parentDir?: string;
+      readonly reason: UnsavedBlockReason;
     }
   | {
       readonly kind: "workspace-switch";
       readonly workspaceId: string;
       readonly targetLabel: string;
-      readonly hasDirtyFile: boolean;
+      readonly unsavedReason: UnsavedBlockReason | null;
       readonly pendingProposalCount: number;
     }
   | {
       readonly kind: "workspace-open-folder";
       readonly folderPath: string;
       readonly targetLabel: string;
-      readonly hasDirtyFile: boolean;
+      readonly unsavedReason: UnsavedBlockReason | null;
       readonly pendingProposalCount: number;
     }
   | {
@@ -56,14 +67,14 @@ export type UnsavedSwitchGuard =
       readonly name: string;
       readonly parentDir?: string;
       readonly targetLabel: string;
-      readonly hasDirtyFile: boolean;
+      readonly unsavedReason: UnsavedBlockReason | null;
       readonly pendingProposalCount: number;
     }
   | {
       readonly kind: "workspace-remove";
       readonly workspaceId: string;
       readonly targetLabel: string;
-      readonly hasDirtyFile: boolean;
+      readonly unsavedReason: UnsavedBlockReason | null;
       readonly pendingProposalCount: number;
     };
 

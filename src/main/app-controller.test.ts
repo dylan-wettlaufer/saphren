@@ -10,6 +10,7 @@ import { hashContent, WELCOME_FILE_NAME, WorkspaceRegistry } from "@core/index";
 import { DEFAULT_BIND_HOST, McpConfigStore } from "@mcp/index";
 import {
   IPC_CHANNELS,
+  type FileAutoSaveErrorEvent,
   type IpcEventChannel,
   type IpcEventPayloadMap,
   type McpStatus,
@@ -125,6 +126,7 @@ describe("AppController", () => {
     mcpOptions?: AppControllerOptions["mcpOptions"];
     agentEnvironment?: AppControllerOptions["agentEnvironment"];
     createWatcher?: AppControllerOptions["createWatcher"];
+    autoSaveDelayMs?: number;
   }): { controller: AppController; events: EmittedEvent[] } {
     const events: EmittedEvent[] = [];
     const controller = new AppController({
@@ -135,6 +137,7 @@ describe("AppController", () => {
       mcpConfigStore: options?.mcpConfigStore,
       agentEnvironment: options?.agentEnvironment,
       createWatcher: options?.createWatcher,
+      autoSaveDelayMs: options?.autoSaveDelayMs,
       emit: (channel, payload) => {
         events.push({ channel, payload });
       },
@@ -1181,5 +1184,279 @@ describe("AppController", () => {
     expect(() =>
       controller.installMcpAgent("../etc/passwd" as unknown as Parameters<typeof controller.installMcpAgent>[0]),
     ).toThrow(/Unsupported MCP agent/);
+  });
+
+  function createNoopWatcher(): ControllerWatcher {
+    return {
+      isRunning: true,
+      start: async () => {},
+      stop: async () => {},
+      on: () => undefined as never,
+      removeAllListeners: () => undefined as never,
+      suppressRename: () => {},
+      clearSuppressedRename: () => {},
+      suppressFolderRename: () => {},
+      clearSuppressedFolderRename: () => {},
+      suppressDelete: () => {},
+      clearSuppressedDelete: () => {},
+    };
+  }
+
+  it("debounces auto-save after typing stops, writes atomically, and emits zero spurious watcher events", async () => {
+    const workspaceDir = createWorkspaceDir({ "notes.md": "Initial\n" });
+    const { controller, events } = createController({ autoSaveDelayMs: 120 });
+    await controller.openWorkspace(workspaceDir);
+
+    controller.openFile("notes.md");
+    events.length = 0;
+
+    controller.updateBuffer("Draft 1\n");
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    expect(fs.readFileSync(path.join(workspaceDir, "notes.md"), "utf8")).toBe("Initial\n");
+
+    // Typing again resets the debounce timer.
+    controller.updateBuffer("Draft 2\n");
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    expect(fs.readFileSync(path.join(workspaceDir, "notes.md"), "utf8")).toBe("Initial\n");
+
+    const autoSaved = await waitFor(
+      () =>
+        events.find((e) => e.channel === IPC_CHANNELS.EVENT_FILE_AUTO_SAVED)?.payload as
+          | OpenFileBuffer
+          | undefined,
+    );
+    expect(autoSaved.path).toBe("notes.md");
+    expect(autoSaved.content).toBe("Draft 2\n");
+    expect(autoSaved.isDirty).toBe(false);
+    expect(autoSaved.diskHash).toBe(hashContent("Draft 2\n"));
+    expect(fs.readFileSync(path.join(workspaceDir, "notes.md"), "utf8")).toBe("Draft 2\n");
+
+    // Wait past chokidar debounce to verify our own auto-save does not cause reloads or conflicts.
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    expect(events.filter((e) => e.channel === IPC_CHANNELS.EVENT_FILE_AUTO_SAVED)).toHaveLength(1);
+    expect(events.filter((e) => e.channel === IPC_CHANNELS.EVENT_FILE_RELOADED)).toEqual([]);
+    expect(events.filter((e) => e.channel === IPC_CHANNELS.EVENT_EXTERNAL_CONFLICT)).toEqual([]);
+  });
+
+  it("cancels auto-save when edits revert to disk content and flushes immediately on flushAutoSave()", async () => {
+    vi.useFakeTimers();
+    try {
+      const workspaceDir = createWorkspaceDir({ "notes.md": "Initial\n" });
+      const { controller, events } = createController({
+        createWatcher: () => createNoopWatcher(),
+        autoSaveDelayMs: 2000,
+      });
+      await controller.openWorkspace(workspaceDir);
+      controller.openFile("notes.md");
+      events.length = 0;
+
+      // Reverting back to saved text clears the pending auto-save timer.
+      controller.updateBuffer("Changed\n");
+      controller.updateBuffer("Initial\n");
+      vi.advanceTimersByTime(2500);
+      expect(events.filter((e) => e.channel === IPC_CHANNELS.EVENT_FILE_AUTO_SAVED)).toEqual([]);
+      expect(controller.flushAutoSave()).toEqual({ status: "noop" });
+
+      // Explicit flushAutoSave writes immediately and cancels the pending timer.
+      controller.updateBuffer("Flushed edit\n");
+      const flushResult = controller.flushAutoSave();
+      expect(flushResult.status).toBe("saved");
+      expect(fs.readFileSync(path.join(workspaceDir, "notes.md"), "utf8")).toBe("Flushed edit\n");
+      expect(events.filter((e) => e.channel === IPC_CHANNELS.EVENT_FILE_AUTO_SAVED)).toHaveLength(1);
+
+      vi.advanceTimersByTime(2500);
+      expect(events.filter((e) => e.channel === IPC_CHANNELS.EVENT_FILE_AUTO_SAVED)).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("never force-overwrites external conflicts and resumes auto-save once resolved", async () => {
+    vi.useFakeTimers();
+    try {
+      const workspaceDir = createWorkspaceDir({ "notes.md": "Initial\n" });
+      const { controller, events } = createController({
+        createWatcher: () => createNoopWatcher(),
+        autoSaveDelayMs: 2000,
+      });
+      await controller.openWorkspace(workspaceDir);
+      controller.openFile("notes.md");
+      events.length = 0;
+
+      controller.updateBuffer("Local edit\n");
+      // External process modifies disk before the debounce fires.
+      writeFile(workspaceDir, "notes.md", "External change\n");
+
+      vi.advanceTimersByTime(2000);
+      expect(fs.readFileSync(path.join(workspaceDir, "notes.md"), "utf8")).toBe("External change\n");
+      expect(events.filter((e) => e.channel === IPC_CHANNELS.EVENT_FILE_AUTO_SAVED)).toEqual([]);
+
+      const conflicts = events.filter((e) => e.channel === IPC_CHANNELS.EVENT_EXTERNAL_CONFLICT);
+      expect(conflicts).toHaveLength(1);
+      expect((conflicts[0]!.payload as OpenFileBuffer).hasExternalConflict).toBe(true);
+
+      // Subsequent typing while conflicted stays paused and never force-overwrites.
+      controller.updateBuffer("More local typing\n");
+      vi.advanceTimersByTime(3000);
+      expect(fs.readFileSync(path.join(workspaceDir, "notes.md"), "utf8")).toBe("External change\n");
+      expect(controller.flushAutoSave().status).toBe("conflict");
+
+      // Resolving via Keep Local (force save) clears conflict and allows future auto-saves.
+      const forced = controller.saveFile({ force: true });
+      expect(forced.status).toBe("saved");
+      expect(fs.readFileSync(path.join(workspaceDir, "notes.md"), "utf8")).toBe(
+        "More local typing\n",
+      );
+
+      controller.updateBuffer("After resolve\n");
+      vi.advanceTimersByTime(2000);
+      expect(fs.readFileSync(path.join(workspaceDir, "notes.md"), "utf8")).toBe("After resolve\n");
+      expect(events.filter((e) => e.channel === IPC_CHANNELS.EVENT_FILE_AUTO_SAVED)).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("emits file:auto-save-error on disk write failure, pauses retries, and retries on next edit", async () => {
+    vi.useFakeTimers();
+    try {
+      const workspaceDir = createWorkspaceDir({ "notes.md": "Initial\n" });
+      const { controller, events } = createController({
+        createWatcher: () => createNoopWatcher(),
+        autoSaveDelayMs: 2000,
+      });
+      await controller.openWorkspace(workspaceDir);
+      controller.openFile("notes.md");
+      events.length = 0;
+
+      const state = controller.getWorkspaceState()!;
+      const saveSpy = vi.spyOn(state.workspace, "saveFile").mockImplementationOnce(() => {
+        throw new Error("EACCES: permission denied");
+      });
+
+      controller.updateBuffer("Edit during read-only\n");
+      vi.advanceTimersByTime(2000);
+
+      const errorEvents = events.filter(
+        (e) => e.channel === IPC_CHANNELS.EVENT_FILE_AUTO_SAVE_ERROR,
+      );
+      expect(errorEvents).toHaveLength(1);
+      expect(errorEvents[0]!.payload as FileAutoSaveErrorEvent).toEqual({
+        path: "notes.md",
+        message: "EACCES: permission denied",
+      });
+      expect(state.activeFile?.isDirty).toBe(true);
+
+      // Does not retry automatically in a loop.
+      vi.advanceTimersByTime(10000);
+      expect(saveSpy).toHaveBeenCalledTimes(1);
+
+      // Next edit schedules a fresh auto-save and succeeds once disk is writable again.
+      controller.updateBuffer("Edit after recovery\n");
+      vi.advanceTimersByTime(2000);
+      expect(fs.readFileSync(path.join(workspaceDir, "notes.md"), "utf8")).toBe(
+        "Edit after recovery\n",
+      );
+      expect(events.filter((e) => e.channel === IPC_CHANNELS.EVENT_FILE_AUTO_SAVED)).toHaveLength(1);
+      saveSpy.mockRestore();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("cancels pending auto-save timers on every state-resetting action", async () => {
+    vi.useFakeTimers();
+    try {
+      const workspaceDir = createWorkspaceDir({
+        "a.md": "A\n",
+        "b.md": "B\n",
+        "c.md": "C\n",
+      });
+      const trashPaths: string[] = [];
+      let resolveTrash: (() => void) | null = null;
+      const { controller, events } = createController({
+        createWatcher: () => createNoopWatcher(),
+        autoSaveDelayMs: 2000,
+        trashItem: async (targetPath) => {
+          trashPaths.push(targetPath);
+          await new Promise<void>((resolve) => {
+            resolveTrash = resolve;
+          });
+          fs.rmSync(targetPath, { force: true });
+        },
+      });
+      await controller.openWorkspace(workspaceDir);
+
+      // 1. Manual saveFile cancels pending timer.
+      controller.openFile("a.md");
+      controller.updateBuffer("A manual\n");
+      controller.saveFile();
+      events.length = 0;
+      vi.advanceTimersByTime(2500);
+      expect(events.filter((e) => e.channel === IPC_CHANNELS.EVENT_FILE_AUTO_SAVED)).toEqual([]);
+
+      // 2. reloadFileFromDisk cancels pending timer.
+      controller.updateBuffer("A dirty before reload\n");
+      controller.reloadFileFromDisk();
+      vi.advanceTimersByTime(2500);
+      expect(fs.readFileSync(path.join(workspaceDir, "a.md"), "utf8")).toBe("A manual\n");
+
+      // 3. openFile with discardDirty cancels pending timer.
+      controller.updateBuffer("A dirty before switch\n");
+      controller.openFile("b.md", { discardDirty: true });
+      vi.advanceTimersByTime(2500);
+      expect(fs.readFileSync(path.join(workspaceDir, "a.md"), "utf8")).toBe("A manual\n");
+      expect(fs.readFileSync(path.join(workspaceDir, "b.md"), "utf8")).toBe("B\n");
+
+      // 4. createFile with discardDirty cancels pending timer.
+      controller.updateBuffer("B dirty before create\n");
+      controller.createFile({ discardDirty: true });
+      vi.advanceTimersByTime(2500);
+      expect(fs.readFileSync(path.join(workspaceDir, "b.md"), "utf8")).toBe("B\n");
+
+      // 5. closeFile with discardDirty cancels pending timer.
+      controller.openFile("b.md");
+      controller.updateBuffer("B dirty before close\n");
+      controller.closeFile({ discardDirty: true });
+      vi.advanceTimersByTime(2500);
+      expect(fs.readFileSync(path.join(workspaceDir, "b.md"), "utf8")).toBe("B\n");
+
+      // 6. acceptProposal on active file cancels pending timer.
+      controller.openFile("b.md");
+      controller.updateBuffer("B dirty before proposal\n");
+      const proposal = controller
+        .getWorkspaceState()!
+        .proposeEdit("b.md", "B proposed\n", "Accept proposal");
+      const accepted = controller.acceptProposal(proposal.id);
+      expect(accepted.status).toBe("accepted");
+      events.length = 0;
+      vi.advanceTimersByTime(2500);
+      expect(events.filter((e) => e.channel === IPC_CHANNELS.EVENT_FILE_AUTO_SAVED)).toEqual([]);
+      expect(fs.readFileSync(path.join(workspaceDir, "b.md"), "utf8")).toBe("B proposed\n");
+
+      // 7. deleteEntry on active file cancels pending timer even while OS trash is in flight.
+      controller.openFile("c.md");
+      controller.updateBuffer("C dirty before trash\n");
+      const deletePromise = controller.deleteEntry("c.md", "file", {
+        allowDirtyOrProposals: true,
+      });
+      vi.advanceTimersByTime(2500);
+      expect(fs.readFileSync(path.join(workspaceDir, "c.md"), "utf8")).toBe("C\n");
+      resolveTrash!();
+      const deleted = await deletePromise;
+      expect(deleted.status).toBe("deleted");
+      expect(trashPaths).toHaveLength(1);
+      vi.advanceTimersByTime(2500);
+      expect(fs.existsSync(path.join(workspaceDir, "c.md"))).toBe(false);
+
+      // 8. dispose() cancels pending timer.
+      controller.openFile("a.md");
+      controller.updateBuffer("A dirty before dispose\n");
+      await controller.dispose();
+      vi.advanceTimersByTime(2500);
+      expect(fs.readFileSync(path.join(workspaceDir, "a.md"), "utf8")).toBe("A manual\n");
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

@@ -82,6 +82,8 @@ export const IPC_CHANNELS = {
 
   EVENT_TREE_UPDATED: "workspace:tree-updated",
   EVENT_WORKSPACES_UPDATED: "workspace:list-updated",
+  EVENT_FILE_AUTO_SAVED: "file:auto-saved",
+  EVENT_FILE_AUTO_SAVE_ERROR: "file:auto-save-error",
   EVENT_FILE_RELOADED: "file:reloaded",
   EVENT_EXTERNAL_CONFLICT: "file:external-conflict",
   EVENT_PROPOSALS_UPDATED: "proposals:updated",
@@ -267,10 +269,18 @@ export interface TreeUpdatedEvent {
   readonly folders: readonly string[];
 }
 
+/** Payload pushed on `file:auto-save-error` when a background auto-save fails to write to disk. */
+export interface FileAutoSaveErrorEvent {
+  readonly path: string;
+  readonly message: string;
+}
+
 /** Typed map of push event channels (Main → Renderer) to their payload types. */
 export interface IpcEventPayloadMap {
   readonly [IPC_CHANNELS.EVENT_TREE_UPDATED]: TreeUpdatedEvent;
   readonly [IPC_CHANNELS.EVENT_WORKSPACES_UPDATED]: WorkspaceRegistrySnapshot;
+  readonly [IPC_CHANNELS.EVENT_FILE_AUTO_SAVED]: OpenFileBuffer;
+  readonly [IPC_CHANNELS.EVENT_FILE_AUTO_SAVE_ERROR]: FileAutoSaveErrorEvent;
   readonly [IPC_CHANNELS.EVENT_FILE_RELOADED]: OpenFileBuffer;
   readonly [IPC_CHANNELS.EVENT_EXTERNAL_CONFLICT]: OpenFileBuffer;
   readonly [IPC_CHANNELS.EVENT_PROPOSALS_UPDATED]: readonly PendingChange[];
@@ -342,6 +352,8 @@ export interface SaphrenApi {
   };
   onTreeUpdated: (listener: (event: TreeUpdatedEvent) => void) => Unsubscribe;
   onWorkspacesUpdated: (listener: (snapshot: WorkspaceRegistrySnapshot) => void) => Unsubscribe;
+  onFileAutoSaved: (listener: (buffer: OpenFileBuffer) => void) => Unsubscribe;
+  onFileAutoSaveError: (listener: (error: FileAutoSaveErrorEvent) => void) => Unsubscribe;
   onFileReloaded: (listener: (buffer: OpenFileBuffer) => void) => Unsubscribe;
   onExternalConflict: (listener: (buffer: OpenFileBuffer) => void) => Unsubscribe;
   onProposalsUpdated: (listener: (proposals: PendingChange[]) => void) => Unsubscribe;
