@@ -1,6 +1,10 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
-import type { DeleteEntryKind } from "@shared/workspace-types";
+import type {
+  DeleteEntryKind,
+  WorkspaceSearchMatch,
+  WorkspaceSearchMatchRange,
+} from "@shared/workspace-types";
 import { writeFileAtomically } from "./atomic-file";
 import { splitLines } from "./diff";
 import { getErrnoCode } from "./errno";
@@ -11,6 +15,9 @@ let tempFileCounter = 0;
 const utf8Decoder = new TextDecoder("utf-8", { fatal: true });
 const IGNORED_DIR_NAMES = new Set(["node_modules"]);
 const UNTITLED_BASE_NAME = "Untitled";
+
+/** Default maximum number of matching lines returned by a workspace text search. */
+export const DEFAULT_MAX_SEARCH_MATCHES = 500;
 
 /** A single line match returned by a case-insensitive workspace search. */
 export interface SearchMatch {
@@ -100,6 +107,105 @@ export interface ResolvedDeleteTarget {
   readonly canonicalPath: string;
   /** In-workspace OS entry path (preserves symlink entries rather than trashing their targets). */
   readonly targetPath: string;
+}
+
+function findLineMatchRanges(
+  line: string,
+  query: string,
+  needleLower: string,
+  caseSensitive: boolean,
+): WorkspaceSearchMatchRange[] {
+  if (query.length === 0) {
+    return [];
+  }
+
+  const ranges: WorkspaceSearchMatchRange[] = [];
+
+  if (caseSensitive) {
+    let from = 0;
+    while (from <= line.length - query.length) {
+      const idx = line.indexOf(query, from);
+      if (idx === -1) {
+        break;
+      }
+      ranges.push({ start: idx, end: idx + query.length });
+      from = idx + query.length;
+    }
+    return ranges;
+  }
+
+  const lowerLine = line.toLowerCase();
+  if (lowerLine.length === line.length) {
+    let from = 0;
+    while (from <= lowerLine.length - needleLower.length) {
+      const idx = lowerLine.indexOf(needleLower, from);
+      if (idx === -1) {
+        break;
+      }
+      ranges.push({ start: idx, end: idx + needleLower.length });
+      from = idx + needleLower.length;
+    }
+    return ranges;
+  }
+
+  // Fallback when Unicode case folding changes UTF-16 length (e.g. U+0130).
+  const lowerToOrig: number[] = [];
+  let builtLower = "";
+  for (let i = 0; i < line.length; i += 1) {
+    const piece = line[i]!.toLowerCase();
+    for (let j = 0; j < piece.length; j += 1) {
+      lowerToOrig.push(i);
+    }
+    builtLower += piece;
+  }
+  lowerToOrig.push(line.length);
+
+  let from = 0;
+  while (from <= builtLower.length - needleLower.length) {
+    const idx = builtLower.indexOf(needleLower, from);
+    if (idx === -1) {
+      break;
+    }
+    const start = lowerToOrig[idx]!;
+    const endIdx = idx + needleLower.length;
+    const end = endIdx < lowerToOrig.length ? lowerToOrig[endIdx]! : line.length;
+    ranges.push({ start, end: Math.max(end, start + 1) });
+    from = idx + needleLower.length;
+  }
+  return ranges;
+}
+
+/**
+ * Scans `content` line-by-line for matches of `query`, appending up to `maxMatches`
+ * total entries into `matches`. Returns `true` if a match was found past `maxMatches`.
+ */
+export function matchContentLinesWithRanges(
+  relPath: string,
+  content: string,
+  query: string,
+  needleLower: string,
+  caseSensitive: boolean,
+  maxMatches: number,
+  matches: WorkspaceSearchMatch[],
+): boolean {
+  const lines = splitLines(content);
+  for (let idx = 0; idx < lines.length; idx += 1) {
+    const line = lines[idx]!;
+    const ranges = findLineMatchRanges(line, query, needleLower, caseSensitive);
+    if (ranges.length === 0) {
+      continue;
+    }
+    if (matches.length >= maxMatches) {
+      return true;
+    }
+    matches.push({
+      path: relPath,
+      line: idx + 1,
+      snippet: line,
+      ranges,
+    });
+  }
+  return false;
 }
 
 export function matchContentLines(
