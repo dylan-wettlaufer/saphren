@@ -7,6 +7,7 @@ interface TitlebarProps {
   workspaceRoot: string | null;
   workspaceName?: string | null;
   openFile: OpenFileBuffer | null;
+  saveError: string | null;
   pendingCount: number;
   conflictCount: number;
   proposalBusy: boolean;
@@ -21,6 +22,7 @@ export function Titlebar({
   workspaceRoot,
   workspaceName: explicitWorkspaceName,
   openFile,
+  saveError,
   pendingCount,
   conflictCount,
   proposalBusy,
@@ -133,16 +135,17 @@ export function Titlebar({
                 </Fragment>
               );
             })}
-            {openFile.isDirty && (
+            {openFile.hasExternalConflict ? (
               <span
-                title={openFile.hasExternalConflict ? "External conflict" : "Unsaved changes"}
-                className={
-                  openFile.hasExternalConflict
-                    ? "ml-1 size-1.5 shrink-0 rounded-full bg-conflict"
-                    : "ml-1 size-1.5 shrink-0 rounded-full bg-text-secondary"
-                }
+                title="External conflict"
+                className="ml-1 size-1.5 shrink-0 rounded-full bg-conflict"
               />
-            )}
+            ) : saveError ? (
+              <span
+                title={saveError}
+                className="ml-1 size-1.5 shrink-0 rounded-full bg-danger"
+              />
+            ) : null}
           </>
         )}
       </div>

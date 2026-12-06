@@ -212,6 +212,7 @@ export default function App() {
         workspaceRoot={workspace.workspaceRoot}
         workspaceName={workspace.activeWorkspaceName}
         openFile={workspace.openFile}
+        saveError={workspace.activeSaveError}
         pendingCount={workspace.proposals.length}
         conflictCount={workspace.staleConflicts.size}
         proposalBusy={workspace.proposalBusy}
@@ -413,6 +414,7 @@ export default function App() {
       <StatusBar
         mcpStatus={workspace.mcpStatus}
         openFile={workspace.openFile}
+        saveError={workspace.activeSaveError}
         hasActiveProposal={workspace.activeProposal !== null}
         proposalViewMode={workspace.proposalViewMode}
         hasActiveStaleConflict={workspace.activeStaleConflict !== null}
@@ -469,7 +471,6 @@ export default function App() {
           activePath={workspace.openFile?.path ?? null}
           onCancel={workspace.cancelUnsavedSwitch}
           onDiscard={() => void workspace.confirmDiscardAndSwitch()}
-          onSaveAndSwitch={() => void workspace.confirmSaveAndSwitch()}
         />
       )}
 
