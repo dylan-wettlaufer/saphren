@@ -18,7 +18,7 @@ import { Titlebar } from "./components/Titlebar";
 import { UnsavedChangesDialog } from "./components/UnsavedChangesDialog";
 import { useSidebarWidth } from "./hooks/useSidebarWidth";
 import { useWorkspace } from "./hooks/useWorkspace";
-import type { CursorPosition, EditorMode } from "./types";
+import type { CursorPosition, EditorMode, SidebarMode } from "./types";
 import { isMacPlatform } from "./utils/file-tree";
 
 const EDITOR_MODE_STORAGE_KEY = "saphren:editor-mode";
@@ -40,6 +40,8 @@ export default function App() {
   const appContainerRef = useRef<HTMLDivElement | null>(null);
   const [cursor, setCursor] = useState<CursorPosition>({ line: 1, column: 1 });
   const [sidebarOpen, setSidebarOpen] = useState(true);
+  const [sidebarMode, setSidebarMode] = useState<SidebarMode>("files");
+  const [searchFocusRequestId, setSearchFocusRequestId] = useState(0);
   const [selectedFolderPath, setSelectedFolderPath] = useState<string | null>(null);
   const [newWorkspaceModalOpen, setNewWorkspaceModalOpen] = useState(false);
   const [quickSwitcherOpen, setQuickSwitcherOpen] = useState(false);
@@ -54,6 +56,7 @@ export default function App() {
   useEffect(() => {
     setSelectedFolderPath(null);
     setQuickSwitcherOpen(false);
+    setSidebarMode("files");
   }, [workspace.workspaceRoot]);
 
   const toggleEditorMode = useCallback(() => {
@@ -111,6 +114,17 @@ export default function App() {
         event.preventDefault();
         if (workspaceRoot) {
           setQuickSwitcherOpen((prev) => !prev);
+        }
+        return;
+      }
+
+      if (key === "f" && isPrimaryMod && event.shiftKey) {
+        event.preventDefault();
+        if (workspaceRoot) {
+          setQuickSwitcherOpen(false);
+          setSidebarOpen(true);
+          setSidebarMode("search");
+          setSearchFocusRequestId((id) => id + 1);
         }
         return;
       }
@@ -217,7 +231,14 @@ export default function App() {
         conflictCount={workspace.staleConflicts.size}
         proposalBusy={workspace.proposalBusy}
         sidebarOpen={sidebarOpen}
+        sidebarMode={sidebarMode}
         sidebarResize={sidebarResize}
+        onSidebarModeChange={(mode) => {
+          setSidebarMode(mode);
+          if (mode === "search") {
+            setSearchFocusRequestId((id) => id + 1);
+          }
+        }}
         onToggleSidebar={() => setSidebarOpen((prev) => !prev)}
         onJumpToNextPending={() => void workspace.jumpToNextPending()}
         onAcceptAll={() => void workspace.acceptAllProposals()}
@@ -234,17 +255,22 @@ export default function App() {
             files={workspace.files}
             folders={workspace.folders}
             activePath={workspace.openFile?.path ?? null}
+            activeContentHash={workspace.openFile?.contentHash ?? null}
             selectedFolderPath={selectedFolderPath}
+            sidebarMode={sidebarMode}
+            searchFocusRequestId={searchFocusRequestId}
             proposalsByPath={workspace.proposalsByPath}
             staleConflicts={workspace.staleConflicts}
             sidebarResize={sidebarResize}
             mcpStatus={workspace.mcpStatus}
             onOpenConnectAgent={() => setConnectAgentModalOpen(true)}
             onSelectFile={(path) => void workspace.selectFile(path)}
+            onSelectSearchMatch={(relPath, line, range) =>
+              void workspace.openFileAtMatch(relPath, line, range)
+            }
             onSelectFolder={setSelectedFolderPath}
             onCreateFile={(parentDir) => workspace.createFile(parentDir)}
             onCreateFolder={(parentDir) => workspace.createFolder(parentDir)}
-            onOpenQuickSwitcher={() => setQuickSwitcherOpen(true)}
             onRenameFileAtPath={workspace.renameFileAtPath}
             onRenameFolder={workspace.renameFolder}
             onMoveFile={workspace.moveFile}
@@ -372,6 +398,7 @@ export default function App() {
                 content={workspace.openFile.content}
                 reloadVersion={workspace.reloadVersion}
                 mode={editorMode}
+                revealTarget={workspace.searchRevealTarget}
                 autoFocusTitle={workspace.autoFocusTitle}
                 renameDisabled={activeExternalConflict?.deletedOnDisk === true}
                 onChange={workspace.updateContent}

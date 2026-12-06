@@ -1,9 +1,14 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import FolderPlusIcon from "@hugeicons/core-free-icons/FolderPlusIcon";
 import PencilEdit02Icon from "@hugeicons/core-free-icons/PencilEdit02Icon";
-import Search01Icon from "@hugeicons/core-free-icons/Search01Icon";
 import { HugeiconsIcon } from "@hugeicons/react";
-import type { DeleteEntryKind, McpStatus, PendingChange, WorkspaceListItem } from "@shared/ipc";
+import type {
+  DeleteEntryKind,
+  McpStatus,
+  PendingChange,
+  WorkspaceListItem,
+  WorkspaceSearchMatchRange,
+} from "@shared/ipc";
 import { splitRelativePath } from "@shared/quick-switcher";
 import type { SidebarResizeState } from "../hooks/useSidebarWidth";
 import type {
@@ -11,8 +16,9 @@ import type {
   RenameFileOutcome,
   RenameFolderOutcome,
 } from "../hooks/useWorkspace";
-import type { FileTreeNode, StaleProposalConflict } from "../types";
+import type { FileTreeNode, SidebarMode, StaleProposalConflict } from "../types";
 import { buildFileTree, getAncestorFolderPaths, isMacPlatform } from "../utils/file-tree";
+import { WorkspaceSearchPanel } from "./WorkspaceSearchPanel";
 import { WorkspaceSwitcher } from "./WorkspaceSwitcher";
 
 const TREE_ITEM_MIME = "application/x-saphren-tree-item";
@@ -36,17 +42,20 @@ interface SidebarProps {
   files: readonly string[];
   folders: readonly string[];
   activePath: string | null;
+  activeContentHash: string | null;
   selectedFolderPath: string | null;
+  sidebarMode: SidebarMode;
+  searchFocusRequestId: number;
   proposalsByPath: ReadonlyMap<string, PendingChange>;
   staleConflicts: ReadonlyMap<string, StaleProposalConflict>;
   sidebarResize: SidebarResizeState;
   mcpStatus: McpStatus;
   onOpenConnectAgent: () => void;
   onSelectFile: (relPath: string) => void;
+  onSelectSearchMatch: (relPath: string, line: number, range?: WorkspaceSearchMatchRange) => void;
   onSelectFolder: (folderPath: string | null) => void;
   onCreateFile: (parentDir?: string) => Promise<string | null>;
   onCreateFolder: (parentDir?: string) => Promise<string | null>;
-  onOpenQuickSwitcher: () => void;
   onRenameFileAtPath: (oldPath: string, newName: string) => Promise<RenameFileOutcome>;
   onRenameFolder: (oldPath: string, newName: string) => Promise<RenameFolderOutcome>;
   onMoveFile: (oldPath: string, destParentDir: string) => Promise<MoveEntryOutcome>;
@@ -123,17 +132,20 @@ export function Sidebar({
   files,
   folders,
   activePath,
+  activeContentHash,
   selectedFolderPath,
+  sidebarMode,
+  searchFocusRequestId,
   proposalsByPath,
   staleConflicts,
   sidebarResize,
   mcpStatus,
   onOpenConnectAgent,
   onSelectFile,
+  onSelectSearchMatch,
   onSelectFolder,
   onCreateFile,
   onCreateFolder,
-  onOpenQuickSwitcher,
   onRenameFileAtPath,
   onRenameFolder,
   onMoveFile,
@@ -157,6 +169,8 @@ export function Sidebar({
   const [contextMenuTargetPath, setContextMenuTargetPath] = useState<string | null>(null);
   const [draggedItem, setDraggedItem] = useState<DraggedTreeItem | null>(null);
   const [dropTargetDir, setDropTargetDir] = useState<string | null>(null);
+  const [searchQuery, setSearchQuery] = useState("");
+  const [searchCaseSensitive, setSearchCaseSensitive] = useState(false);
 
   const renameInputRef = useRef<HTMLInputElement | null>(null);
   const committingRenameRef = useRef(false);
@@ -869,7 +883,7 @@ export function Sidebar({
 
   return (
     <aside className="relative flex w-(--sidebar-width) shrink-0 flex-col border-r border-border bg-surface-sidebar select-none max-sm:absolute max-sm:inset-y-10 max-sm:left-0 max-sm:z-20 max-sm:max-w-[calc(100vw-2rem)] max-sm:shadow-xl">
-      {workspaceRoot && (
+      {workspaceRoot && sidebarMode === "files" && (
         <div
           role="toolbar"
           aria-label="Workspace actions"
@@ -897,64 +911,72 @@ export function Sidebar({
           >
             <HugeiconsIcon icon={FolderPlusIcon} size={17} strokeWidth={1.6} />
           </button>
-          <button
-            type="button"
-            onClick={onOpenQuickSwitcher}
-            title={`Quick switcher (${isMac ? "⌘P" : "Ctrl+P"})`}
-            aria-label="Quick switcher"
-            className="flex size-7 items-center justify-center rounded-[5px] text-text-secondary transition-colors duration-150 hover:bg-surface-sidebar-hover hover:text-text-primary"
-          >
-            <HugeiconsIcon icon={Search01Icon} size={16} strokeWidth={1.6} />
-          </button>
         </div>
       )}
 
-      <div
-        onClick={(event) => {
-          if (event.target === event.currentTarget) {
-            onSelectFolder(null);
-          }
-        }}
-        onDragOver={(event) => handleDragOverTarget(event, "", null)}
-        onDragLeave={(event) => {
-          if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
-            clearHoverExpandTimer();
-            setDropTargetDir(null);
-          }
-        }}
-        onDrop={(event) => void handleDropOnTarget(event, "")}
-        className={`flex min-h-0 grow flex-col gap-px overflow-y-auto px-2 pt-1 pb-2 transition-colors duration-150 ${
-          dropTargetDir === "" ? "bg-accent/5 ring-1 ring-inset ring-accent/40" : ""
-        }`}
-      >
-        {!workspaceRoot ? (
-          <div className="flex grow flex-col items-center justify-center px-4 text-center">
-            <p className="text-xs/5 text-text-muted">No folder open.</p>
-          </div>
-        ) : tree.length === 0 ? (
-          <div className="px-3 py-6 text-xs/5 text-text-muted">
-            No <code className="font-mono text-text-secondary">.md</code> files yet. Create a new
-            file or folder above.
-          </div>
-        ) : (
-          <>
-            {renderNodes(tree, 0)}
-            {draggedItem && draggedItem.path.includes("/") && (
-              <div
-                onDragOver={(event) => handleDragOverTarget(event, "", null)}
-                onDrop={(event) => void handleDropOnTarget(event, "")}
-                className={`mt-2 flex min-h-9 shrink-0 items-center justify-center rounded-[5px] border border-dashed px-2 text-[11px]/4 transition-colors duration-150 ${
-                  dropTargetDir === ""
-                    ? "border-accent/80 bg-accent/12 text-text-primary"
-                    : "border-border-control text-text-muted"
-                }`}
-              >
-                Drop to move to workspace root
-              </div>
-            )}
-          </>
-        )}
-      </div>
+      {workspaceRoot && sidebarMode === "search" ? (
+        <WorkspaceSearchPanel
+          query={searchQuery}
+          caseSensitive={searchCaseSensitive}
+          focusRequestId={searchFocusRequestId}
+          files={files}
+          activePath={activePath}
+          activeContentHash={activeContentHash}
+          proposalsByPath={proposalsByPath}
+          staleConflicts={staleConflicts}
+          onQueryChange={setSearchQuery}
+          onCaseSensitiveChange={setSearchCaseSensitive}
+          onSelectMatch={onSelectSearchMatch}
+          onError={onError}
+        />
+      ) : (
+        <div
+          onClick={(event) => {
+            if (event.target === event.currentTarget) {
+              onSelectFolder(null);
+            }
+          }}
+          onDragOver={(event) => handleDragOverTarget(event, "", null)}
+          onDragLeave={(event) => {
+            if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
+              clearHoverExpandTimer();
+              setDropTargetDir(null);
+            }
+          }}
+          onDrop={(event) => void handleDropOnTarget(event, "")}
+          className={`flex min-h-0 grow flex-col gap-px overflow-y-auto px-2 pt-1 pb-2 transition-colors duration-150 ${
+            dropTargetDir === "" ? "bg-accent/5 ring-1 ring-inset ring-accent/40" : ""
+          }`}
+        >
+          {!workspaceRoot ? (
+            <div className="flex grow flex-col items-center justify-center px-4 text-center">
+              <p className="text-xs/5 text-text-muted">No folder open.</p>
+            </div>
+          ) : tree.length === 0 ? (
+            <div className="px-3 py-6 text-xs/5 text-text-muted">
+              No <code className="font-mono text-text-secondary">.md</code> files yet. Create a new
+              file or folder above.
+            </div>
+          ) : (
+            <>
+              {renderNodes(tree, 0)}
+              {draggedItem && draggedItem.path.includes("/") && (
+                <div
+                  onDragOver={(event) => handleDragOverTarget(event, "", null)}
+                  onDrop={(event) => void handleDropOnTarget(event, "")}
+                  className={`mt-2 flex min-h-9 shrink-0 items-center justify-center rounded-[5px] border border-dashed px-2 text-[11px]/4 transition-colors duration-150 ${
+                    dropTargetDir === ""
+                      ? "border-accent/80 bg-accent/12 text-text-primary"
+                      : "border-border-control text-text-muted"
+                  }`}
+                >
+                  Drop to move to workspace root
+                </div>
+              )}
+            </>
+          )}
+        </div>
+      )}
 
       <div className="border-t border-border-subtle px-2 py-2">
         <div className="mb-1.5 flex items-center justify-between px-1">
