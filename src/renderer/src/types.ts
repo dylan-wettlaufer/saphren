@@ -36,12 +36,31 @@ export interface SaveErrorState {
   readonly message: string;
 }
 
+/** Active panel displayed in the workspace sidebar. */
+export type SidebarMode = "files" | "search";
+
+/** Target location to reveal and select inside `MarkdownEditor` after clicking a search match. */
+export interface SearchRevealTarget {
+  /** Monotonic request ID so clicking the same match again still scrolls and focuses. */
+  readonly id: number;
+  /** Forward-slash workspace-relative file path the reveal applies to. */
+  readonly path: string;
+  /** 1-based line number to scroll into view. */
+  readonly line: number;
+  /** Optional 0-based inclusive start column within `line`. */
+  readonly startCol?: number;
+  /** Optional 0-based exclusive end column within `line`. */
+  readonly endCol?: number;
+}
+
 /** Pending file, file-creation, or workspace transition paused due to a conflict, save error, or pending proposals. */
 export type UnsavedSwitchGuard =
   | {
       readonly kind: "file";
       readonly targetPath: string;
       readonly reason: UnsavedBlockReason;
+      readonly revealTarget?: SearchRevealTarget;
+      readonly forceEditView?: boolean;
     }
   | {
       readonly kind: "create-file";

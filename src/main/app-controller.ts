@@ -60,6 +60,8 @@ import {
   type SaveActiveFileOptions,
   type SaveActiveFileResult,
   type WorkspaceRegistrySnapshot,
+  type WorkspaceSearchOptions,
+  type WorkspaceSearchResult,
   type WorkspaceSnapshot,
 } from "@shared/ipc";
 
@@ -258,6 +260,15 @@ export class AppController {
   /** Lists all registered workspaces with live on-disk existence status re-verified. */
   listWorkspaces(): WorkspaceRegistrySnapshot {
     return this.getRegistrySnapshot();
+  }
+
+  /** Searches `.md` files in the active workspace (including live unsaved buffer edits). */
+  searchWorkspace(query: string, options?: WorkspaceSearchOptions): WorkspaceSearchResult {
+    this.assertNotDisposed();
+    if (!this.workspaceState || typeof query !== "string" || query.length === 0) {
+      return { matches: [], truncated: false, totalFilesMatched: 0 };
+    }
+    return this.workspaceState.searchWorkspace(query, options);
   }
 
   /** Prompts the user to pick a directory via the injected OS dialog without opening it. */

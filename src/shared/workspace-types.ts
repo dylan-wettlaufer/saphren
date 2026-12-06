@@ -171,3 +171,38 @@ export interface McpAgentsSnapshot {
   readonly genericJsonConfig: string | null;
   readonly agents: readonly McpAgentStatus[];
 }
+
+/** Options controlling a workspace-wide text search. */
+export interface WorkspaceSearchOptions {
+  /** When `true`, matches query text with exact casing (defaults to `false`). */
+  caseSensitive?: boolean;
+  /** Maximum number of matching lines to return before truncating (defaults to 500). */
+  maxMatches?: number;
+}
+
+/** 0-based inclusive-start / exclusive-end UTF-16 column range within a line snippet. */
+export interface WorkspaceSearchMatchRange {
+  readonly start: number;
+  readonly end: number;
+}
+
+/** A single matching line returned by `searchWorkspace`. */
+export interface WorkspaceSearchMatch {
+  /** Forward-slash path relative to the workspace root. */
+  readonly path: string;
+  /** 1-based line number of the matching line. */
+  readonly line: number;
+  /** Contents of the matching line without trailing line endings. */
+  readonly snippet: string;
+  /** Non-overlapping 0-based UTF-16 column ranges of all matches on this line. */
+  readonly ranges: readonly WorkspaceSearchMatchRange[];
+}
+
+/** Structured result returned by `searchWorkspace`. */
+export interface WorkspaceSearchResult {
+  readonly matches: readonly WorkspaceSearchMatch[];
+  /** `true` when additional matching lines existed beyond `maxMatches`. */
+  readonly truncated: boolean;
+  /** Count of distinct files represented in `matches`. */
+  readonly totalFilesMatched: number;
+}

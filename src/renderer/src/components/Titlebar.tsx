@@ -1,6 +1,10 @@
 import { Fragment } from "react";
+import Folder02Icon from "@hugeicons/core-free-icons/Folder02Icon";
+import Search01Icon from "@hugeicons/core-free-icons/Search01Icon";
+import { HugeiconsIcon } from "@hugeicons/react";
 import type { OpenFileBuffer } from "@shared/ipc";
 import type { SidebarResizeState } from "../hooks/useSidebarWidth";
+import type { SidebarMode } from "../types";
 import { formatWorkspaceRoot, isMacPlatform } from "../utils/file-tree";
 
 interface TitlebarProps {
@@ -12,7 +16,9 @@ interface TitlebarProps {
   conflictCount: number;
   proposalBusy: boolean;
   sidebarOpen: boolean;
+  sidebarMode: SidebarMode;
   sidebarResize: SidebarResizeState;
+  onSidebarModeChange: (mode: SidebarMode) => void;
   onToggleSidebar: () => void;
   onJumpToNextPending: () => void;
   onAcceptAll: () => void;
@@ -27,7 +33,9 @@ export function Titlebar({
   conflictCount,
   proposalBusy,
   sidebarOpen,
+  sidebarMode,
   sidebarResize,
+  onSidebarModeChange,
   onToggleSidebar,
   onJumpToNextPending,
   onAcceptAll,
@@ -46,18 +54,57 @@ export function Titlebar({
         <div
           className={
             sidebarOpen
-              ? `relative flex h-full w-(--sidebar-width) shrink-0 items-center justify-end border-r border-border bg-surface-sidebar pr-3 ${
-                  isMac ? "pl-20" : "pl-3"
+              ? `relative flex h-full w-(--sidebar-width) shrink-0 items-center justify-between gap-1 border-r border-border bg-surface-sidebar pr-2.5 ${
+                  isMac ? "pl-[92px]" : "pl-2.5"
                 } max-sm:w-auto`
               : `flex h-full shrink-0 items-center bg-surface pr-2 ${isMac ? "pl-20" : "pl-3"}`
           }
         >
+          {sidebarOpen && (
+            <div
+              role="tablist"
+              aria-label="Sidebar view"
+              className="titlebar-no-drag flex items-center gap-1"
+            >
+              <button
+                type="button"
+                role="tab"
+                aria-selected={sidebarMode === "files"}
+                onClick={() => onSidebarModeChange("files")}
+                title="Files"
+                aria-label="Files"
+                className={
+                  sidebarMode === "files"
+                    ? "flex size-[26px] items-center justify-center rounded-[5px] bg-surface-selected text-text-primary transition-colors duration-150"
+                    : "flex size-[26px] items-center justify-center rounded-[5px] text-text-secondary transition-colors duration-150 hover:bg-surface-sidebar-hover hover:text-text-primary"
+                }
+              >
+                <HugeiconsIcon icon={Folder02Icon} size={16} strokeWidth={1.6} />
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={sidebarMode === "search"}
+                onClick={() => onSidebarModeChange("search")}
+                title={`Search in files (${isMac ? "⌘⇧F" : "Ctrl+Shift+F"})`}
+                aria-label="Search in files"
+                className={
+                  sidebarMode === "search"
+                    ? "flex size-[26px] items-center justify-center rounded-[5px] bg-surface-selected text-text-primary transition-colors duration-150"
+                    : "flex size-[26px] items-center justify-center rounded-[5px] text-text-secondary transition-colors duration-150 hover:bg-surface-sidebar-hover hover:text-text-primary"
+                }
+              >
+                <HugeiconsIcon icon={Search01Icon} size={15} strokeWidth={1.6} />
+              </button>
+            </div>
+          )}
+
           <button
             type="button"
             onClick={onToggleSidebar}
             title={sidebarOpen ? "Collapse sidebar" : "Expand sidebar"}
             aria-label={sidebarOpen ? "Collapse sidebar" : "Expand sidebar"}
-            className="titlebar-no-drag flex size-6 items-center justify-center rounded-sm text-text-secondary transition-colors duration-150 hover:bg-surface-selected hover:text-text-primary"
+            className="titlebar-no-drag flex size-6 shrink-0 items-center justify-center rounded-sm text-text-secondary transition-colors duration-150 hover:bg-surface-selected hover:text-text-primary"
           >
             <svg
               width="14"

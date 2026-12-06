@@ -9,6 +9,7 @@ import type {
   OpenFileBuffer,
   PendingChange,
   WorkspaceListItem,
+  WorkspaceSearchMatchRange,
   WorkspaceSnapshot,
 } from "@shared/ipc";
 import {
@@ -25,6 +26,7 @@ import type {
   ExternalConflictState,
   ProposalViewMode,
   SaveErrorState,
+  SearchRevealTarget,
   StaleProposalConflict,
   UnsavedBlockReason,
   UnsavedSwitchGuard,
@@ -168,6 +170,7 @@ export interface UseWorkspaceResult {
   documentId: number;
   reloadVersion: number;
   autoFocusTitle: boolean;
+  searchRevealTarget: SearchRevealTarget | null;
   proposals: readonly PendingChange[];
   proposalsByPath: ReadonlyMap<string, PendingChange>;
   activeProposal: PendingChange | null;
@@ -203,6 +206,11 @@ export interface UseWorkspaceResult {
   pickFolderLocation: () => Promise<string | null>;
   openFolder: () => Promise<void>;
   selectFile: (relPath: string, options?: { discardDirty?: boolean }) => Promise<void>;
+  openFileAtMatch: (
+    relPath: string,
+    line: number,
+    range?: WorkspaceSearchMatchRange,
+  ) => Promise<void>;
   createFile: (parentDir?: string, options?: { discardDirty?: boolean }) => Promise<string | null>;
   createFolder: (parentDir?: string) => Promise<string | null>;
   updateContent: (content: string) => void;
@@ -245,6 +253,8 @@ export function useWorkspace(): UseWorkspaceResult {
   const [documentId, setDocumentId] = useState(0);
   const [reloadVersion, setReloadVersion] = useState(0);
   const [autoFocusTitle, setAutoFocusTitle] = useState(false);
+  const [searchRevealTarget, setSearchRevealTarget] = useState<SearchRevealTarget | null>(null);
+  const revealSeqRef = useRef(0);
   const [proposals, setProposals] = useState<readonly PendingChange[]>([]);
   const [proposalViewMode, setProposalViewMode] = useState<ProposalViewMode>("diff");
   const [staleConflicts, setStaleConflicts] = useState<Map<string, StaleProposalConflict>>(
@@ -356,6 +366,7 @@ export function useWorkspace(): UseWorkspaceResult {
       setOpenFile(initialOpenFile);
       setDocumentId((id) => id + 1);
       setAutoFocusTitle(false);
+      setSearchRevealTarget(null);
       setReloadVersion((v) => v + 1);
       setExternalConflict(null);
       setSaveError(null);
@@ -843,18 +854,36 @@ export function useWorkspace(): UseWorkspaceResult {
     }
   }, []);
 
-  const selectFile = useCallback(
-    async (relPath: string, options?: { discardDirty?: boolean }) => {
+  const selectFileInternal = useCallback(
+    async (
+      relPath: string,
+      options?: {
+        discardDirty?: boolean;
+        revealTarget?: SearchRevealTarget;
+        forceEditView?: boolean;
+      },
+    ) => {
       let targetPath = relPath;
+      let revealTarget = options?.revealTarget;
       if (inFlightRenamePromiseRef.current) {
         const { fromPath, promise } = inFlightRenamePromiseRef.current;
         const outcome = await promise;
         if (targetPath === fromPath && outcome.ok && outcome.newPath) {
           targetPath = outcome.newPath;
+          if (revealTarget) {
+            revealTarget = { ...revealTarget, path: targetPath };
+          }
         }
       }
       const current = openFileRef.current;
       if (current && current.path === targetPath) {
+        if (options?.forceEditView) {
+          setProposalViewMode("edit");
+          if (revealTarget) {
+            setSearchRevealTarget(revealTarget);
+          }
+          return;
+        }
         // Re-clicking the active file with a pending proposal jumps back to diff view.
         if (proposalsRef.current.some((p) => p.path === targetPath)) {
           setProposalViewMode("diff");
@@ -864,7 +893,13 @@ export function useWorkspace(): UseWorkspaceResult {
       if (!options?.discardDirty) {
         const flush = await flushBeforeTransition();
         if (!flush.ok) {
-          setUnsavedSwitchGuard({ kind: "file", targetPath, reason: flush.reason });
+          setUnsavedSwitchGuard({
+            kind: "file",
+            targetPath,
+            reason: flush.reason,
+            revealTarget,
+            forceEditView: options?.forceEditView,
+          });
           return;
         }
       }
@@ -872,7 +907,10 @@ export function useWorkspace(): UseWorkspaceResult {
       setErrorMessage(null);
       try {
         bufferSyncSeqRef.current += 1;
-        const buffer = await window.saphren.file.open(targetPath, options);
+        const buffer = await window.saphren.file.open(
+          targetPath,
+          options?.discardDirty ? { discardDirty: true } : undefined,
+        );
         openFileRef.current = buffer;
         setOpenFile(buffer);
         setRecentFiles((prev) => {
@@ -891,13 +929,16 @@ export function useWorkspace(): UseWorkspaceResult {
         );
         const pendingForFile = proposalsRef.current.find((p) => p.path === buffer.path) ?? null;
         lastSeenProposalIdForActiveRef.current = pendingForFile?.id ?? null;
-        setProposalViewMode("diff");
+        setProposalViewMode(options?.forceEditView ? "edit" : "diff");
+        setSearchRevealTarget(revealTarget ? { ...revealTarget, path: buffer.path } : null);
       } catch (err) {
         if (isUnsavedChangesError(err)) {
           setUnsavedSwitchGuard({
             kind: "file",
             targetPath,
             reason: openFileRef.current?.hasExternalConflict ? "conflict" : "save-error",
+            revealTarget,
+            forceEditView: options?.forceEditView,
           });
           return;
         }
@@ -905,6 +946,30 @@ export function useWorkspace(): UseWorkspaceResult {
       }
     },
     [flushBeforeTransition],
+  );
+
+  const selectFile = useCallback(
+    async (relPath: string, options?: { discardDirty?: boolean }) => {
+      await selectFileInternal(relPath, options);
+    },
+    [selectFileInternal],
+  );
+
+  const openFileAtMatch = useCallback(
+    async (relPath: string, line: number, range?: WorkspaceSearchMatchRange) => {
+      const revealTarget: SearchRevealTarget = {
+        id: ++revealSeqRef.current,
+        path: relPath,
+        line,
+        startCol: range?.start,
+        endCol: range?.end,
+      };
+      await selectFileInternal(relPath, {
+        revealTarget,
+        forceEditView: true,
+      });
+    },
+    [selectFileInternal],
   );
 
   const createFile = useCallback(
@@ -1678,7 +1743,11 @@ export function useWorkspace(): UseWorkspaceResult {
     async (guard: UnsavedSwitchGuard) => {
       switch (guard.kind) {
         case "file":
-          await selectFile(guard.targetPath, { discardDirty: true });
+          await selectFileInternal(guard.targetPath, {
+            discardDirty: true,
+            revealTarget: guard.revealTarget,
+            forceEditView: guard.forceEditView,
+          });
           return;
         case "create-file":
           await createFile(guard.parentDir, { discardDirty: true });
@@ -1702,7 +1771,7 @@ export function useWorkspace(): UseWorkspaceResult {
       }
     },
     [
-      selectFile,
+      selectFileInternal,
       createFile,
       executeSwitchWorkspace,
       executeOpenFolderPath,
@@ -2002,6 +2071,7 @@ export function useWorkspace(): UseWorkspaceResult {
     documentId,
     reloadVersion,
     autoFocusTitle,
+    searchRevealTarget,
     proposals,
     proposalsByPath,
     activeProposal,
@@ -2037,6 +2107,7 @@ export function useWorkspace(): UseWorkspaceResult {
     pickFolderLocation,
     openFolder,
     selectFile,
+    openFileAtMatch,
     createFile,
     createFolder,
     updateContent,

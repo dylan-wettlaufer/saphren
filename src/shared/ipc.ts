@@ -16,6 +16,10 @@ import type {
   WorkspaceKind,
   WorkspaceListItem,
   WorkspaceRegistrySnapshot,
+  WorkspaceSearchMatch,
+  WorkspaceSearchMatchRange,
+  WorkspaceSearchOptions,
+  WorkspaceSearchResult,
 } from "./workspace-types";
 
 export type {
@@ -35,6 +39,10 @@ export type {
   SaveActiveFileResult,
   WorkspaceListItem,
   WorkspaceRegistrySnapshot,
+  WorkspaceSearchMatch,
+  WorkspaceSearchMatchRange,
+  WorkspaceSearchOptions,
+  WorkspaceSearchResult,
 };
 
 /** Typed IPC channel names shared across main, preload, and renderer. */
@@ -47,6 +55,7 @@ export const IPC_CHANNELS = {
   WORKSPACE_PICK_FOLDER: "workspace:pick-folder",
   WORKSPACE_OPEN_FOLDER_PATH: "workspace:open-folder-path",
   WORKSPACE_REVEAL: "workspace:reveal",
+  WORKSPACE_SEARCH: "workspace:search",
 
   FILE_OPEN: "file:open",
   FILE_CLOSE: "file:close",
@@ -304,6 +313,7 @@ export interface SaphrenApi {
     pickFolder: () => Promise<string | null>;
     openFolderPath: (folderPath: string) => Promise<WorkspaceSnapshot>;
     reveal: (id: string) => Promise<boolean>;
+    search: (query: string, options?: WorkspaceSearchOptions) => Promise<WorkspaceSearchResult>;
   };
   file: {
     open: (path: string, options?: OpenFileOptions) => Promise<OpenFileBuffer>;
