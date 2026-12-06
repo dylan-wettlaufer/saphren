@@ -40,12 +40,6 @@ export function InlineFileTitle({
   const committingRef = useRef(false);
   const skipNextBlurRef = useRef(false);
 
-  // Sync draft and clear stale errors whenever the active file path changes.
-  useEffect(() => {
-    setDraft(splitRelativePath(filePath).fileName.replace(/\.md$/i, ""));
-    setInlineError(null);
-  }, [filePath]);
-
   // Focus and select the title text when a brand-new file is created.
   useEffect(() => {
     if (!autoFocusTitle || disabled) {

@@ -192,6 +192,7 @@ export interface UseWorkspaceResult {
   proposalBusy: boolean;
   errorMessage: string | null;
   clearError: () => void;
+  reportError: (err: unknown) => void;
   refreshWorkspaces: () => Promise<void>;
   switchWorkspace: (id: string) => Promise<void>;
   createWorkspace: (name: string, parentDir?: string) => Promise<CreateWorkspaceOutcome>;
@@ -361,11 +362,18 @@ export function useWorkspace(): UseWorkspaceResult {
   useEffect(() => {
     const api = window.saphren;
     let cancelled = false;
-    void api.mcp.getStatus().then((status) => {
-      if (!cancelled) {
-        setMcpStatus(status);
-      }
-    });
+    void api.mcp
+      .getStatus()
+      .then((status) => {
+        if (!cancelled) {
+          setMcpStatus(status);
+        }
+      })
+      .catch((err) => {
+        if (!cancelled) {
+          setErrorMessage(getErrorMessage(err));
+        }
+      });
     void api.mcp
       .getAgents()
       .then((agents) => {
@@ -373,8 +381,10 @@ export function useWorkspace(): UseWorkspaceResult {
           setMcpAgents(agents);
         }
       })
-      .catch(() => {
-        // Ignore startup agent detection errors; modal refresh surfaces details if needed.
+      .catch((err) => {
+        if (!cancelled) {
+          setErrorMessage(getErrorMessage(err));
+        }
       });
 
     void api.workspace
@@ -591,6 +601,9 @@ export function useWorkspace(): UseWorkspaceResult {
             const currentProposals = await window.saphren.proposals.list();
             setProposals(currentProposals);
           }
+        }
+        if (result.notice) {
+          setWorkspaceNotice(result.notice);
         }
       } catch (err) {
         setErrorMessage(getErrorMessage(err));
@@ -986,6 +999,7 @@ export function useWorkspace(): UseWorkspaceResult {
         openFileRef.current = result.buffer;
         filesRef.current = result.files;
         setOpenFile(result.buffer);
+        setAutoFocusTitle(false);
         setFiles(result.files);
         setFolders(result.folders);
         setRecentFiles((prev) => {
@@ -1088,6 +1102,7 @@ export function useWorkspace(): UseWorkspaceResult {
           bufferSyncSeqRef.current += 1;
           openFileRef.current = result.activeFile;
           setOpenFile(result.activeFile);
+          setAutoFocusTitle(false);
         }
         setExternalConflict((prev) =>
           prev && prev.path === result.oldPath ? { ...prev, path: result.newPath } : prev,
@@ -1170,6 +1185,7 @@ export function useWorkspace(): UseWorkspaceResult {
           bufferSyncSeqRef.current += 1;
           openFileRef.current = result.activeFile;
           setOpenFile(result.activeFile);
+          setAutoFocusTitle(false);
         }
         setExternalConflict((prev) => {
           if (!prev || !prev.path.startsWith(oldPrefix)) {
@@ -1242,6 +1258,7 @@ export function useWorkspace(): UseWorkspaceResult {
           bufferSyncSeqRef.current += 1;
           openFileRef.current = result.activeFile;
           setOpenFile(result.activeFile);
+          setAutoFocusTitle(false);
         }
         setExternalConflict((prev) =>
           prev && prev.path === result.oldPath ? { ...prev, path: result.newPath } : prev,
@@ -1324,6 +1341,7 @@ export function useWorkspace(): UseWorkspaceResult {
           bufferSyncSeqRef.current += 1;
           openFileRef.current = result.activeFile;
           setOpenFile(result.activeFile);
+          setAutoFocusTitle(false);
         }
         setExternalConflict((prev) => {
           if (!prev || !prev.path.startsWith(oldPrefix)) {
@@ -1754,8 +1772,10 @@ export function useWorkspace(): UseWorkspaceResult {
           setMcpAgents(snapshot);
         }
       })
-      .catch(() => {
-        // Ignore background refresh errors.
+      .catch((err) => {
+        if (!cancelled) {
+          setErrorMessage(getErrorMessage(err));
+        }
       });
     return () => {
       cancelled = true;
@@ -1842,6 +1862,10 @@ export function useWorkspace(): UseWorkspaceResult {
     setErrorMessage(null);
   }, []);
 
+  const reportError = useCallback((err: unknown) => {
+    setErrorMessage(getErrorMessage(err));
+  }, []);
+
   return {
     bootstrapping,
     workspaceRoot,
@@ -1884,6 +1908,7 @@ export function useWorkspace(): UseWorkspaceResult {
     proposalBusy,
     errorMessage,
     clearError,
+    reportError,
     refreshWorkspaces,
     switchWorkspace,
     createWorkspace,

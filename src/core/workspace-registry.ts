@@ -848,8 +848,11 @@ export class WorkspaceRegistry {
     try {
       const entries = fs.readdirSync(dirPath);
       return entries.length === 0;
-    } catch {
-      return false;
+    } catch (err) {
+      if (getErrnoCode(err) === "ENOENT") {
+        return false;
+      }
+      throw WorkspaceError.io(dirPath, err);
     }
   }
 
@@ -868,8 +871,11 @@ export class WorkspaceRegistry {
         const lower = name.toLowerCase();
         const entries = fs.readdirSync(canonicalParent);
         return entries.some((entry) => entry.toLowerCase() === lower);
-      } catch {
-        return false;
+      } catch (err) {
+        if (getErrnoCode(err) === "ENOENT") {
+          return false;
+        }
+        throw WorkspaceError.io(canonicalParent, err);
       }
     }
 

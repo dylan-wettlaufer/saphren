@@ -18,10 +18,6 @@ export function DeleteConfirmDialog({
   const [dontAskAgain, setDontAskAgain] = useState(false);
 
   useEffect(() => {
-    setDontAskAgain(false);
-  }, [guard.impact.path, guard.isClean]);
-
-  useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape" && !busy) {
         event.preventDefault();

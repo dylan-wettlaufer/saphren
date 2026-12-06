@@ -44,7 +44,7 @@ export default function App() {
   const [newWorkspaceModalOpen, setNewWorkspaceModalOpen] = useState(false);
   const [quickSwitcherOpen, setQuickSwitcherOpen] = useState(false);
   const [connectAgentModalOpen, setConnectAgentModalOpen] = useState(false);
-  const [mcpErrorBannerDismissed, setMcpErrorBannerDismissed] = useState(false);
+  const [dismissedMcpError, setDismissedMcpError] = useState<typeof workspace.mcpStatus.error>(null);
   const [editorMode, setEditorMode] = useState<EditorMode>(loadInitialEditorMode);
   const sidebarResize = useSidebarWidth(
     appContainerRef,
@@ -55,12 +55,6 @@ export default function App() {
     setSelectedFolderPath(null);
     setQuickSwitcherOpen(false);
   }, [workspace.workspaceRoot]);
-
-  useEffect(() => {
-    if (workspace.mcpStatus.error) {
-      setMcpErrorBannerDismissed(false);
-    }
-  }, [workspace.mcpStatus.error]);
 
   const toggleEditorMode = useCallback(() => {
     setEditorMode((prev) => {
@@ -231,6 +225,7 @@ export default function App() {
       <div className="flex min-h-0 grow">
         {workspace.workspaceRoot && sidebarOpen && (
           <Sidebar
+            key={workspace.workspaceRoot}
             workspaceRoot={workspace.workspaceRoot}
             activeWorkspaceId={workspace.activeWorkspaceId}
             activeWorkspaceName={workspace.activeWorkspaceName}
@@ -260,11 +255,12 @@ export default function App() {
             onOpenFolder={() => void workspace.openFolder()}
             onRevealWorkspace={(id) => void workspace.revealWorkspace(id)}
             onRemoveWorkspace={(id) => void workspace.removeWorkspace(id)}
+            onError={workspace.reportError}
           />
         )}
 
         <main className="flex min-h-0 min-w-0 grow flex-col bg-surface">
-          {workspace.mcpStatus.error && !mcpErrorBannerDismissed && (
+          {workspace.mcpStatus.error && workspace.mcpStatus.error !== dismissedMcpError && (
             <div
               role="status"
               className="flex shrink-0 items-center justify-between gap-3 border-b border-border bg-conflict-bg px-4 py-2 text-xs/4 text-conflict-text sm:px-6"
@@ -281,7 +277,7 @@ export default function App() {
                 </button>
                 <button
                   type="button"
-                  onClick={() => setMcpErrorBannerDismissed(true)}
+                  onClick={() => setDismissedMcpError(workspace.mcpStatus.error)}
                   aria-label="Dismiss MCP notice"
                   className="rounded px-1.5 py-0.5 text-conflict-title transition-colors duration-150 hover:bg-surface-hover"
                 >
@@ -479,6 +475,7 @@ export default function App() {
 
       {workspace.deleteConfirmGuard && (
         <DeleteConfirmDialog
+          key={`${workspace.deleteConfirmGuard.impact.path}:${workspace.deleteConfirmGuard.isClean}`}
           guard={workspace.deleteConfirmGuard}
           busy={workspace.deleteBusy}
           onCancel={workspace.cancelDeleteConfirm}
