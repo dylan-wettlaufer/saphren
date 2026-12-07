@@ -111,6 +111,8 @@ export interface WorkspaceSnapshot {
   readonly root: string;
   readonly files: readonly string[];
   readonly folders: readonly string[];
+  /** Restored open file buffer when switching/opening a workspace with a remembered file. */
+  readonly openFile?: OpenFileBuffer | null;
 }
 
 /** Startup bootstrap payload returned by `workspace.bootstrap`. */

@@ -50,7 +50,7 @@ export interface WorkspaceRegistryFile {
 export interface WorkspaceBootstrapPlan {
   /** Workspace entry that should be opened on startup, or `null` for empty state. */
   readonly target: WorkspaceListItem | null;
-  /** Relative path of a file to auto-open on initial bootstrap (e.g. `Welcome.md`), or `null`. */
+  /** Relative path of a file to auto-open on startup (e.g. `Welcome.md` or last open file), or `null`. */
   readonly openInitialFile: string | null;
   /** Current workspace list with live disk existence flags. */
   readonly snapshot: WorkspaceRegistrySnapshot;
@@ -179,6 +179,11 @@ function isValidEntry(candidate: unknown): candidate is WorkspaceEntry {
     return false;
   }
   const obj = candidate as Record<string, unknown>;
+  const lastOpenFile = obj["lastOpenFile"];
+  const validLastOpenFile =
+    lastOpenFile === undefined ||
+    lastOpenFile === null ||
+    (typeof lastOpenFile === "string" && lastOpenFile.length > 0);
   return (
     typeof obj["id"] === "string" &&
     obj["id"].length > 0 &&
@@ -188,7 +193,8 @@ function isValidEntry(candidate: unknown): candidate is WorkspaceEntry {
     obj["path"].length > 0 &&
     (obj["kind"] === "managed" || obj["kind"] === "folder") &&
     typeof obj["createdAt"] === "string" &&
-    typeof obj["lastOpenedAt"] === "string"
+    typeof obj["lastOpenedAt"] === "string" &&
+    validLastOpenFile
   );
 }
 
@@ -232,6 +238,7 @@ function parseRegistryFile(raw: string): WorkspaceRegistryFile | null {
       kind: item.kind,
       createdAt: item.createdAt,
       lastOpenedAt: item.lastOpenedAt,
+      ...(item.lastOpenFile !== undefined ? { lastOpenFile: item.lastOpenFile } : {}),
     });
   }
 
@@ -321,7 +328,7 @@ export class WorkspaceRegistry {
     if (lastActive && lastActive.exists) {
       return {
         target: lastActive,
-        openInitialFile: null,
+        openInitialFile: lastActive.lastOpenFile ?? null,
         snapshot: this.buildSnapshot(lastActive.id, items),
         notice: null,
       };
@@ -345,7 +352,7 @@ export class WorkspaceRegistry {
         : `Previous workspace could not be found. Opened "${updatedFallback.name}" instead.`;
       return {
         target: updatedFallback,
-        openInitialFile: null,
+        openInitialFile: updatedFallback.lastOpenFile ?? null,
         snapshot: this.buildSnapshot(updatedFallback.id, updatedItems),
         notice: missingNotice,
       };
@@ -577,6 +584,35 @@ export class WorkspaceRegistry {
   }
 
   /**
+   * Updates the remembered last-open Markdown file relative path for registered
+   * workspace `workspaceId` and atomically persists `workspaces.json` when changed.
+   */
+  setLastOpenFile(workspaceId: string, relPath: string | null): void {
+    this.syncFromDiskIfLoadedNeeded();
+
+    const existing = this.state.workspaces.find((item) => item.id === workspaceId);
+    if (!existing) {
+      return;
+    }
+
+    const normalized =
+      relPath !== null && relPath.length > 0 ? relPath.replace(/\\/g, "/") : null;
+    if ((existing.lastOpenFile ?? null) === normalized) {
+      return;
+    }
+
+    const updated: WorkspaceEntry = {
+      ...existing,
+      lastOpenFile: normalized,
+    };
+    this.state = {
+      ...this.state,
+      workspaces: this.state.workspaces.map((item) => (item.id === workspaceId ? updated : item)),
+    };
+    this.persist();
+  }
+
+  /**
    * Removes workspace `id` from the registry without deleting any files on disk.
    * When the active workspace is removed, selects the most recently opened valid
    * remaining workspace (if any) as `nextValid`.
@@ -708,6 +744,7 @@ export class WorkspaceRegistry {
           path: canonicalTarget,
           kind: "managed",
           lastOpenedAt: now,
+          lastOpenFile: openInitialFile ?? existing.lastOpenFile ?? null,
         }
       : {
           id: randomUUID(),
@@ -716,6 +753,7 @@ export class WorkspaceRegistry {
           kind: "managed",
           createdAt: now,
           lastOpenedAt: now,
+          lastOpenFile: openInitialFile,
         };
 
     this.state = {
