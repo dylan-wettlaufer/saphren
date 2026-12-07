@@ -1,8 +1,10 @@
 import type {
   AcceptAllProposalsResult,
+  AcceptedProposalResult,
   AcceptProposalOptions,
   AcceptProposalResult,
   CloseActiveFileOptions,
+  ConflictedProposalResult,
   DeleteEntryKind,
   DiffLine,
   McpAgentStatus,
@@ -26,9 +28,11 @@ import type {
 
 export type {
   AcceptAllProposalsResult,
+  AcceptedProposalResult,
   AcceptProposalOptions,
   AcceptProposalResult,
   CloseActiveFileOptions,
+  ConflictedProposalResult,
   DeleteEntryKind,
   DiffLine,
   McpAgentStatus,

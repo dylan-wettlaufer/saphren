@@ -56,14 +56,24 @@ export type SaveActiveFileResult =
       readonly diskHash: string | null;
     };
 
-/** Discriminates edit proposals from file and folder creation proposals. */
-export type ProposalKind = "edit" | "create_file" | "create_folder";
+/** Discriminates edit, creation, move/rename, and delete proposals. */
+export type ProposalKind = "edit" | "create_file" | "create_folder" | "move" | "delete";
 
 /** Reason why accepting a pending proposal resulted in a conflict. */
 export type ProposalConflictReason =
   | "hash_mismatch"
   | "already_exists"
-  | "type_mismatch";
+  | "type_mismatch"
+  | "source_missing"
+  | "external_conflict";
+
+/** Exact nested item counts inside a folder targeted for deletion. */
+export interface FolderContentSummary {
+  /** Number of nested visible files inside the folder. */
+  readonly fileCount: number;
+  /** Number of nested visible subfolders inside the folder. */
+  readonly folderCount: number;
+}
 
 /** A staged proposal awaiting explicit user approval. */
 export interface PendingChange {
@@ -71,21 +81,31 @@ export interface PendingChange {
   readonly id: string;
   /** Kind of change staged by this proposal. */
   readonly kind: ProposalKind;
-  /** Forward-slash path relative to the workspace root. */
+  /** Forward-slash source/target path relative to the workspace root. */
   readonly path: string;
   /**
    * SHA-256 hex digest of the file content at proposal time (live buffer if open, else disk)
-   * for `edit` proposals, or `null` for `create_file` and `create_folder` proposals.
+   * for `edit` proposals, or `null` for other proposal kinds.
    */
   readonly baseHash: string | null;
-  /** Full proposed Markdown content to write if accepted (empty string for `create_folder`). */
+  /** Full proposed Markdown content to write if accepted (empty string for non-content proposals). */
   readonly proposedContent: string;
   /** Human-readable explanation of why the change was proposed. */
   readonly reason: string;
-  /** Line-by-line diff from the base content to `proposedContent` (empty for `create_folder`). */
+  /** Line-by-line diff from the base content to `proposedContent` (empty for folder/move/delete proposals). */
   readonly diffLines: readonly DiffLine[];
   /** ISO-8601 timestamp when the proposal was created. */
   readonly createdAt: string;
+  /** Whether the target entry is a file or folder (set for `move` and `delete`). */
+  readonly entryKind?: DeleteEntryKind;
+  /** Forward-slash destination path relative to the workspace root (set for `move`). */
+  readonly targetPath?: string;
+  /** Missing parent folder paths that will be created via `mkdir -p` on accept (set for `move`). */
+  readonly missingParents?: readonly string[];
+  /** Nested file and subfolder counts at proposal time (set for folder `delete`). */
+  readonly deleteSummary?: FolderContentSummary;
+  /** Preview text of the file to be trashed (set for file `delete`). */
+  readonly deletePreviewContent?: string;
 }
 
 /** Options controlling `acceptProposal`. */
@@ -100,8 +120,14 @@ export interface AcceptedProposalResult {
   readonly id: string;
   readonly kind: ProposalKind;
   readonly path: string;
-  /** Updated open file snapshot if the accepted file is currently open, otherwise `null`. */
+  /** Destination path relative to workspace root when `kind === "move"`. */
+  readonly targetPath?: string;
+  /** Target entry kind (`file` or `folder`) when `kind === "move"` or `kind === "delete"`. */
+  readonly entryKind?: DeleteEntryKind;
+  /** Updated open file snapshot if the accepted proposal updated or remapped the active file, otherwise `null`. */
   readonly openFile: OpenFileBuffer | null;
+  /** `true` when accepting a `delete` proposal closed the currently open active file. */
+  readonly closedActiveFile?: boolean;
 }
 
 /** Outcome when accepting a proposal is blocked because the workspace state diverged since proposal time. */
@@ -123,6 +149,8 @@ export type AcceptProposalResult = AcceptedProposalResult | ConflictedProposalRe
 export interface AcceptAllProposalsResult {
   readonly accepted: readonly AcceptedProposalResult[];
   readonly conflicted: readonly ConflictedProposalResult[];
+  /** Destructive `delete` proposals intentionally skipped during batch accept for individual review. */
+  readonly skippedDeletes?: readonly PendingChange[];
 }
 
 /** Distinguishes Saphren-managed workspaces from arbitrary opened local folders. */

@@ -53,6 +53,12 @@ export function StatusBar({
     if (hasActiveStaleConflict) {
       statusLabel = "Conflict";
       statusColor = "text-conflict";
+    } else if (activeProposalKind === "delete") {
+      statusLabel = "Reviewing delete";
+      statusColor = "text-danger";
+    } else if (activeProposalKind === "move") {
+      statusLabel = "Reviewing move";
+      statusColor = "text-accent";
     } else if (activeProposalKind === "create_folder") {
       statusLabel = "Reviewing new folder";
       statusColor = "text-accent";
@@ -68,6 +74,12 @@ export function StatusBar({
       statusLabel = "Save error";
       statusColor = "text-danger";
       statusTitle = saveError;
+    } else if (hasActiveProposal && activeProposalKind === "delete") {
+      statusLabel = "Reviewing delete";
+      statusColor = "text-danger";
+    } else if (hasActiveProposal && activeProposalKind === "move") {
+      statusLabel = "Reviewing move";
+      statusColor = "text-accent";
     } else if (hasActiveProposal && proposalViewMode === "diff") {
       statusLabel = "Reviewing diff";
       statusColor = "text-accent";

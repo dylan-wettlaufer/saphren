@@ -170,7 +170,7 @@ export default function App() {
       }
 
       if (activeProposal && proposalViewMode === "diff" && !proposalBusy) {
-        if (event.key === "Enter") {
+        if (event.key === "Enter" && activeProposal.kind !== "delete") {
           event.preventDefault();
           void acceptProposal(activeProposal.id);
           return;
@@ -214,6 +214,12 @@ export default function App() {
     toggleEditorMode,
   ]);
 
+  const activeStructuralProposal =
+    reviewingProposal ??
+    (workspace.activeProposal &&
+    (workspace.activeProposal.kind === "move" || workspace.activeProposal.kind === "delete")
+      ? workspace.activeProposal
+      : null);
   const showDiffView = Boolean(activeProposal && proposalViewMode === "diff");
   const activeExternalConflict =
     !isReviewingCreation &&
@@ -222,11 +228,15 @@ export default function App() {
       ? workspace.externalConflict ?? { path: openFile.path, deletedOnDisk: false }
       : null;
 
-  const missingParentsForPreview = reviewingProposal
-    ? getAncestorFolderPaths(reviewingProposal.path).filter(
-        (ancestor) => !workspace.folders.includes(ancestor),
-      )
-    : [];
+  const missingParentsForPreview =
+    activeStructuralProposal?.kind === "create_folder"
+      ? getAncestorFolderPaths(activeStructuralProposal.path).filter(
+          (ancestor) => !workspace.folders.includes(ancestor),
+        )
+      : activeStructuralProposal?.kind === "move"
+        ? activeStructuralProposal.missingParents ?? []
+        : [];
+  const batchAcceptableCount = workspace.proposals.filter((p) => p.kind !== "delete").length;
 
   return (
     <div
@@ -238,9 +248,11 @@ export default function App() {
         workspaceRoot={workspace.workspaceRoot}
         workspaceName={workspace.activeWorkspaceName}
         openFile={workspace.openFile}
-        previewPath={reviewingProposal?.path ?? null}
+        previewPath={activeStructuralProposal?.path ?? null}
+        previewProposalKind={activeStructuralProposal?.kind ?? null}
         saveError={workspace.activeSaveError}
         pendingCount={workspace.proposals.length}
+        batchAcceptableCount={batchAcceptableCount}
         conflictCount={workspace.staleConflicts.size}
         proposalBusy={workspace.proposalBusy}
         sidebarOpen={sidebarOpen}
@@ -405,9 +417,130 @@ export default function App() {
             />
           )}
 
-          {reviewingProposal ? (
-            reviewingProposal.kind === "create_file" ? (
-              <DiffView diffLines={reviewingProposal.diffLines} isNewFile />
+          {activeStructuralProposal ? (
+            activeStructuralProposal.kind === "create_file" ? (
+              <DiffView diffLines={activeStructuralProposal.diffLines} isNewFile />
+            ) : activeStructuralProposal.kind === "move" ? (
+              <div
+                aria-label="Move proposal preview"
+                className="min-h-0 grow overflow-y-auto bg-surface px-4 pt-10 pb-16 sm:px-12"
+              >
+                <div className="mx-auto flex w-full max-w-[640px] flex-col gap-4 rounded-lg border border-border bg-surface-elevated p-5">
+                  <div className="flex items-center gap-2.5">
+                    <span className="flex size-7 shrink-0 items-center justify-center rounded-[5px] bg-accent/15 font-mono text-sm font-medium text-accent">
+                      →
+                    </span>
+                    <div className="min-w-0">
+                      <div className="text-xs/4 font-medium text-text-muted">
+                        {activeStructuralProposal.entryKind === "folder"
+                          ? "Folder move / rename"
+                          : "File move / rename"}
+                      </div>
+                      <div className="mt-0.5 flex flex-wrap items-center gap-1.5 font-mono text-sm/5">
+                        <span className="text-text-secondary">
+                          {activeStructuralProposal.path}
+                          {activeStructuralProposal.entryKind === "folder" ? "/" : ""}
+                        </span>
+                        <span className="text-text-muted" aria-hidden="true">
+                          →
+                        </span>
+                        <span className="font-medium text-text-primary">
+                          {activeStructuralProposal.targetPath}
+                          {activeStructuralProposal.entryKind === "folder" ? "/" : ""}
+                        </span>
+                      </div>
+                    </div>
+                  </div>
+
+                  {missingParentsForPreview.length > 0 && (
+                    <div className="rounded-[5px] border border-border bg-surface px-3 py-2.5 text-xs/5 text-text-secondary">
+                      <div className="font-medium text-text-primary">
+                        Missing parent folders will be created on accept:
+                      </div>
+                      <ul className="mt-1 flex flex-col gap-0.5 font-mono text-text-muted">
+                        {missingParentsForPreview.map((parent) => (
+                          <li key={parent}>{parent}/</li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
+
+                  <p className="text-xs/5 text-text-muted">
+                    No files or folders have been moved on disk yet. Accepting saves any unsaved
+                    edits and moves this{" "}
+                    {activeStructuralProposal.entryKind === "folder" ? "folder" : "file"} inside
+                    the workspace.
+                  </p>
+                </div>
+              </div>
+            ) : activeStructuralProposal.kind === "delete" ? (
+              <div
+                aria-label="Delete proposal preview"
+                className="min-h-0 grow overflow-y-auto bg-surface px-4 pt-10 pb-16 sm:px-12"
+              >
+                <div className="mx-auto flex w-full max-w-[720px] flex-col gap-4 rounded-lg border border-border bg-surface-elevated p-5">
+                  <div className="flex items-center gap-2.5">
+                    <span className="flex size-7 shrink-0 items-center justify-center rounded-[5px] bg-danger-bg font-mono text-sm font-medium text-danger">
+                      ×
+                    </span>
+                    <div className="min-w-0">
+                      <div className="text-xs/4 font-medium text-text-muted">
+                        {activeStructuralProposal.entryKind === "folder"
+                          ? "Folder scheduled for OS Trash"
+                          : "File scheduled for OS Trash"}
+                      </div>
+                      <div className="truncate font-mono text-sm/5 font-medium text-text-primary line-through decoration-danger/70">
+                        {activeStructuralProposal.path}
+                        {activeStructuralProposal.entryKind === "folder" ? "/" : ""}
+                      </div>
+                    </div>
+                  </div>
+
+                  {activeStructuralProposal.entryKind === "folder" ? (
+                    activeStructuralProposal.deleteSummary &&
+                    (activeStructuralProposal.deleteSummary.fileCount > 0 ||
+                      activeStructuralProposal.deleteSummary.folderCount > 0) ? (
+                      <div className="rounded-[5px] border border-danger-border bg-danger-bg px-3.5 py-2.5 text-xs/5 text-danger-text">
+                        <div className="font-medium">
+                          Non-empty folder:{" "}
+                          {activeStructuralProposal.deleteSummary.fileCount}{" "}
+                          {activeStructuralProposal.deleteSummary.fileCount === 1
+                            ? "file"
+                            : "files"}
+                          {activeStructuralProposal.deleteSummary.folderCount > 0
+                            ? ` and ${activeStructuralProposal.deleteSummary.folderCount} ${
+                                activeStructuralProposal.deleteSummary.folderCount === 1
+                                  ? "subfolder"
+                                  : "subfolders"
+                              }`
+                            : ""}{" "}
+                          inside will be moved to your system Trash.
+                        </div>
+                      </div>
+                    ) : (
+                      <div className="rounded-[5px] border border-border bg-surface px-3.5 py-2.5 text-xs/5 text-text-secondary">
+                        This folder is empty.
+                      </div>
+                    )
+                  ) : (
+                    <div className="flex flex-col gap-1.5">
+                      <div className="text-xs/4 font-medium text-text-muted">File preview</div>
+                      <pre className="max-h-[420px] overflow-auto rounded-[5px] border border-border bg-surface p-3.5 font-mono text-xs/5 whitespace-pre-wrap break-words text-text-secondary">
+                        {activeStructuralProposal.deletePreviewContent &&
+                        activeStructuralProposal.deletePreviewContent.length > 0
+                          ? activeStructuralProposal.deletePreviewContent
+                          : "(Empty file)"}
+                      </pre>
+                    </div>
+                  )}
+
+                  <p className="text-xs/5 text-text-muted">
+                    Nothing has been deleted yet. Confirming moves this{" "}
+                    {activeStructuralProposal.entryKind === "folder" ? "folder" : "file"} to your
+                    system Trash so it remains recoverable.
+                  </p>
+                </div>
+              </div>
             ) : (
               <div
                 aria-label="New folder proposal preview"
@@ -421,7 +554,7 @@ export default function App() {
                     <div className="min-w-0">
                       <div className="text-xs/4 font-medium text-text-muted">Target folder</div>
                       <div className="truncate font-mono text-sm/5 font-medium text-text-primary">
-                        {reviewingProposal.path}/
+                        {activeStructuralProposal.path}/
                       </div>
                     </div>
                   </div>
@@ -502,7 +635,7 @@ export default function App() {
         saveError={workspace.activeSaveError}
         hasActiveProposal={workspace.activeProposal !== null}
         activeProposalKind={workspace.activeProposal?.kind ?? null}
-        isReviewingCreation={isReviewingCreation}
+        isReviewingCreation={activeStructuralProposal !== null}
         proposalViewMode={workspace.proposalViewMode}
         hasActiveStaleConflict={workspace.activeStaleConflict !== null}
         editorMode={editorMode}

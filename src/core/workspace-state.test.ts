@@ -1323,4 +1323,198 @@ describe("WorkspaceState proposals", () => {
     expect(exactCap.truncated).toBe(false);
     expect(exactCap.totalFilesMatched).toBe(2);
   });
+
+  it("stages and applies move/rename proposals for files and folders with missing parents and active/proposal migration", () => {
+    const dir = makeTempDir();
+    fs.mkdirSync(path.join(dir, "drafts/nested"), { recursive: true });
+    fs.writeFileSync(path.join(dir, "a.md"), "# Note A\n");
+    fs.writeFileSync(path.join(dir, "drafts/nested/plan.md"), "# Plan\n");
+
+    const state = WorkspaceState.open(dir);
+
+    // Propose moving a file into missing nested parents; disk stays untouched.
+    const fileMove = state.proposeMove("a.md", "projects/2026/b.md", "Organize under projects");
+    expect(fileMove.kind).toBe("move");
+    expect(fileMove.entryKind).toBe("file");
+    expect(fileMove.path).toBe("a.md");
+    expect(fileMove.targetPath).toBe("projects/2026/b.md");
+    expect(fileMove.missingParents).toEqual(["projects", "projects/2026"]);
+    expect(fs.existsSync(path.join(dir, "a.md"))).toBe(true);
+    expect(fs.existsSync(path.join(dir, "projects"))).toBe(false);
+
+    // Accepting creates missing parents and moves the file.
+    const acceptedFile = state.acceptProposal(fileMove.id);
+    expect(acceptedFile).toEqual({
+      status: "accepted",
+      id: fileMove.id,
+      kind: "move",
+      path: "a.md",
+      targetPath: "projects/2026/b.md",
+      entryKind: "file",
+      openFile: null,
+    });
+    expect(fs.existsSync(path.join(dir, "a.md"))).toBe(false);
+    expect(fs.readFileSync(path.join(dir, "projects/2026/b.md"), "utf8")).toBe("# Note A\n");
+
+    // Open a file inside `drafts` and stage an edit proposal on it before proposing a folder move.
+    state.openFile("drafts/nested/plan.md");
+    const childEdit = state.proposeEdit("drafts/nested/plan.md", "# Plan v2\n", "Expand plan");
+    const folderMove = state.proposeMove("drafts", "archive/drafts", "Archive drafts folder");
+    expect(folderMove.kind).toBe("move");
+    expect(folderMove.entryKind).toBe("folder");
+    expect(folderMove.missingParents).toEqual(["archive"]);
+    expect(fs.existsSync(path.join(dir, "archive"))).toBe(false);
+
+    // Accepting moves the folder, remaps activeFile.path, and migrates child proposals.
+    const acceptedFolder = state.acceptProposal(folderMove.id);
+    expect(acceptedFolder.status).toBe("accepted");
+    if (acceptedFolder.status === "accepted") {
+      expect(acceptedFolder.path).toBe("drafts");
+      expect(acceptedFolder.targetPath).toBe("archive/drafts");
+      expect(acceptedFolder.entryKind).toBe("folder");
+      expect(acceptedFolder.openFile?.path).toBe("archive/drafts/nested/plan.md");
+    }
+    expect(state.activeFile?.path).toBe("archive/drafts/nested/plan.md");
+    expect(state.getProposal(childEdit.id)?.path).toBe("archive/drafts/nested/plan.md");
+    expect(fs.existsSync(path.join(dir, "drafts"))).toBe(false);
+    expect(fs.readFileSync(path.join(dir, "archive/drafts/nested/plan.md"), "utf8")).toBe(
+      "# Plan\n",
+    );
+  });
+
+  it("enforces .md extension, sandbox containment, and collision/cycle rules on proposeMove", () => {
+    const dir = makeTempDir();
+    fs.mkdirSync(path.join(dir, "folder/sub"), { recursive: true });
+    fs.mkdirSync(path.join(dir, ".git"), { recursive: true });
+    fs.writeFileSync(path.join(dir, "note.md"), "# Note\n");
+    fs.writeFileSync(path.join(dir, "other.md"), "# Other\n");
+    fs.writeFileSync(path.join(dir, "plain.txt"), "not markdown");
+
+    const state = WorkspaceState.open(dir);
+
+    // Non-.md destination extensions are rejected.
+    expectErrorCode(
+      () => state.proposeMove("note.md", "note.txt", "Change ext"),
+      "UnsupportedFileType",
+    );
+    expectErrorCode(
+      () => state.proposeMove("note.md", "script.sh", "Change ext"),
+      "UnsupportedFileType",
+    );
+    // Non-.md source is rejected.
+    expectErrorCode(
+      () => state.proposeMove("plain.txt", "plain.md", "Convert"),
+      "UnsupportedFileType",
+    );
+    // Path traversal & hidden/reserved folders are rejected.
+    expectErrorCode(
+      () => state.proposeMove("note.md", "../outside.md", "Escape"),
+      "PathOutsideRoot",
+    );
+    expectErrorCode(
+      () => state.proposeMove(".git", "git-backup", "Hidden"),
+      "InvalidFileName",
+    );
+    expectErrorCode(
+      () => state.proposeMove("note.md", ".hidden/note.md", "Hidden dest"),
+      "InvalidFileName",
+    );
+    // Identical path & moving folder into itself/subfolder are rejected.
+    expectErrorCode(() => state.proposeMove("note.md", "note.md", "No-op"), "InvalidMove");
+    expectErrorCode(
+      () => state.proposeMove("folder", "folder/sub/moved", "Cycle"),
+      "InvalidMove",
+    );
+    // Existing destination & pending proposal target collisions are rejected.
+    expectErrorCode(() => state.proposeMove("note.md", "other.md", "Collide"), "AlreadyExists");
+    state.proposeCreateFile("claimed.md", "# Claimed\n", "Create");
+    expectErrorCode(
+      () => state.proposeMove("note.md", "claimed.md", "Collide with create"),
+      "AlreadyExists",
+    );
+
+    // Case-only leaf rename is allowed.
+    const caseRename = state.proposeMove("note.md", "Note.md", "Capitalize");
+    expect(caseRename.targetPath).toBe("Note.md");
+    const acceptedCase = state.acceptProposal(caseRename.id);
+    expect(acceptedCase.status).toBe("accepted");
+    expect(fs.readdirSync(dir)).toContain("Note.md");
+  });
+
+  it("stages delete proposals with live preview and exact folder item counts, enforces stale conflicts, and skips deletes in acceptAllProposals", () => {
+    const dir = makeTempDir();
+    fs.mkdirSync(path.join(dir, "docs/sub/deep"), { recursive: true });
+    fs.mkdirSync(path.join(dir, ".git"), { recursive: true });
+    fs.writeFileSync(path.join(dir, "note.md"), "disk text\n");
+    fs.writeFileSync(path.join(dir, "keep.md"), "v1\n");
+    fs.writeFileSync(path.join(dir, "docs/a.md"), "# A\n");
+    fs.writeFileSync(path.join(dir, "docs/sub/b.md"), "# B\n");
+    fs.writeFileSync(path.join(dir, "docs/sub/deep/image.png"), "png");
+    fs.writeFileSync(path.join(dir, "docs/.DS_Store"), "hidden");
+
+    const state = WorkspaceState.open(dir);
+
+    // Rejects hidden folders and workspace root.
+    expectErrorCode(() => state.proposeDelete(".git", "No hidden"), "InvalidFileName");
+    expectErrorCode(() => state.proposeDelete(".", "No root"), "InvalidFileName");
+
+    // File delete captures live unsaved buffer content in preview without modifying disk.
+    state.openFile("note.md");
+    state.updateBuffer("note.md", "unsaved live preview\n");
+    const fileDel = state.proposeDelete("note.md", "Obsolete note");
+    expect(fileDel.kind).toBe("delete");
+    expect(fileDel.entryKind).toBe("file");
+    expect(fileDel.deletePreviewContent).toBe("unsaved live preview\n");
+    expect(fs.existsSync(path.join(dir, "note.md"))).toBe(true);
+
+    // Folder delete counts visible nested files (3) and subfolders (2), ignoring dotfiles.
+    const folderDel = state.proposeDelete("docs", "Clean up old docs");
+    expect(folderDel.kind).toBe("delete");
+    expect(folderDel.entryKind).toBe("folder");
+    expect(folderDel.deleteSummary).toEqual({ fileCount: 3, folderCount: 2 });
+    expect(fs.existsSync(path.join(dir, "docs"))).toBe(true);
+
+    // Stale conflict on move when source disappears or destination appears before accept.
+    const moveGone = state.proposeMove("keep.md", "moved-keep.md", "Rename");
+    fs.writeFileSync(path.join(dir, "moved-keep.md"), "appeared\n");
+    const destConflict = state.acceptProposal(moveGone.id, { force: true });
+    expect(destConflict).toMatchObject({
+      status: "conflict",
+      conflictReason: "already_exists",
+      canForceOverwrite: false,
+    });
+    expect(fs.readFileSync(path.join(dir, "moved-keep.md"), "utf8")).toBe("appeared\n");
+    state.rejectProposal(moveGone.id);
+
+    // Stale source_missing on delete when source vanishes before accept.
+    const goneFile = state.proposeMove("moved-keep.md", "final-keep.md", "Move");
+    fs.rmSync(path.join(dir, "moved-keep.md"));
+    const missingMove = state.acceptProposal(goneFile.id);
+    expect(missingMove).toMatchObject({
+      status: "conflict",
+      conflictReason: "source_missing",
+      canForceOverwrite: false,
+    });
+    state.rejectProposal(goneFile.id);
+
+    // acceptAllProposals applies edits/creates/moves but SKIPS delete proposals.
+    const editKeep = state.proposeEdit("keep.md", "v2\n", "Edit keep");
+    const batch = state.acceptAllProposals();
+    expect(batch.accepted.map((a) => a.id)).toEqual([editKeep.id]);
+    expect(batch.skippedDeletes?.map((d) => d.id)).toEqual([fileDel.id, folderDel.id]);
+    expect(state.getProposal(fileDel.id)).not.toBeNull();
+    expect(state.getProposal(folderDel.id)).not.toBeNull();
+    expect(fs.existsSync(path.join(dir, "note.md"))).toBe(true);
+    expect(fs.existsSync(path.join(dir, "docs"))).toBe(true);
+
+    // External conflict on active file blocks prepareDeleteProposal cleanly.
+    fs.writeFileSync(path.join(dir, "note.md"), "external disk edit\n");
+    state.syncActiveFileWithDisk();
+    const extConflict = state.prepareDeleteProposal(fileDel.id);
+    expect(extConflict.status).toBe("conflict");
+    if (extConflict.status === "conflict") {
+      expect(extConflict.conflict.conflictReason).toBe("external_conflict");
+      expect(extConflict.conflict.canForceOverwrite).toBe(false);
+    }
+  });
 });

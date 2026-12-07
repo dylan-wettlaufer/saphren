@@ -671,9 +671,13 @@ export function Sidebar({
     nodes.map((node) => {
       if (node.kind === "folder") {
         const isExpanded = expandedFolders.has(node.path);
-        const hasPendingSelf = node.pendingProposalId !== undefined;
+        const folderProposal = !node.isVirtual ? proposalsByPath.get(node.path) : undefined;
+        const selfProposalId = node.pendingProposalId ?? folderProposal?.id;
+        const hasPendingSelf = selfProposalId !== undefined;
         const isReviewingSelf =
-          hasPendingSelf && selectedProposalId === node.pendingProposalId;
+          hasPendingSelf && selectedProposalId === selfProposalId;
+        const isPendingFolderMove = folderProposal?.kind === "move";
+        const isPendingFolderDelete = folderProposal?.kind === "delete";
         const isSelected =
           !node.isVirtual && selectedProposalId === null && selectedFolderPath === node.path;
         const isRenaming =
@@ -868,8 +872,9 @@ export function Sidebar({
                 type="button"
                 draggable={!renamingEntry}
                 onClick={() => {
-                  if (node.pendingProposalId) {
-                    onSelectProposal(node.pendingProposalId);
+                  if (selfProposalId) {
+                    onSelectFolder(null);
+                    onSelectProposal(selfProposalId);
                   } else {
                     toggleFolder(node.path);
                   }
@@ -895,7 +900,17 @@ export function Sidebar({
                         : "flex h-7 shrink-0 items-center gap-1.5 rounded-[5px] pr-2 text-left text-[13px]/4 text-text-secondary transition-colors duration-150 hover:bg-surface-sidebar-hover hover:text-text-primary"
                 }${isDraggingSelf ? " opacity-45" : ""}`}
               >
-                <span className="flex w-3 shrink-0 justify-center text-text-muted">
+                <span
+                  onClick={
+                    selfProposalId
+                      ? (event) => {
+                          event.stopPropagation();
+                          toggleFolder(node.path, false);
+                        }
+                      : undefined
+                  }
+                  className="flex w-3 shrink-0 justify-center text-text-muted"
+                >
                   <svg
                     width="10"
                     height="10"
@@ -911,8 +926,24 @@ export function Sidebar({
                     )}
                   </svg>
                 </span>
-                <span className="min-w-0 grow truncate">{node.name}</span>
+                <span
+                  className={
+                    isPendingFolderDelete
+                      ? "min-w-0 grow truncate text-text-muted line-through"
+                      : "min-w-0 grow truncate"
+                  }
+                >
+                  {node.name}
+                </span>
                 <span className="flex shrink-0 items-center justify-end gap-1">
+                  {isPendingFolderMove && (
+                    <span
+                      title={`Proposed move to ${folderProposal?.targetPath ?? ""}`}
+                      className="font-mono text-[11px]/4 font-medium text-accent"
+                    >
+                      →
+                    </span>
+                  )}
                   {hasConflictSelf && (
                     <span
                       title="Proposal conflict"
@@ -922,10 +953,20 @@ export function Sidebar({
                   {(hasPendingSelf || hasHiddenPending) && (
                     <span
                       title={
-                        hasPendingSelf ? "Pending folder proposal" : "Contains pending proposals"
+                        isPendingFolderDelete
+                          ? "Pending folder delete proposal"
+                          : isPendingFolderMove
+                            ? `Pending move to ${folderProposal?.targetPath ?? ""}`
+                            : hasPendingSelf
+                              ? "Pending folder proposal"
+                              : "Contains pending proposals"
                       }
                       className={`size-1.5 shrink-0 rounded-full ${
-                        hasPendingSelf ? "bg-accent" : "bg-accent/70"
+                        isPendingFolderDelete
+                          ? "bg-danger"
+                          : hasPendingSelf
+                            ? "bg-accent"
+                            : "bg-accent/70"
                       }`}
                     />
                   )}
@@ -1001,11 +1042,17 @@ export function Sidebar({
         );
       }
 
-      const isSelected = selectedProposalId === null && activePath === node.path;
+      const fileProposal = proposalsByPath.get(node.path);
+      const isReviewingFileProposal =
+        fileProposal !== undefined && selectedProposalId === fileProposal.id;
+      const isSelected =
+        isReviewingFileProposal || (selectedProposalId === null && activePath === node.path);
       const isRenamingFile = renamingEntry?.kind === "file" && renamingEntry.path === node.path;
       const isContextTarget = contextMenuTargetPath === node.path;
       const isDraggingSelf = draggedItem?.kind === "file" && draggedItem.path === node.path;
-      const hasPending = proposalsByPath.has(node.path);
+      const hasPending = fileProposal !== undefined;
+      const isPendingFileMove = fileProposal?.kind === "move";
+      const isPendingFileDelete = fileProposal?.kind === "delete";
       const hasConflict = conflictedPaths.has(node.path);
       const paddingLeft = 26 + depth * 12;
       const fileParentDir = splitRelativePath(node.path).parentDir;
@@ -1077,6 +1124,10 @@ export function Sidebar({
           draggable={!renamingEntry}
           onClick={() => {
             onSelectFolder(null);
+            if (fileProposal && (fileProposal.kind === "move" || fileProposal.kind === "delete")) {
+              onSelectProposal(fileProposal.id);
+              return;
+            }
             onSelectFile(node.path);
           }}
           onContextMenu={(event) => void openContextMenu(event, "file", node.path, node.name)}
@@ -1094,8 +1145,24 @@ export function Sidebar({
                 : "flex h-7 shrink-0 items-center gap-1.5 rounded-[5px] pr-2 text-left text-[13px]/4 text-text-secondary transition-colors duration-150 hover:bg-surface-sidebar-hover hover:text-text-primary"
           }${isDraggingSelf ? " opacity-45" : ""}`}
         >
-          <span className="min-w-0 grow truncate">{node.name}</span>
+          <span
+            className={
+              isPendingFileDelete
+                ? "min-w-0 grow truncate text-text-muted line-through"
+                : "min-w-0 grow truncate"
+            }
+          >
+            {node.name}
+          </span>
           <span className="flex shrink-0 items-center justify-end gap-1">
+            {isPendingFileMove && (
+              <span
+                title={`Proposed move to ${fileProposal?.targetPath ?? ""}`}
+                className="font-mono text-[11px]/4 font-medium text-accent"
+              >
+                →
+              </span>
+            )}
             {hasConflict && (
               <span
                 title="Proposal conflict"
@@ -1104,8 +1171,18 @@ export function Sidebar({
             )}
             {hasPending && (
               <span
-                title={hasConflict ? "Pending proposal (conflict)" : "Pending proposal"}
-                className="size-1.5 shrink-0 rounded-full bg-accent"
+                title={
+                  isPendingFileDelete
+                    ? "Pending delete proposal"
+                    : isPendingFileMove
+                      ? `Pending move to ${fileProposal?.targetPath ?? ""}`
+                      : hasConflict
+                        ? "Pending proposal (conflict)"
+                        : "Pending proposal"
+                }
+                className={`size-1.5 shrink-0 rounded-full ${
+                  isPendingFileDelete ? "bg-danger" : "bg-accent"
+                }`}
               />
             )}
           </span>
