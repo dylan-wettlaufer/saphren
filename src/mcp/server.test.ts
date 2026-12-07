@@ -440,7 +440,9 @@ describe("SaphrenMcpServer", () => {
         "list_files",
         "propose_create_file",
         "propose_create_folder",
+        "propose_delete",
         "propose_edit",
+        "propose_move",
         "read_file",
         "search_files",
       ]);
@@ -489,6 +491,25 @@ describe("SaphrenMcpServer", () => {
         },
       });
       expect(getToolErrorText(createFolderRes)).toContain("NoWorkspaceOpen");
+
+      const moveRes = await conn.client.callTool({
+        name: "propose_move",
+        arguments: {
+          from: "a.md",
+          to: "b.md",
+          reason: "Test without workspace",
+        },
+      });
+      expect(getToolErrorText(moveRes)).toContain("NoWorkspaceOpen");
+
+      const deleteRes = await conn.client.callTool({
+        name: "propose_delete",
+        arguments: {
+          path: "a.md",
+          reason: "Test without workspace",
+        },
+      });
+      expect(getToolErrorText(deleteRes)).toContain("NoWorkspaceOpen");
     });
 
     it("rejects path traversal, escaping symlinks, and non-.md paths with isError: true", async () => {
@@ -939,6 +960,158 @@ describe("SaphrenMcpServer", () => {
         }),
       );
       expect(nonMdErr).toContain("UnsupportedFileType");
+    });
+
+    it("stages propose_move and propose_delete for files and folders without mutating disk", async () => {
+      const wsDir = createWorkspaceDir({
+        "a.md": "# A\n",
+        "drafts/one.md": "# One\n",
+        "drafts/nested/two.md": "# Two\n",
+      });
+      fs.mkdirSync(path.join(wsDir, ".git"), { recursive: true });
+
+      const state = WorkspaceState.open(wsDir);
+      const createdProposals: PendingChange[] = [];
+      const onProposalCreated = vi.fn((proposal: PendingChange) => {
+        createdProposals.push(proposal);
+      });
+
+      const server = new SaphrenMcpServer({
+        getWorkspaceState: () => state,
+        onProposalCreated,
+        port: 0,
+      });
+      servers.push(server);
+
+      const status = await server.start();
+      const conn = await connectClient(status);
+      clients.push(conn);
+
+      // 1. Move file into a missing folder.
+      const fileMoveRes = parseToolJson<{
+        id: string;
+        from: string;
+        to: string;
+        entryKind: string;
+        kind: string;
+        missingParents: string[];
+        status: string;
+      }>(
+        await conn.client.callTool({
+          name: "propose_move",
+          arguments: {
+            from: "a.md",
+            to: "projects/2026/renamed.md",
+            reason: "Move note into projects",
+          },
+        }),
+      );
+      expect(fileMoveRes).toMatchObject({
+        from: "a.md",
+        to: "projects/2026/renamed.md",
+        entryKind: "file",
+        kind: "move",
+        missingParents: ["projects", "projects/2026"],
+        status: "pending_review",
+      });
+
+      // 2. Move folder into archive.
+      const folderMoveRes = parseToolJson<{
+        id: string;
+        from: string;
+        to: string;
+        entryKind: string;
+        kind: string;
+        missingParents: string[];
+        status: string;
+      }>(
+        await conn.client.callTool({
+          name: "propose_move",
+          arguments: {
+            from: "drafts",
+            to: "archive/drafts",
+            reason: "Archive drafts",
+          },
+        }),
+      );
+      expect(folderMoveRes).toMatchObject({
+        from: "drafts",
+        to: "archive/drafts",
+        entryKind: "folder",
+        kind: "move",
+        missingParents: ["archive"],
+        status: "pending_review",
+      });
+
+      // 3. Delete non-empty folder returns exact nested counts.
+      const folderDelRes = parseToolJson<{
+        id: string;
+        path: string;
+        entryKind: string;
+        kind: string;
+        fileCount?: number;
+        folderCount?: number;
+        status: string;
+      }>(
+        await conn.client.callTool({
+          name: "propose_delete",
+          arguments: {
+            path: "drafts",
+            reason: "Remove obsolete drafts",
+          },
+        }),
+      );
+      expect(folderDelRes).toMatchObject({
+        path: "drafts",
+        entryKind: "folder",
+        kind: "delete",
+        fileCount: 2,
+        folderCount: 1,
+        status: "pending_review",
+      });
+
+      expect(onProposalCreated).toHaveBeenCalledTimes(3);
+      // Disk MUST remain untouched.
+      expect(fs.existsSync(path.join(wsDir, "a.md"))).toBe(true);
+      expect(fs.existsSync(path.join(wsDir, "projects"))).toBe(false);
+      expect(fs.existsSync(path.join(wsDir, "archive"))).toBe(false);
+      expect(fs.existsSync(path.join(wsDir, "drafts/nested/two.md"))).toBe(true);
+
+      // 4. Rejects non-.md file move, traversal, and .git without leaking canonical OS paths.
+      const nonMdMoveErr = getToolErrorText(
+        await conn.client.callTool({
+          name: "propose_move",
+          arguments: { from: "a.md", to: "a.txt", reason: "Bad ext" },
+        }),
+      );
+      expect(nonMdMoveErr).toContain("UnsupportedFileType");
+      expect(nonMdMoveErr).not.toContain(wsDir);
+
+      const scriptMoveErr = getToolErrorText(
+        await conn.client.callTool({
+          name: "propose_move",
+          arguments: { from: "a.md", to: "script.sh", reason: "Bad ext" },
+        }),
+      );
+      expect(scriptMoveErr).toContain("UnsupportedFileType");
+
+      const escapeErr = getToolErrorText(
+        await conn.client.callTool({
+          name: "propose_move",
+          arguments: { from: "a.md", to: "../escape.md", reason: "Escape" },
+        }),
+      );
+      expect(escapeErr).toContain("PathOutsideRoot");
+      expect(escapeErr).not.toContain(wsDir);
+
+      const hiddenDeleteErr = getToolErrorText(
+        await conn.client.callTool({
+          name: "propose_delete",
+          arguments: { path: ".git", reason: "Dangerous" },
+        }),
+      );
+      expect(hiddenDeleteErr).toContain("InvalidFileName");
+      expect(hiddenDeleteErr).not.toContain(wsDir);
     });
   });
 });

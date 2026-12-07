@@ -87,6 +87,8 @@ saphren/
 | `propose_edit` | `{ "path": string, "newContent": string, "reason": string, "expectedBaseHash"?: string }` | `{ "id": string, "path": string, "baseHash": string, "status": "pending_review" }` | Rejects stale `expectedBaseHash`, computes diff, queues `PendingChange`, triggers optional `onProposalCreated` hook |
 | `propose_create_file` | `{ "path": string, "content"?: string, "reason": string }` | `{ "id": string, "path": string, "kind": "create_file", "status": "pending_review" }` | Stages a new `.md` file proposal without writing to disk; missing parent folders are created upon approval |
 | `propose_create_folder` | `{ "path": string, "reason": string }` | `{ "id": string, "path": string, "kind": "create_folder", "status": "pending_review" }` | Stages a new directory proposal without writing to disk; missing parent folders are created upon approval |
+| `propose_move` | `{ "from": string, "to": string, "reason": string }` | `{ "id": string, "from": string, "to": string, "entryKind": "file" \| "folder", "kind": "move", "missingParents": string[], "status": "pending_review" }` | Stages renaming or moving an existing `.md` file or folder without modifying disk; missing destination parents are created on approval |
+| `propose_delete` | `{ "path": string, "reason": string }` | `{ "id": string, "path": string, "entryKind": "file" \| "folder", "kind": "delete", "fileCount"?: number, "folderCount"?: number, "status": "pending_review" }` | Stages moving an existing `.md` file or folder to the OS Trash on explicit user approval (skipped by batch Accept All) |
 
 ## 4. Electron IPC Contract (`src/main/` <-> `src/preload/` <-> `src/renderer/`)
 

@@ -84,10 +84,21 @@ export function StaleProposalConflictBanner({
   let rejectLabel = "Keep my edits";
 
   if (conflict.conflictReason === "already_exists") {
-    title = "Proposal conflict — file already exists at this path";
+    title = "Proposal conflict — destination already exists";
+    description = conflict.canForceOverwrite
+      ? "A file was created at this path after this proposal was staged. Choose whether to keep the existing file or overwrite it with the proposal."
+      : "An entry already exists at the destination path. To avoid overwriting anything, reject this proposal or clear the destination first.";
+    rejectLabel = conflict.canForceOverwrite ? "Keep existing file" : "Reject proposal";
+  } else if (conflict.conflictReason === "source_missing") {
+    title = "Proposal conflict — source no longer exists";
     description =
-      "A file was created at this path after this proposal was staged. Choose whether to keep the existing file or overwrite it with the proposal.";
-    rejectLabel = "Keep existing file";
+      "The file or folder targeted by this proposal was moved or deleted before you accepted it.";
+    rejectLabel = "Reject proposal";
+  } else if (conflict.conflictReason === "external_conflict") {
+    title = "Proposal conflict — active file has an unresolved external conflict";
+    description =
+      "Resolve the external disk conflict on the open file before applying this move or delete proposal.";
+    rejectLabel = "Reject proposal";
   } else if (conflict.conflictReason === "type_mismatch") {
     title = "Proposal conflict — incompatible entry exists at this path";
     description =
@@ -147,25 +158,52 @@ export function AcceptAllNoticeBanner({
       ? `Accepted ${notice.acceptedCount} ${notice.acceptedCount === 1 ? "proposal" : "proposals"} · `
       : "";
   const conflictedCount = notice.conflictedPaths.length;
+  const skippedDeleteCount = notice.skippedDeletePaths.length;
 
   return (
     <div
       role="status"
       className="flex shrink-0 flex-wrap items-center gap-2 border-b border-border bg-surface-elevated py-2 pr-4 pl-4 text-xs/4 text-text-body sm:pl-6"
     >
-      <span className="size-1.5 shrink-0 rounded-full bg-conflict" />
+      <span
+        className={`size-1.5 shrink-0 rounded-full ${
+          conflictedCount > 0 ? "bg-conflict" : "bg-danger"
+        }`}
+      />
       <span>
         {acceptedText}
-        {conflictedCount} conflicted {conflictedCount === 1 ? "file requires" : "files require"}{" "}
-        review:
+        {conflictedCount > 0 && (
+          <>
+            {conflictedCount} conflicted {conflictedCount === 1 ? "item requires" : "items require"}{" "}
+            review
+            {skippedDeleteCount > 0 ? " · " : ":"}
+          </>
+        )}
+        {skippedDeleteCount > 0 && (
+          <>
+            {skippedDeleteCount} delete{" "}
+            {skippedDeleteCount === 1 ? "proposal requires" : "proposals require"} individual
+            confirmation:
+          </>
+        )}
       </span>
       <div className="flex flex-wrap items-center gap-1.5">
         {notice.conflictedPaths.map((relPath) => (
           <button
-            key={relPath}
+            key={`conflict:${relPath}`}
             type="button"
             onClick={() => onSelectFile(relPath)}
             className="rounded border border-border-control bg-surface px-1.5 py-0.5 font-mono text-[11px] text-text-primary transition-colors duration-150 hover:border-conflict"
+          >
+            {relPath}
+          </button>
+        ))}
+        {notice.skippedDeletePaths.map((relPath) => (
+          <button
+            key={`delete:${relPath}`}
+            type="button"
+            onClick={() => onSelectFile(relPath)}
+            className="rounded border border-danger-border bg-danger-bg px-1.5 py-0.5 font-mono text-[11px] text-danger-text transition-colors duration-150 hover:bg-danger-bg-hover"
           >
             {relPath}
           </button>

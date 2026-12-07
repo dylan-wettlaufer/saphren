@@ -388,6 +388,32 @@ export function validateNewFolderPath(rawRelPath: string): string {
 }
 
 /**
+ * Validates that a workspace-relative path targets a non-root visible entry
+ * (rejecting workspace root, dotfiles/dot-folders like `.git`, and `node_modules`).
+ */
+export function validateVisibleEntryPath(rawRelPath: string): string {
+  const normalized = normalizeRelative(rawRelPath);
+  if (normalized.length === 0) {
+    throw WorkspaceError.invalidFileName(rawRelPath, "path cannot be empty or workspace root");
+  }
+
+  const segments = normalized.split(path.sep);
+  for (const segment of segments) {
+    if (segment.startsWith(".")) {
+      throw WorkspaceError.invalidFileName(rawRelPath, "hidden files and folders are not allowed");
+    }
+    if (RESERVED_FOLDER_NAMES.has(segment.toLowerCase())) {
+      throw WorkspaceError.invalidFileName(
+        rawRelPath,
+        `folder name '${segment}' is not allowed`,
+      );
+    }
+  }
+
+  return segments.join("/");
+}
+
+/**
  * Computes the forward-slash workspace-relative path resulting from an in-place
  * rename of `oldRelPath` to `newFileName`, validating both inputs.
  */
