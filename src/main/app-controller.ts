@@ -309,11 +309,15 @@ export class AppController {
     }
 
     const { entry } = this.registry.registerFolder(folderPath);
-    const snapshot = await this.mountWorkspace(entry.path, {
-      id: entry.id,
-      name: entry.name,
-      kind: entry.kind,
-    });
+    const snapshot = await this.mountWorkspace(
+      entry.path,
+      {
+        id: entry.id,
+        name: entry.name,
+        kind: entry.kind,
+      },
+      entry.lastOpenFile ?? null,
+    );
     this.pushWorkspacesUpdated();
     return snapshot;
   }
@@ -357,11 +361,15 @@ export class AppController {
       throw err;
     }
 
-    const snapshot = await this.mountWorkspace(entry.path, {
-      id: entry.id,
-      name: entry.name,
-      kind: entry.kind,
-    });
+    const snapshot = await this.mountWorkspace(
+      entry.path,
+      {
+        id: entry.id,
+        name: entry.name,
+        kind: entry.kind,
+      },
+      entry.lastOpenFile ?? null,
+    );
     this.pushWorkspacesUpdated();
     return snapshot;
   }
@@ -394,11 +402,15 @@ export class AppController {
 
       if (removal.nextValid) {
         try {
-          await this.mountWorkspace(removal.nextValid.path, {
-            id: removal.nextValid.id,
-            name: removal.nextValid.name,
-            kind: removal.nextValid.kind,
-          });
+          await this.mountWorkspace(
+            removal.nextValid.path,
+            {
+              id: removal.nextValid.id,
+              name: removal.nextValid.name,
+              kind: removal.nextValid.kind,
+            },
+            removal.nextValid.lastOpenFile ?? null,
+          );
         } catch (err) {
           const detail = err instanceof Error ? err.message : String(err);
           notice = `Could not open workspace "${removal.nextValid.name}": ${detail}`;
@@ -458,19 +470,16 @@ export class AppController {
 
     if (plan.target) {
       try {
-        workspace = await this.mountWorkspace(plan.target.path, {
-          id: plan.target.id,
-          name: plan.target.name,
-          kind: plan.target.kind,
-        });
-        if (plan.openInitialFile && this.workspaceState) {
-          try {
-            openFile = this.workspaceState.openFile(plan.openInitialFile);
-          } catch {
-            // If Welcome.md was deleted concurrently, keep the workspace open cleanly.
-            openFile = null;
-          }
-        }
+        workspace = await this.mountWorkspace(
+          plan.target.path,
+          {
+            id: plan.target.id,
+            name: plan.target.name,
+            kind: plan.target.kind,
+          },
+          plan.openInitialFile,
+        );
+        openFile = workspace.openFile ?? null;
       } catch (err) {
         const detail = err instanceof Error ? err.message : String(err);
         notice = notice ?? `Could not open workspace "${plan.target.name}": ${detail}`;
@@ -493,6 +502,7 @@ export class AppController {
   private async mountWorkspace(
     folderPath: string,
     meta?: ActiveWorkspaceMeta,
+    restoreFilePath?: string | null,
   ): Promise<WorkspaceSnapshot> {
     // Validate the target root before tearing down any currently open workspace.
     const nextState = WorkspaceState.open(folderPath);
@@ -526,6 +536,11 @@ export class AppController {
       }
       if (!this.workspaceState?.activeFile) {
         this.clearAutoSaveTimer();
+        try {
+          this.persistActiveFile(null);
+        } catch {
+          // Best-effort sync when an externally deleted active file closes.
+        }
       }
       this.emit(IPC_CHANNELS.EVENT_TREE_UPDATED, event);
     });
@@ -584,6 +599,8 @@ export class AppController {
     this.workspaceState = nextState;
     this.activeWorkspaceMeta = meta ?? null;
 
+    const restoredFile = this.tryRestoreLastOpenFile(restoreFilePath ?? null);
+
     const tree = nextState.listTree();
     this.emit(IPC_CHANNELS.EVENT_TREE_UPDATED, tree);
     this.emit(IPC_CHANNELS.EVENT_PROPOSALS_UPDATED, []);
@@ -593,7 +610,34 @@ export class AppController {
       root: nextState.root,
       files: tree.files,
       folders: tree.folders,
+      ...(restoredFile ? { openFile: restoredFile } : {}),
     };
+  }
+
+  private tryRestoreLastOpenFile(relPath: string | null): OpenFileBuffer | null {
+    if (!relPath || !this.workspaceState) {
+      return null;
+    }
+    try {
+      const opened = this.workspaceState.openFile(relPath);
+      this.persistActiveFile(opened.path);
+      return opened;
+    } catch {
+      // Silently clear stale or invalid remembered paths and open the workspace empty.
+      try {
+        this.persistActiveFile(null);
+      } catch {
+        // Best-effort registry cleanup on missing-file fallback.
+      }
+      return null;
+    }
+  }
+
+  private persistActiveFile(relPath: string | null): void {
+    if (!this.registry || !this.activeWorkspaceMeta) {
+      return;
+    }
+    this.registry.setLastOpenFile(this.activeWorkspaceMeta.id, relPath);
   }
 
   private async teardownActiveWorkspace(): Promise<void> {
@@ -610,11 +654,13 @@ export class AppController {
     }
     const meta = this.activeWorkspaceMeta;
     const tree = this.workspaceState.listTree();
+    const activeFile = this.workspaceState.activeFile;
     return {
       ...(meta ? { id: meta.id, name: meta.name, kind: meta.kind } : {}),
       root: this.workspaceState.root,
       files: tree.files,
       folders: tree.folders,
+      ...(activeFile ? { openFile: activeFile } : {}),
     };
   }
 
@@ -651,6 +697,7 @@ export class AppController {
     if (opened.path !== previousPath || !opened.isDirty) {
       this.clearAutoSaveTimer();
     }
+    this.persistActiveFile(opened.path);
     return opened;
   }
 
@@ -661,6 +708,7 @@ export class AppController {
     }
     this.workspaceState.closeActiveFile(options);
     this.clearAutoSaveTimer();
+    this.persistActiveFile(null);
   }
 
   /** Updates the live unsaved text of the currently open file buffer. */
@@ -760,6 +808,7 @@ export class AppController {
 
     const tree = state.listTree();
     if (result.changed) {
+      this.persistActiveFile(result.buffer.path);
       this.emit(IPC_CHANNELS.EVENT_TREE_UPDATED, tree);
       if (result.migratedProposal) {
         this.pushProposalsUpdated();
@@ -805,6 +854,9 @@ export class AppController {
 
     const tree = state.listTree();
     if (result.changed) {
+      if (result.activeFile) {
+        this.persistActiveFile(result.activeFile.path);
+      }
       this.emit(IPC_CHANNELS.EVENT_TREE_UPDATED, tree);
       if (result.migratedProposal) {
         this.pushProposalsUpdated();
@@ -844,6 +896,7 @@ export class AppController {
       discardDirty: options?.discardDirty,
     });
     this.clearAutoSaveTimer();
+    this.persistActiveFile(created.path);
     const tree = state.listTree();
     this.emit(IPC_CHANNELS.EVENT_TREE_UPDATED, tree);
     return {
@@ -897,6 +950,9 @@ export class AppController {
 
     const tree = state.listTree();
     if (result.changed) {
+      if (result.activeFile) {
+        this.persistActiveFile(result.activeFile.path);
+      }
       this.emit(IPC_CHANNELS.EVENT_TREE_UPDATED, tree);
       if (result.migratedProposals.length > 0) {
         this.pushProposalsUpdated();
@@ -944,6 +1000,9 @@ export class AppController {
 
     const tree = state.listTree();
     if (result.changed) {
+      if (result.activeFile) {
+        this.persistActiveFile(result.activeFile.path);
+      }
       this.emit(IPC_CHANNELS.EVENT_TREE_UPDATED, tree);
       if (result.migratedProposal) {
         this.pushProposalsUpdated();
@@ -992,6 +1051,9 @@ export class AppController {
 
     const tree = state.listTree();
     if (result.changed) {
+      if (result.activeFile) {
+        this.persistActiveFile(result.activeFile.path);
+      }
       this.emit(IPC_CHANNELS.EVENT_TREE_UPDATED, tree);
       if (result.migratedProposals.length > 0) {
         this.pushProposalsUpdated();
@@ -1080,6 +1142,7 @@ export class AppController {
     const applied = state.applyDeleted(impact.path, kind, impact.canonicalPath);
     if (applied.closedActiveFile) {
       this.clearAutoSaveTimer();
+      this.persistActiveFile(null);
     }
     const tree = state.listTree();
     this.emit(IPC_CHANNELS.EVENT_TREE_UPDATED, tree);

@@ -136,6 +136,8 @@ export interface WorkspaceEntry {
   readonly kind: WorkspaceKind;
   readonly createdAt: string;
   readonly lastOpenedAt: string;
+  /** Forward-slash path relative to the workspace root of the last open file, or `null`. */
+  readonly lastOpenFile?: string | null;
 }
 
 /** Workspace entry augmented with live on-disk directory existence status. */

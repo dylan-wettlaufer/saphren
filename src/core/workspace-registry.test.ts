@@ -254,4 +254,74 @@ describe("WorkspaceRegistry", () => {
       expect.objectContaining({ code: "InvalidWorkspaceRoot" }),
     );
   });
+
+  it("persists lastOpenFile per workspace and returns it in bootstrap() for active and fallback workspaces", () => {
+    const { createRegistry } = setupEnv();
+    const registry = createRegistry();
+    const firstPlan = registry.bootstrap();
+    const personal = firstPlan.target!;
+    expect(personal.lastOpenFile).toBe(WELCOME_FILE_NAME);
+
+    registry.setLastOpenFile(personal.id, "notes/journal.md");
+    const { entry: work } = registry.createManagedWorkspace("Work");
+    registry.setLastOpenFile(work.id, "roadmap.md");
+
+    // Relaunch restores the active workspace's lastOpenFile.
+    const secondLaunch = createRegistry().bootstrap();
+    expect(secondLaunch.target?.id).toBe(work.id);
+    expect(secondLaunch.openInitialFile).toBe("roadmap.md");
+
+    // Clearing lastOpenFile persists null and relaunch opens with no initial file.
+    const thirdRegistry = createRegistry();
+    thirdRegistry.bootstrap();
+    thirdRegistry.setLastOpenFile(work.id, null);
+    const afterClear = createRegistry().bootstrap();
+    expect(afterClear.target?.id).toBe(work.id);
+    expect(afterClear.openInitialFile).toBeNull();
+
+    // Missing active workspace falls back to Personal with Personal's lastOpenFile.
+    fs.rmSync(work.path, { recursive: true, force: true });
+    const fallbackLaunch = createRegistry().bootstrap();
+    expect(fallbackLaunch.target?.id).toBe(personal.id);
+    expect(fallbackLaunch.openInitialFile).toBe("notes/journal.md");
+  });
+
+  it("parses legacy v1 workspaces.json entries without lastOpenFile and rejects malformed values", () => {
+    const { userDataDir, registryFilePath, defaultWorkspacesDir, createRegistry } = setupEnv();
+    const existingDir = path.join(defaultWorkspacesDir, "Legacy");
+    fs.mkdirSync(existingDir, { recursive: true });
+    fs.mkdirSync(userDataDir, { recursive: true });
+
+    const legacyPayload = {
+      version: WORKSPACE_REGISTRY_VERSION,
+      bootstrapped: true,
+      lastActiveId: "ws-legacy",
+      workspaces: [
+        {
+          id: "ws-legacy",
+          name: "Legacy",
+          path: existingDir,
+          kind: "managed",
+          createdAt: "2026-01-01T00:00:00.000Z",
+          lastOpenedAt: "2026-01-01T00:00:00.000Z",
+        },
+      ],
+    };
+    fs.writeFileSync(registryFilePath, JSON.stringify(legacyPayload, null, 2), "utf8");
+
+    const plan = createRegistry().bootstrap();
+    expect(plan.notice).toBeNull();
+    expect(plan.target?.id).toBe("ws-legacy");
+    expect(plan.openInitialFile).toBeNull();
+
+    // Malformed lastOpenFile triggers normal corruption recovery.
+    const corruptPayload = {
+      ...legacyPayload,
+      workspaces: [{ ...legacyPayload.workspaces[0], lastOpenFile: 123 }],
+    };
+    fs.writeFileSync(registryFilePath, JSON.stringify(corruptPayload, null, 2), "utf8");
+    const recovered = createRegistry().bootstrap();
+    expect(recovered.target).toBeNull();
+    expect(recovered.notice).toMatch(/workspaces\.json\.corrupt/);
+  });
 });

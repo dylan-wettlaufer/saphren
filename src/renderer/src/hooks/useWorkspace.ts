@@ -715,7 +715,7 @@ export function useWorkspace(): UseWorkspaceResult {
       setWorkspaceNotice(null);
       try {
         const snapshot = await window.saphren.workspace.switch(id);
-        applyWorkspaceSnapshot(snapshot);
+        applyWorkspaceSnapshot(snapshot, snapshot.openFile ?? null);
         const currentProposals = await window.saphren.proposals.list();
         setProposals(currentProposals);
       } catch (err) {
@@ -731,7 +731,7 @@ export function useWorkspace(): UseWorkspaceResult {
       setWorkspaceNotice(null);
       try {
         const snapshot = await window.saphren.workspace.openFolderPath(folderPath);
-        applyWorkspaceSnapshot(snapshot);
+        applyWorkspaceSnapshot(snapshot, snapshot.openFile ?? null);
         const currentProposals = await window.saphren.proposals.list();
         setProposals(currentProposals);
       } catch (err) {
@@ -767,7 +767,7 @@ export function useWorkspace(): UseWorkspaceResult {
         setDefaultWorkspacesDir(result.registry.defaultWorkspacesDir);
         setActiveWorkspaceId(result.registry.activeWorkspaceId);
         if (result.wasActive) {
-          applyWorkspaceSnapshot(result.activeWorkspace);
+          applyWorkspaceSnapshot(result.activeWorkspace, result.activeWorkspace?.openFile ?? null);
           if (result.activeWorkspace) {
             const currentProposals = await window.saphren.proposals.list();
             setProposals(currentProposals);

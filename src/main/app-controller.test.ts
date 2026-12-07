@@ -1552,4 +1552,161 @@ describe("AppController", () => {
     expect(sensitive.matches).toHaveLength(1);
     expect(sensitive.matches[0]?.path).toBe("notes.md");
   });
+
+  it("persists and restores last open file per workspace across relaunch, workspace switch, openFolderPath, and removeWorkspace fallback", async () => {
+    const base = createWorkspaceDir({});
+    const registryFilePath = path.join(base, "workspaces.json");
+    const defaultWorkspacesDir = path.join(base, "Saphren");
+    const externalFolder = createWorkspaceDir({
+      "ext-a.md": "# External A\n",
+      "ext-b.md": "# External B\n",
+    });
+
+    const createRegisteredController = () =>
+      createController({
+        registry: new WorkspaceRegistry({ registryFilePath, defaultWorkspacesDir }),
+      }).controller;
+
+    const controller1 = createRegisteredController();
+    const boot1 = await controller1.bootstrapWorkspace();
+    const personalId = boot1.workspace!.id!;
+    expect(boot1.openFile?.path).toBe(WELCOME_FILE_NAME);
+
+    // Create and open a second file in Personal.
+    fs.writeFileSync(path.join(boot1.workspace!.root, "journal.md"), "# Journal\n", "utf8");
+    controller1.openFile("journal.md");
+
+    // Open an external folder and select ext-b.md.
+    const extSnap = await controller1.openFolderPath(externalFolder);
+    const extId = extSnap.id!;
+    expect(extSnap.openFile).toBeUndefined();
+    controller1.openFile("ext-b.md");
+
+    // Switch back to Personal: restores journal.md.
+    const backToPersonal = await controller1.switchWorkspace(personalId);
+    expect(backToPersonal.openFile?.path).toBe("journal.md");
+    expect(controller1.getWorkspaceState()?.activeFile?.path).toBe("journal.md");
+
+    // Re-opening the already-registered external folder via openFolderPath restores ext-b.md.
+    const backToExt = await controller1.openFolderPath(externalFolder);
+    expect(backToExt.id).toBe(extId);
+    expect(backToExt.openFile?.path).toBe("ext-b.md");
+    expect(controller1.getWorkspaceState()?.activeFile?.path).toBe("ext-b.md");
+
+    // Simulate closing and reopening the app with a fresh AppController + WorkspaceRegistry.
+    await controller1.dispose();
+    const controller2 = createRegisteredController();
+    const boot2 = await controller2.bootstrapWorkspace();
+    expect(boot2.workspace?.id).toBe(extId);
+    expect(boot2.openFile?.path).toBe("ext-b.md");
+    expect(boot2.openFile?.content).toBe("# External B\n");
+    expect(controller2.getWorkspaceState()?.activeFile?.path).toBe("ext-b.md");
+
+    // Removing the active workspace falls back to Personal and restores journal.md.
+    const removal = await controller2.removeWorkspace(extId);
+    expect(removal.wasActive).toBe(true);
+    expect(removal.activeWorkspace?.id).toBe(personalId);
+    expect(removal.activeWorkspace?.openFile?.path).toBe("journal.md");
+    expect(controller2.getWorkspaceState()?.activeFile?.path).toBe("journal.md");
+  });
+
+  it("tracks last open file through create, rename, folder rename, and move, and clears on close or delete", async () => {
+    const base = createWorkspaceDir({});
+    const registryFilePath = path.join(base, "workspaces.json");
+    const defaultWorkspacesDir = path.join(base, "Saphren");
+
+    const createRegisteredController = () =>
+      createController({
+        registry: new WorkspaceRegistry({ registryFilePath, defaultWorkspacesDir }),
+        trashItem: async (targetPath) => {
+          fs.rmSync(targetPath, { recursive: true, force: true });
+        },
+      }).controller;
+
+    const controller1 = createRegisteredController();
+    const boot1 = await controller1.bootstrapWorkspace();
+    const personalId = boot1.workspace!.id!;
+
+    // Creating a file remembers it.
+    const created = controller1.createFile();
+    expect(created.path).toBe("Untitled.md");
+
+    // Renaming the active file updates lastOpenFile.
+    const renamed = controller1.renameFile("draft.md");
+    expect(renamed.buffer.path).toBe("draft.md");
+
+    // Moving the active file into a folder updates lastOpenFile.
+    const folder = controller1.createFolder();
+    const moved = controller1.moveFile("draft.md", folder.path);
+    expect(moved.newPath).toBe(`${folder.path}/draft.md`);
+
+    // Renaming the parent folder updates lastOpenFile.
+    const renamedFolder = controller1.renameFolder(folder.path, "Notes");
+    expect(renamedFolder.activeFile?.path).toBe("Notes/draft.md");
+
+    // Moving the parent folder into another folder updates lastOpenFile.
+    const archive = controller1.createFolder();
+    const movedFolder = controller1.moveFolder("Notes", archive.path);
+    expect(movedFolder.activeFile?.path).toBe(`${archive.path}/Notes/draft.md`);
+
+    // Relaunch restores the moved path.
+    await controller1.dispose();
+    const controller2 = createRegisteredController();
+    const boot2 = await controller2.bootstrapWorkspace();
+    expect(boot2.workspace?.id).toBe(personalId);
+    expect(boot2.openFile?.path).toBe(`${archive.path}/Notes/draft.md`);
+
+    // Explicitly closing the active file clears lastOpenFile so relaunch opens empty.
+    controller2.closeFile();
+    await controller2.dispose();
+    const controller3 = createRegisteredController();
+    const boot3 = await controller3.bootstrapWorkspace();
+    expect(boot3.openFile).toBeNull();
+    expect(controller3.getWorkspaceState()?.activeFile).toBeNull();
+
+    // Deleting the active file clears lastOpenFile so relaunch opens empty.
+    controller3.openFile(`${archive.path}/Notes/draft.md`);
+    const deleted = await controller3.deleteEntry(`${archive.path}/Notes/draft.md`, "file");
+    expect(deleted.status).toBe("deleted");
+    await controller3.dispose();
+    const controller4 = createRegisteredController();
+    const boot4 = await controller4.bootstrapWorkspace();
+    expect(boot4.openFile).toBeNull();
+  });
+
+  it("silently opens empty workspace and clears stale lastOpenFile when the remembered file was deleted externally", async () => {
+    const base = createWorkspaceDir({});
+    const registryFilePath = path.join(base, "workspaces.json");
+    const defaultWorkspacesDir = path.join(base, "Saphren");
+
+    const createRegisteredController = () =>
+      createController({
+        registry: new WorkspaceRegistry({ registryFilePath, defaultWorkspacesDir }),
+      }).controller;
+
+    const controller1 = createRegisteredController();
+    const boot1 = await controller1.bootstrapWorkspace();
+    const personalId = boot1.workspace!.id!;
+    const tempFilePath = path.join(boot1.workspace!.root, "ephemeral.md");
+    fs.writeFileSync(tempFilePath, "# Ephemeral\n", "utf8");
+    controller1.openFile("ephemeral.md");
+    await controller1.dispose();
+
+    // Delete the remembered file outside Saphren before reopening.
+    fs.rmSync(tempFilePath);
+
+    const controller2 = createRegisteredController();
+    const boot2 = await controller2.bootstrapWorkspace();
+    expect(boot2.workspace?.id).toBe(personalId);
+    expect(boot2.openFile).toBeNull();
+    expect(boot2.notice).toBeNull();
+    expect(controller2.getWorkspaceState()?.activeFile).toBeNull();
+
+    // Verify stale lastOpenFile was cleared in workspaces.json.
+    const persisted = JSON.parse(fs.readFileSync(registryFilePath, "utf8")) as {
+      workspaces: Array<{ id: string; lastOpenFile?: string | null }>;
+    };
+    const personalEntry = persisted.workspaces.find((w) => w.id === personalId);
+    expect(personalEntry?.lastOpenFile).toBeNull();
+  });
 });
