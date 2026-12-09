@@ -4,7 +4,6 @@ import {
   ExternalConflictBanner,
   StaleProposalConflictBanner,
 } from "./components/ConflictBanner";
-import { ConnectAgentModal } from "./components/ConnectAgentModal";
 import { DeleteConfirmDialog } from "./components/DeleteConfirmDialog";
 import { DiffView } from "./components/DiffView";
 import { EmptyWorkspace } from "./components/EmptyWorkspace";
@@ -12,6 +11,7 @@ import { MarkdownEditor } from "./components/MarkdownEditor";
 import { NewWorkspaceModal } from "./components/NewWorkspaceModal";
 import { ProposalBanner } from "./components/ProposalBanner";
 import { QuickSwitcherModal } from "./components/QuickSwitcherModal";
+import { SettingsModal } from "./components/SettingsModal";
 import { Sidebar } from "./components/Sidebar";
 import { StatusBar } from "./components/StatusBar";
 import { Titlebar } from "./components/Titlebar";
@@ -45,7 +45,7 @@ export default function App() {
   const [selectedFolderPath, setSelectedFolderPath] = useState<string | null>(null);
   const [newWorkspaceModalOpen, setNewWorkspaceModalOpen] = useState(false);
   const [quickSwitcherOpen, setQuickSwitcherOpen] = useState(false);
-  const [connectAgentModalOpen, setConnectAgentModalOpen] = useState(false);
+  const [settingsModalOpen, setSettingsModalOpen] = useState(false);
   const [dismissedMcpError, setDismissedMcpError] = useState<typeof workspace.mcpStatus.error>(null);
   const [editorMode, setEditorMode] = useState<EditorMode>(loadInitialEditorMode);
   const sidebarResize = useSidebarWidth(
@@ -94,12 +94,7 @@ export default function App() {
 
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (
-        unsavedSwitchGuard ||
-        deleteConfirmGuard ||
-        newWorkspaceModalOpen ||
-        connectAgentModalOpen
-      ) {
+      if (unsavedSwitchGuard || deleteConfirmGuard || newWorkspaceModalOpen) {
         return;
       }
       const mod = event.metaKey || event.ctrlKey;
@@ -111,6 +106,17 @@ export default function App() {
       const isPrimaryMod = isMacPlatform()
         ? event.metaKey && !event.ctrlKey
         : event.ctrlKey && !event.metaKey;
+
+      if (event.key === "," && isPrimaryMod && !event.shiftKey) {
+        event.preventDefault();
+        setQuickSwitcherOpen(false);
+        setSettingsModalOpen((prev) => !prev);
+        return;
+      }
+
+      if (settingsModalOpen) {
+        return;
+      }
 
       if (key === "p" && isPrimaryMod && !event.shiftKey) {
         event.preventDefault();
@@ -204,7 +210,7 @@ export default function App() {
     deleteConfirmGuard,
     newWorkspaceModalOpen,
     quickSwitcherOpen,
-    connectAgentModalOpen,
+    settingsModalOpen,
     proposalBusy,
     openFolder,
     createFile,
@@ -290,8 +296,7 @@ export default function App() {
             proposalsByPath={workspace.proposalsByPath}
             staleConflicts={workspace.staleConflicts}
             sidebarResize={sidebarResize}
-            mcpStatus={workspace.mcpStatus}
-            onOpenConnectAgent={() => setConnectAgentModalOpen(true)}
+            onOpenSettings={() => setSettingsModalOpen(true)}
             onSelectFile={(path) => void workspace.selectFile(path)}
             onSelectProposal={(id) => void workspace.selectProposal(id)}
             onSelectSearchMatch={(relPath, line, range) =>
@@ -315,7 +320,8 @@ export default function App() {
           />
         )}
 
-        <main className="flex min-h-0 min-w-0 grow flex-col bg-surface">
+        <div className="flex min-h-0 min-w-0 grow flex-col bg-surface">
+          <main className="flex min-h-0 min-w-0 grow flex-col bg-surface">
           {workspace.mcpStatus.error && workspace.mcpStatus.error !== dismissedMcpError && (
             <div
               role="status"
@@ -626,23 +632,22 @@ export default function App() {
               )}
             </div>
           )}
-        </main>
-      </div>
+          </main>
 
-      <StatusBar
-        mcpStatus={workspace.mcpStatus}
-        openFile={workspace.openFile}
-        saveError={workspace.activeSaveError}
-        hasActiveProposal={workspace.activeProposal !== null}
-        activeProposalKind={workspace.activeProposal?.kind ?? null}
-        isReviewingCreation={activeStructuralProposal !== null}
-        proposalViewMode={workspace.proposalViewMode}
-        hasActiveStaleConflict={workspace.activeStaleConflict !== null}
-        editorMode={editorMode}
-        cursor={cursor}
-        onOpenConnectAgent={() => setConnectAgentModalOpen(true)}
-        onToggleEditorMode={toggleEditorMode}
-      />
+          <StatusBar
+            openFile={workspace.openFile}
+            saveError={workspace.activeSaveError}
+            hasActiveProposal={workspace.activeProposal !== null}
+            activeProposalKind={workspace.activeProposal?.kind ?? null}
+            isReviewingCreation={activeStructuralProposal !== null}
+            proposalViewMode={workspace.proposalViewMode}
+            hasActiveStaleConflict={workspace.activeStaleConflict !== null}
+            editorMode={editorMode}
+            cursor={cursor}
+            onToggleEditorMode={toggleEditorMode}
+          />
+        </div>
+      </div>
 
       {quickSwitcherOpen && workspace.workspaceRoot && (
         <QuickSwitcherModal
@@ -659,8 +664,8 @@ export default function App() {
         />
       )}
 
-      {connectAgentModalOpen && (
-        <ConnectAgentModal
+      {settingsModalOpen && (
+        <SettingsModal
           mcpStatus={workspace.mcpStatus}
           mcpBusy={workspace.mcpBusy}
           mcpAgents={workspace.mcpAgents}
@@ -672,7 +677,7 @@ export default function App() {
           onRegenerateMcpToken={workspace.regenerateMcpToken}
           onRefreshAgents={workspace.refreshMcpAgents}
           onInstallAgent={workspace.installMcpAgent}
-          onClose={() => setConnectAgentModalOpen(false)}
+          onClose={() => setSettingsModalOpen(false)}
         />
       )}
 

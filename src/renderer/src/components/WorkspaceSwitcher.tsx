@@ -216,7 +216,7 @@ export function WorkspaceSwitcher({
     });
 
   return (
-    <div ref={containerRef} className="relative border-t border-border-subtle px-1.5 py-1">
+    <div ref={containerRef} className="min-w-0 grow">
       {open && (
         <div
           role="menu"
@@ -275,7 +275,7 @@ export function WorkspaceSwitcher({
         aria-expanded={open}
         aria-haspopup="menu"
         title={workspaceRoot ?? "Open or create workspace"}
-        className="flex h-6.5 w-full items-center gap-1.5 rounded-[5px] px-2 text-left transition-colors duration-150 hover:bg-surface-sidebar-hover"
+        className="flex h-7.5 w-full items-center gap-1.5 rounded-[5px] px-2 text-left transition-colors duration-150 hover:bg-surface-sidebar-hover"
       >
         <svg
           width="12"
@@ -294,7 +294,7 @@ export function WorkspaceSwitcher({
             strokeLinejoin="round"
           />
         </svg>
-        <span className="min-w-0 grow truncate text-[13px]/4 font-medium text-text-primary">
+        <span className="min-w-0 grow truncate text-xs/4 font-medium text-text-primary">
           {displayName}
         </span>
       </button>
