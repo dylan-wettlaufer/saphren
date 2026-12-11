@@ -1,10 +1,6 @@
 import type {
-  AcceptAllProposalsResult,
-  AcceptedProposalResult,
-  AcceptProposalOptions,
-  AcceptProposalResult,
+  AgentEditAppliedEvent,
   CloseActiveFileOptions,
-  ConflictedProposalResult,
   ConflictedRevertHistoryResult,
   DeleteEntryKind,
   DiffLine,
@@ -14,13 +10,10 @@ import type {
   McpInstallableAgentId,
   OpenFileBuffer,
   OpenFileOptions,
-  PendingChange,
   ProposalActor,
-  ProposalConflictReason,
   ProposalHistoryEntry,
   ProposalHistoryKind,
   ProposalHistorySummary,
-  ProposalKind,
   ProposalSource,
   RevertProposalHistoryOptions,
   RevertProposalHistoryResult,
@@ -36,12 +29,8 @@ import type {
 } from "./workspace-types";
 
 export type {
-  AcceptAllProposalsResult,
-  AcceptedProposalResult,
-  AcceptProposalOptions,
-  AcceptProposalResult,
+  AgentEditAppliedEvent,
   CloseActiveFileOptions,
-  ConflictedProposalResult,
   ConflictedRevertHistoryResult,
   DeleteEntryKind,
   DiffLine,
@@ -51,13 +40,10 @@ export type {
   McpInstallableAgentId,
   OpenFileBuffer,
   OpenFileOptions,
-  PendingChange,
   ProposalActor,
-  ProposalConflictReason,
   ProposalHistoryEntry,
   ProposalHistoryKind,
   ProposalHistorySummary,
-  ProposalKind,
   ProposalSource,
   RevertProposalHistoryOptions,
   RevertProposalHistoryResult,
@@ -101,11 +87,6 @@ export const IPC_CHANNELS = {
   ENTRY_DELETE: "entry:delete",
   ENTRY_SHOW_CONTEXT_MENU: "entry:show-context-menu",
 
-  PROPOSALS_LIST: "proposals:list",
-  PROPOSALS_ACCEPT: "proposals:accept",
-  PROPOSALS_REJECT: "proposals:reject",
-  PROPOSALS_ACCEPT_ALL: "proposals:accept-all",
-
   HISTORY_LIST: "proposal-history:list",
   HISTORY_GET: "proposal-history:get",
   HISTORY_REVERT: "proposal-history:revert",
@@ -126,7 +107,7 @@ export const IPC_CHANNELS = {
   EVENT_FILE_AUTO_SAVE_ERROR: "file:auto-save-error",
   EVENT_FILE_RELOADED: "file:reloaded",
   EVENT_EXTERNAL_CONFLICT: "file:external-conflict",
-  EVENT_PROPOSALS_UPDATED: "proposals:updated",
+  EVENT_AGENT_EDIT_APPLIED: "agent:edit-applied",
   EVENT_PROPOSAL_HISTORY_UPDATED: "proposal-history:updated",
   EVENT_MCP_STATUS_CHANGED: "mcp:status-changed",
 } as const;
@@ -172,7 +153,6 @@ export interface RenameFileResult {
   readonly buffer: OpenFileBuffer;
   readonly files: readonly string[];
   readonly folders: readonly string[];
-  readonly migratedProposal: PendingChange | null;
 }
 
 /** Outcome returned by `file.renameAtPath` (renaming any file in the sidebar). */
@@ -182,7 +162,6 @@ export interface RenameFileAtPathResult {
   readonly activeFile: OpenFileBuffer | null;
   readonly files: readonly string[];
   readonly folders: readonly string[];
-  readonly migratedProposal: PendingChange | null;
   readonly changed: boolean;
 }
 
@@ -216,7 +195,6 @@ export interface RenameFolderResult {
   readonly activeFile: OpenFileBuffer | null;
   readonly files: readonly string[];
   readonly folders: readonly string[];
-  readonly migratedProposals: readonly PendingChange[];
 }
 
 /** Outcome returned by `file.move`. */
@@ -226,7 +204,6 @@ export interface MoveFileResult {
   readonly activeFile: OpenFileBuffer | null;
   readonly files: readonly string[];
   readonly folders: readonly string[];
-  readonly migratedProposal: PendingChange | null;
   readonly changed: boolean;
 }
 
@@ -237,7 +214,6 @@ export interface MoveFolderResult {
   readonly activeFile: OpenFileBuffer | null;
   readonly files: readonly string[];
   readonly folders: readonly string[];
-  readonly migratedProposals: readonly PendingChange[];
   readonly changed: boolean;
 }
 
@@ -251,13 +227,12 @@ export interface DeleteImpactView {
   readonly affectsActiveFile: boolean;
   readonly activeFilePath: string | null;
   readonly hasUnsavedChanges: boolean;
-  readonly affectedProposals: readonly PendingChange[];
 }
 
 /** Options controlling `entry.delete`. */
 export interface DeleteEntryOptions {
-  /** When `true`, proceeds even when the target has unsaved edits or pending proposals. */
-  allowDirtyOrProposals?: boolean;
+  /** When `true`, proceeds even when the target has unsaved edits. */
+  allowDirty?: boolean;
 }
 
 /** Discriminated outcome returned by `entry.delete`. */
@@ -271,7 +246,6 @@ export type DeleteEntryResult =
       readonly deletedPath: string;
       readonly kind: DeleteEntryKind;
       readonly closedActiveFile: boolean;
-      readonly droppedProposalIds: readonly string[];
       readonly files: readonly string[];
       readonly folders: readonly string[];
     };
@@ -326,7 +300,7 @@ export interface IpcEventPayloadMap {
   readonly [IPC_CHANNELS.EVENT_FILE_AUTO_SAVE_ERROR]: FileAutoSaveErrorEvent;
   readonly [IPC_CHANNELS.EVENT_FILE_RELOADED]: OpenFileBuffer;
   readonly [IPC_CHANNELS.EVENT_EXTERNAL_CONFLICT]: OpenFileBuffer;
-  readonly [IPC_CHANNELS.EVENT_PROPOSALS_UPDATED]: readonly PendingChange[];
+  readonly [IPC_CHANNELS.EVENT_AGENT_EDIT_APPLIED]: AgentEditAppliedEvent;
   readonly [IPC_CHANNELS.EVENT_PROPOSAL_HISTORY_UPDATED]: readonly ProposalHistorySummary[];
   readonly [IPC_CHANNELS.EVENT_MCP_STATUS_CHANGED]: McpStatus;
 }
@@ -378,12 +352,6 @@ export interface SaphrenApi {
       kind: DeleteEntryKind,
     ) => Promise<TreeContextMenuAction | null>;
   };
-  proposals: {
-    list: () => Promise<PendingChange[]>;
-    accept: (id: string, options?: AcceptProposalOptions) => Promise<AcceptProposalResult>;
-    reject: (id: string) => Promise<void>;
-    acceptAll: () => Promise<AcceptAllProposalsResult>;
-  };
   history: {
     list: (options?: ListProposalHistoryOptions) => Promise<ProposalHistorySummary[]>;
     get: (id: string) => Promise<ProposalHistoryEntry | null>;
@@ -410,7 +378,7 @@ export interface SaphrenApi {
   onFileAutoSaveError: (listener: (error: FileAutoSaveErrorEvent) => void) => Unsubscribe;
   onFileReloaded: (listener: (buffer: OpenFileBuffer) => void) => Unsubscribe;
   onExternalConflict: (listener: (buffer: OpenFileBuffer) => void) => Unsubscribe;
-  onProposalsUpdated: (listener: (proposals: PendingChange[]) => void) => Unsubscribe;
+  onAgentEditApplied: (listener: (event: AgentEditAppliedEvent) => void) => Unsubscribe;
   onProposalHistoryUpdated: (listener: (entries: ProposalHistorySummary[]) => void) => Unsubscribe;
   onMcpStatusChanged: (listener: (status: McpStatus) => void) => Unsubscribe;
 }
