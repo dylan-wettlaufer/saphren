@@ -100,6 +100,7 @@ export const IPC_CHANNELS = {
   MCP_INSTALL_AGENT: "mcp:install-agent",
 
   SHELL_OPEN_EXTERNAL: "shell:open-external",
+  THEME_SET_SOURCE: "theme:set-source",
 
   EVENT_TREE_UPDATED: "workspace:tree-updated",
   EVENT_WORKSPACES_UPDATED: "workspace:list-updated",
@@ -311,6 +312,9 @@ export type IpcEventChannel = keyof IpcEventPayloadMap;
 /** Cleanup callback returned by event subscription helpers. */
 export type Unsubscribe = () => void;
 
+/** User-selectable application appearance mode. */
+export type ThemeSource = "light" | "dark" | "system";
+
 /** Typed API exposed to the renderer on `window.saphren`. */
 export interface SaphrenApi {
   workspace: {
@@ -371,6 +375,9 @@ export interface SaphrenApi {
   };
   shell: {
     openExternal: (url: string) => Promise<boolean>;
+  };
+  theme: {
+    setSource: (source: ThemeSource) => Promise<void>;
   };
   onTreeUpdated: (listener: (event: TreeUpdatedEvent) => void) => Unsubscribe;
   onWorkspacesUpdated: (listener: (snapshot: WorkspaceRegistrySnapshot) => void) => Unsubscribe;

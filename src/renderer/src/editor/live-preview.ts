@@ -210,7 +210,7 @@ function buildLivePreviewDecorations(view: EditorView): DecorationSet {
           addLineClass(lineClasses, line.from, "cm-lp-heading");
           addLineClass(lineClasses, line.from, `cm-lp-h${headingLevel}`);
 
-          const activeLine = selectionIntersectsLine(state, from);
+          const activeLine = view.hasFocus && selectionIntersectsLine(state, from);
           const headerMarks = findDirectChildren(node, "HeaderMark");
 
           for (const mark of headerMarks) {
@@ -511,6 +511,7 @@ export function createLivePreviewExtension(options: LivePreviewOptions = {}): Ex
         if (
           update.docChanged ||
           update.selectionSet ||
+          update.focusChanged ||
           update.viewportChanged ||
           syntaxTree(update.startState) !== syntaxTree(update.state)
         ) {

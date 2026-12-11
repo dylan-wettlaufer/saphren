@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { WorkspaceListItem } from "@shared/ipc";
 import { formatWorkspaceRoot, isMacPlatform } from "../utils/file-tree";
+import { ChevronDownSvg } from "./Icons";
 
 interface WorkspaceSwitcherProps {
   workspaceRoot: string | null;
@@ -216,12 +217,26 @@ export function WorkspaceSwitcher({
     });
 
   return (
-    <div ref={containerRef} className="min-w-0 grow">
+    <div ref={containerRef} className="relative min-w-0">
+      <button
+        type="button"
+        onClick={handleToggle}
+        aria-expanded={open}
+        aria-haspopup="menu"
+        title={workspaceRoot ?? "Open or create workspace"}
+        className="inline-flex max-w-full items-center gap-1.5 rounded-[6px] px-2 py-[5px] text-left transition-colors duration-150 hover:bg-surface-sidebar-hover"
+      >
+        <span className="min-w-0 truncate text-[14px]/[18px] font-semibold tracking-[-0.01em] text-text-primary">
+          {displayName}
+        </span>
+        <ChevronDownSvg size={13} strokeWidth={2} className="shrink-0 text-text-muted" />
+      </button>
+
       {open && (
         <div
           role="menu"
           aria-label="Workspaces"
-          className="absolute right-1.5 bottom-full left-1.5 z-30 mb-1 flex max-h-[65vh] flex-col overflow-hidden rounded-lg border border-border-control bg-surface-elevated p-1 shadow-2xl"
+          className="absolute top-full right-0 left-0 z-30 mt-1 flex max-h-[65vh] flex-col overflow-hidden rounded-lg border border-border-control bg-surface-elevated p-1 shadow-xl"
         >
           <div className="flex min-h-0 flex-col gap-px overflow-y-auto">
             {managedWorkspaces.length === 0 && localFolders.length === 0 ? (
@@ -247,7 +262,7 @@ export function WorkspaceSwitcher({
                 setOpen(false);
                 onNewWorkspace();
               }}
-              className="flex h-6.5 items-center gap-2 rounded-[5px] px-2 text-left text-[13px]/4 text-text-body transition-colors duration-150 hover:bg-surface-sidebar-hover hover:text-text-primary"
+              className="flex h-7 items-center gap-2 rounded-[5px] px-2 text-left text-[13px]/4 text-text-body transition-colors duration-150 hover:bg-surface-sidebar-hover hover:text-text-primary"
             >
               <span className="size-3.5 shrink-0" aria-hidden="true" />
               <span className="grow">New workspace…</span>
@@ -259,7 +274,7 @@ export function WorkspaceSwitcher({
                 setOpen(false);
                 onOpenFolder();
               }}
-              className="flex h-6.5 items-center gap-2 rounded-[5px] px-2 text-left text-[13px]/4 text-text-body transition-colors duration-150 hover:bg-surface-sidebar-hover hover:text-text-primary"
+              className="flex h-7 items-center gap-2 rounded-[5px] px-2 text-left text-[13px]/4 text-text-body transition-colors duration-150 hover:bg-surface-sidebar-hover hover:text-text-primary"
             >
               <span className="size-3.5 shrink-0" aria-hidden="true" />
               <span className="grow">Open folder…</span>
@@ -268,36 +283,6 @@ export function WorkspaceSwitcher({
           </div>
         </div>
       )}
-
-      <button
-        type="button"
-        onClick={handleToggle}
-        aria-expanded={open}
-        aria-haspopup="menu"
-        title={workspaceRoot ?? "Open or create workspace"}
-        className="flex h-7.5 w-full items-center gap-1.5 rounded-[5px] px-2 text-left transition-colors duration-150 hover:bg-surface-sidebar-hover"
-      >
-        <svg
-          width="12"
-          height="12"
-          viewBox="0 0 16 16"
-          fill="none"
-          xmlns="http://www.w3.org/2000/svg"
-          className="shrink-0 text-text-muted"
-          aria-hidden="true"
-        >
-          <path
-            d="M5 6l3-3 3 3M5 10l3 3 3-3"
-            stroke="currentColor"
-            strokeWidth="1.5"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-          />
-        </svg>
-        <span className="min-w-0 grow truncate text-xs/4 font-medium text-text-primary">
-          {displayName}
-        </span>
-      </button>
     </div>
   );
 }

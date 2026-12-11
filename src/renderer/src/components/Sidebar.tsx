@@ -1,14 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import FolderPlusIcon from "@hugeicons/core-free-icons/FolderPlusIcon";
-import PencilEdit02Icon from "@hugeicons/core-free-icons/PencilEdit02Icon";
-import Settings02Icon from "@hugeicons/core-free-icons/Settings02Icon";
-import { HugeiconsIcon } from "@hugeicons/react";
-import type {
-  DeleteEntryKind,
-  ProposalHistorySummary,
-  WorkspaceListItem,
-  WorkspaceSearchMatchRange,
-} from "@shared/ipc";
+import type { DeleteEntryKind, WorkspaceListItem } from "@shared/ipc";
 import { splitRelativePath } from "@shared/quick-switcher";
 import type { SidebarResizeState } from "../hooks/useSidebarWidth";
 import type {
@@ -16,10 +7,23 @@ import type {
   RenameFileOutcome,
   RenameFolderOutcome,
 } from "../hooks/useWorkspace";
-import type { FileTreeNode, SidebarMode } from "../types";
-import { buildFileTree, getAncestorFolderPaths, isMacPlatform } from "../utils/file-tree";
-import { ProposalHistoryPanel } from "./ProposalHistoryPanel";
-import { WorkspaceSearchPanel } from "./WorkspaceSearchPanel";
+import type { FileTreeNode } from "../types";
+import {
+  buildFileTree,
+  getAncestorFolderPaths,
+  isMacPlatform,
+  stripMdExtension,
+} from "../utils/file-tree";
+import {
+  ChevronDownSvg,
+  ChevronRightSvg,
+  FileDocSvg,
+  FolderClosedSvg,
+  FolderOpenSvg,
+  FolderPlusSvg,
+  SettingsGearSvg,
+  SidebarToggleSvg,
+} from "./Icons";
 import { WorkspaceSwitcher } from "./WorkspaceSwitcher";
 
 const TREE_ITEM_MIME = "application/x-saphren-tree-item";
@@ -42,21 +46,12 @@ interface SidebarProps {
   workspaces: readonly WorkspaceListItem[];
   files: readonly string[];
   folders: readonly string[];
-  proposalHistory: readonly ProposalHistorySummary[];
-  selectedHistoryId: string | null;
-  revertingHistoryId: string | null;
   activePath: string | null;
-  activeContentHash: string | null;
   selectedFolderPath: string | null;
-  sidebarMode: SidebarMode;
-  searchFocusRequestId: number;
   sidebarResize: SidebarResizeState;
+  onToggleSidebar: () => void;
   onOpenSettings: () => void;
   onSelectFile: (relPath: string) => void;
-  onSelectHistoryEntry: (id: string) => void;
-  onRevertHistoryEntry: (id: string) => void;
-  onClearProposalHistory: () => Promise<void>;
-  onSelectSearchMatch: (relPath: string, line: number, range?: WorkspaceSearchMatchRange) => void;
   onSelectFolder: (folderPath: string | null) => void;
   onCreateFile: (parentDir?: string) => Promise<string | null>;
   onCreateFolder: (parentDir?: string) => Promise<string | null>;
@@ -144,21 +139,12 @@ export function Sidebar({
   workspaces,
   files,
   folders,
-  proposalHistory,
-  selectedHistoryId,
-  revertingHistoryId,
   activePath,
-  activeContentHash,
   selectedFolderPath,
-  sidebarMode,
-  searchFocusRequestId,
   sidebarResize,
+  onToggleSidebar,
   onOpenSettings,
   onSelectFile,
-  onSelectHistoryEntry,
-  onRevertHistoryEntry,
-  onClearProposalHistory,
-  onSelectSearchMatch,
   onSelectFolder,
   onCreateFile,
   onCreateFolder,
@@ -189,8 +175,6 @@ export function Sidebar({
   const [contextMenuTargetPath, setContextMenuTargetPath] = useState<string | null>(null);
   const [draggedItem, setDraggedItem] = useState<DraggedTreeItem | null>(null);
   const [dropTargetDir, setDropTargetDir] = useState<string | null>(null);
-  const [searchQuery, setSearchQuery] = useState("");
-  const [searchCaseSensitive, setSearchCaseSensitive] = useState(false);
 
   const renameInputRef = useRef<HTMLInputElement | null>(null);
   const committingRenameRef = useRef(false);
@@ -418,10 +402,6 @@ export function Sidebar({
     }
   };
 
-  const handleCreateFileClick = async () => {
-    await handleCreateFileInDir(selectedFolderPath ?? undefined);
-  };
-
   const handleCreateFolderClick = async () => {
     await handleCreateFolderInDir(selectedFolderPath ?? undefined);
   };
@@ -615,33 +595,20 @@ export function Sidebar({
         const isContextTarget = contextMenuTargetPath === node.path;
         const isDraggingSelf = draggedItem?.kind === "folder" && draggedItem.path === node.path;
         const isDropTarget = dropTargetDir === node.path;
-        const paddingLeft = 8 + depth * 12;
+        const paddingLeft = 8 + depth * 18;
 
         return (
-          <div key={node.path} className="flex flex-col gap-px">
+          <div key={node.path} className="flex flex-col gap-0.5">
             {isRenaming ? (
               <div className="flex flex-col">
                 <div
                   style={{ paddingLeft }}
-                  className={`flex h-7 shrink-0 items-center gap-1.5 rounded-[5px] bg-surface-selected pr-2 ring-1 ${
+                  className={`flex h-[30px] shrink-0 items-center gap-2 rounded-[7px] bg-surface-selected pr-2 ring-1 ${
                     renameError ? "ring-danger-border" : "ring-border-control-hover"
                   }`}
                 >
-                  <span className="flex w-3 shrink-0 justify-center text-text-muted">
-                    <svg
-                      width="10"
-                      height="10"
-                      viewBox="0 0 16 16"
-                      fill="none"
-                      xmlns="http://www.w3.org/2000/svg"
-                      aria-hidden="true"
-                    >
-                      {isExpanded ? (
-                        <path d="M4 6l4 4 4-4" stroke="currentColor" strokeWidth="1.8" />
-                      ) : (
-                        <path d="M6 4l4 4-4 4" stroke="currentColor" strokeWidth="1.8" />
-                      )}
-                    </svg>
+                  <span className="flex size-4 shrink-0 items-center justify-center text-text-muted">
+                    {isExpanded ? <FolderOpenSvg size={15} /> : <FolderClosedSvg size={15} />}
                   </span>
                   <input
                     ref={renameInputRef}
@@ -678,13 +645,13 @@ export function Sidebar({
                       }
                       void commitEntryRename({ revertIfBlank: true });
                     }}
-                    className="min-w-0 grow bg-transparent text-[13px]/4 text-text-primary focus:outline-none"
+                    className="min-w-0 grow bg-transparent text-[13px]/[18px] text-text-primary focus:outline-none"
                   />
                 </div>
                 {renameError && (
                   <p
                     role="alert"
-                    style={{ paddingLeft: paddingLeft + 18 }}
+                    style={{ paddingLeft: paddingLeft + 24 }}
                     className="py-1 pr-2 text-[11px]/3.5 text-danger-text"
                   >
                     {renameError}
@@ -709,31 +676,27 @@ export function Sidebar({
                 style={{ paddingLeft }}
                 className={`${
                   isDropTarget
-                    ? "flex h-7 shrink-0 items-center gap-1.5 rounded-[5px] bg-accent/15 pr-2 text-left text-[13px]/4 font-medium text-text-primary ring-1 ring-inset ring-accent/70"
+                    ? "flex h-[30px] shrink-0 items-center justify-between gap-2 rounded-[7px] bg-accent/15 pr-2 text-left text-[13px]/[18px] font-medium text-text-primary ring-1 ring-inset ring-accent/70"
                     : isContextTarget
-                      ? "flex h-7 shrink-0 items-center gap-1.5 rounded-[5px] bg-surface-selected pr-2 text-left text-[13px]/4 font-medium text-text-primary ring-1 ring-inset ring-border-control-hover"
+                      ? "flex h-[30px] shrink-0 items-center justify-between gap-2 rounded-[7px] bg-surface-selected pr-2 text-left text-[13px]/[18px] font-medium text-text-primary ring-1 ring-inset ring-border-control-hover"
                       : isSelected
-                        ? "flex h-7 shrink-0 items-center gap-1.5 rounded-[5px] bg-surface-selected pr-2 text-left text-[13px]/4 font-medium text-text-primary"
-                        : "flex h-7 shrink-0 items-center gap-1.5 rounded-[5px] pr-2 text-left text-[13px]/4 text-text-secondary transition-colors duration-150 hover:bg-surface-sidebar-hover hover:text-text-primary"
+                        ? "flex h-[30px] shrink-0 items-center justify-between gap-2 rounded-[7px] bg-surface-selected pr-2 text-left text-[13px]/[18px] font-medium text-text-primary"
+                        : "flex h-[30px] shrink-0 items-center justify-between gap-2 rounded-[7px] pr-2 text-left text-[13px]/[18px] text-text-secondary transition-colors duration-150 hover:bg-surface-sidebar-hover hover:text-text-primary"
                 }${isDraggingSelf ? " opacity-45" : ""}`}
               >
-                <span className="flex w-3 shrink-0 justify-center text-text-muted">
-                  <svg
-                    width="10"
-                    height="10"
-                    viewBox="0 0 16 16"
-                    fill="none"
-                    xmlns="http://www.w3.org/2000/svg"
-                    aria-hidden="true"
-                  >
-                    {isExpanded ? (
-                      <path d="M4 6l4 4 4-4" stroke="currentColor" strokeWidth="1.8" />
-                    ) : (
-                      <path d="M6 4l4 4-4 4" stroke="currentColor" strokeWidth="1.8" />
-                    )}
-                  </svg>
+                <span className="flex min-w-0 grow items-center gap-2">
+                  <span className="flex size-4 shrink-0 items-center justify-center text-text-muted">
+                    {isExpanded ? <FolderOpenSvg size={15} /> : <FolderClosedSvg size={15} />}
+                  </span>
+                  <span className="min-w-0 grow truncate">{node.name}</span>
                 </span>
-                <span className="min-w-0 grow truncate">{node.name}</span>
+                <span className="flex size-3.5 shrink-0 items-center justify-center text-text-muted">
+                  {isExpanded ? (
+                    <ChevronDownSvg size={12} strokeWidth={1.8} />
+                  ) : (
+                    <ChevronRightSvg size={12} strokeWidth={1.8} />
+                  )}
+                </span>
               </button>
             )}
             {isExpanded && renderNodes(node.children, depth + 1)}
@@ -745,18 +708,22 @@ export function Sidebar({
       const isRenamingFile = renamingEntry?.kind === "file" && renamingEntry.path === node.path;
       const isContextTarget = contextMenuTargetPath === node.path;
       const isDraggingSelf = draggedItem?.kind === "file" && draggedItem.path === node.path;
-      const paddingLeft = 26 + depth * 12;
+      const paddingLeft = 8 + depth * 18;
       const fileParentDir = splitRelativePath(node.path).parentDir;
+      const displayName = stripMdExtension(node.name);
 
       if (isRenamingFile) {
         return (
           <div key={node.path} className="flex flex-col">
             <div
               style={{ paddingLeft }}
-              className={`flex h-7 shrink-0 items-center rounded-[5px] bg-surface-selected pr-2 ring-1 ${
+              className={`flex h-[30px] shrink-0 items-center gap-2 rounded-[7px] bg-surface-selected pr-2 ring-1 ${
                 renameError ? "ring-danger-border" : "ring-border-control-hover"
               }`}
             >
+              <span className="flex size-4 shrink-0 items-center justify-center text-text-primary">
+                <FileDocSvg size={15} />
+              </span>
               <input
                 ref={renameInputRef}
                 type="text"
@@ -792,13 +759,13 @@ export function Sidebar({
                   }
                   void commitEntryRename({ revertIfBlank: true });
                 }}
-                className="min-w-0 grow bg-transparent text-[13px]/4 text-text-primary focus:outline-none"
+                className="min-w-0 grow bg-transparent text-[13px]/[18px] text-text-primary focus:outline-none"
               />
             </div>
             {renameError && (
               <p
                 role="alert"
-                style={{ paddingLeft }}
+                style={{ paddingLeft: paddingLeft + 24 }}
                 className="py-1 pr-2 text-[11px]/3.5 text-danger-text"
               >
                 {renameError}
@@ -817,6 +784,10 @@ export function Sidebar({
             onSelectFolder(null);
             onSelectFile(node.path);
           }}
+          onDoubleClick={(event) => {
+            event.stopPropagation();
+            startEntryRename("file", node.path, node.name);
+          }}
           onContextMenu={(event) => void openContextMenu(event, "file", node.path, node.name)}
           onKeyDown={(event) => handleTreeItemKeyDown(event, "file", node.path)}
           onDragStart={(event) => handleDragStart(event, "file", node.path)}
@@ -826,123 +797,56 @@ export function Sidebar({
           style={{ paddingLeft }}
           className={`${
             isContextTarget
-              ? "flex h-7 shrink-0 items-center gap-1.5 rounded-[5px] bg-surface-selected pr-2 text-left text-[13px]/4 font-medium text-text-primary ring-1 ring-inset ring-border-control-hover"
+              ? "flex h-[30px] shrink-0 items-center gap-2 rounded-[7px] bg-surface-selected pr-2 text-left text-[13px]/[18px] font-medium text-text-primary ring-1 ring-inset ring-border-control-hover"
               : isSelected
-                ? "flex h-7 shrink-0 items-center gap-1.5 rounded-[5px] bg-surface-selected pr-2 text-left text-[13px]/4 font-medium text-text-primary"
-                : "flex h-7 shrink-0 items-center gap-1.5 rounded-[5px] pr-2 text-left text-[13px]/4 text-text-secondary transition-colors duration-150 hover:bg-surface-sidebar-hover hover:text-text-primary"
+                ? "flex h-[30px] shrink-0 items-center gap-2 rounded-[7px] bg-surface-selected pr-2 text-left text-[13px]/[18px] font-medium text-text-primary"
+                : "flex h-[30px] shrink-0 items-center gap-2 rounded-[7px] pr-2 text-left text-[13px]/[18px] text-text-secondary transition-colors duration-150 hover:bg-surface-sidebar-hover hover:text-text-primary"
           }${isDraggingSelf ? " opacity-45" : ""}`}
         >
-          <span className="min-w-0 grow truncate">{node.name}</span>
+          <span
+            className={
+              isSelected || isContextTarget
+                ? "flex size-4 shrink-0 items-center justify-center text-text-primary"
+                : "flex size-4 shrink-0 items-center justify-center text-text-muted"
+            }
+          >
+            <FileDocSvg size={15} />
+          </span>
+          <span className="min-w-0 grow truncate">{displayName}</span>
         </button>
       );
     });
 
   return (
-    <aside className="relative flex w-(--sidebar-width) shrink-0 flex-col border-r border-border bg-surface-sidebar select-none max-sm:absolute max-sm:top-10 max-sm:bottom-0 max-sm:left-0 max-sm:z-20 max-sm:max-w-[calc(100vw-2rem)] max-sm:shadow-xl">
-      {workspaceRoot && sidebarMode === "files" && (
-        <div
-          role="toolbar"
-          aria-label="Workspace actions"
-          className="flex shrink-0 items-center justify-center gap-1.5 px-2 pt-2.5 pb-1.5"
+    <aside className="relative flex h-full w-(--sidebar-width) shrink-0 flex-col border-r border-border-subtle bg-surface-sidebar px-2.5 pb-3 select-none max-sm:absolute max-sm:inset-y-0 max-sm:left-0 max-sm:z-20 max-sm:max-w-[calc(100vw-2rem)] max-sm:shadow-xl">
+      {/* Top window controls row: traffic-light clearance left, new-folder & sidebar toggle right */}
+      <div
+        className={`titlebar-drag flex h-10 shrink-0 items-center justify-end gap-1 pr-0.5 ${
+          isMac ? "pl-[72px]" : "pl-1"
+        }`}
+      >
+        <button
+          type="button"
+          onClick={() => void handleCreateFolderClick()}
+          title={selectedFolderPath ? `New folder in ${selectedFolderPath}` : "New folder"}
+          aria-label="New folder"
+          className="titlebar-no-drag flex size-7 shrink-0 items-center justify-center rounded-[6px] text-text-secondary transition-colors duration-150 hover:bg-surface-sidebar-hover hover:text-text-primary"
         >
-          <button
-            type="button"
-            onClick={() => void handleCreateFileClick()}
-            title={
-              selectedFolderPath
-                ? `New file in ${selectedFolderPath} (${isMac ? "⌘N" : "Ctrl+N"})`
-                : `New file (${isMac ? "⌘N" : "Ctrl+N"})`
-            }
-            aria-label="New file"
-            className="flex size-7 items-center justify-center rounded-[5px] text-text-secondary transition-colors duration-150 hover:bg-surface-sidebar-hover hover:text-text-primary"
-          >
-            <HugeiconsIcon icon={PencilEdit02Icon} size={17} strokeWidth={1.6} />
-          </button>
-          <button
-            type="button"
-            onClick={() => void handleCreateFolderClick()}
-            title={selectedFolderPath ? `New folder in ${selectedFolderPath}` : "New folder"}
-            aria-label="New folder"
-            className="flex size-7 items-center justify-center rounded-[5px] text-text-secondary transition-colors duration-150 hover:bg-surface-sidebar-hover hover:text-text-primary"
-          >
-            <HugeiconsIcon icon={FolderPlusIcon} size={17} strokeWidth={1.6} />
-          </button>
-        </div>
-      )}
-
-      {workspaceRoot && sidebarMode === "search" ? (
-        <WorkspaceSearchPanel
-          query={searchQuery}
-          caseSensitive={searchCaseSensitive}
-          focusRequestId={searchFocusRequestId}
-          files={files}
-          activePath={activePath}
-          activeContentHash={activeContentHash}
-          onQueryChange={setSearchQuery}
-          onCaseSensitiveChange={setSearchCaseSensitive}
-          onSelectMatch={onSelectSearchMatch}
-          onError={onError}
-        />
-      ) : workspaceRoot && sidebarMode === "history" ? (
-        <ProposalHistoryPanel
-          entries={proposalHistory}
-          activePath={activePath}
-          selectedHistoryId={selectedHistoryId}
-          revertingHistoryId={revertingHistoryId}
-          onSelectEntry={onSelectHistoryEntry}
-          onRevertEntry={onRevertHistoryEntry}
-          onClearHistory={onClearProposalHistory}
-        />
-      ) : (
-        <div
-          onClick={(event) => {
-            if (event.target === event.currentTarget) {
-              onSelectFolder(null);
-            }
-          }}
-          onDragOver={(event) => handleDragOverTarget(event, "", null)}
-          onDragLeave={(event) => {
-            if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
-              clearHoverExpandTimer();
-              setDropTargetDir(null);
-            }
-          }}
-          onDrop={(event) => void handleDropOnTarget(event, "")}
-          className={`flex min-h-0 grow flex-col gap-px overflow-y-auto px-2 pt-1 pb-2 transition-colors duration-150 ${
-            dropTargetDir === "" ? "bg-accent/5 ring-1 ring-inset ring-accent/40" : ""
-          }`}
+          <FolderPlusSvg size={16} strokeWidth={1.6} />
+        </button>
+        <button
+          type="button"
+          onClick={onToggleSidebar}
+          title="Collapse sidebar"
+          aria-label="Collapse sidebar"
+          className="titlebar-no-drag flex size-7 shrink-0 items-center justify-center rounded-[6px] text-text-secondary transition-colors duration-150 hover:bg-surface-sidebar-hover hover:text-text-primary"
         >
-          {!workspaceRoot ? (
-            <div className="flex grow flex-col items-center justify-center px-4 text-center">
-              <p className="text-xs/5 text-text-muted">No folder open.</p>
-            </div>
-          ) : tree.length === 0 ? (
-            <div className="px-3 py-6 text-xs/5 text-text-muted">
-              No <code className="font-mono text-text-secondary">.md</code> files yet. Create a new
-              file or folder above.
-            </div>
-          ) : (
-            <>
-              {renderNodes(tree, 0)}
-              {draggedItem && draggedItem.path.includes("/") && (
-                <div
-                  onDragOver={(event) => handleDragOverTarget(event, "", null)}
-                  onDrop={(event) => void handleDropOnTarget(event, "")}
-                  className={`mt-2 flex min-h-9 shrink-0 items-center justify-center rounded-[5px] border border-dashed px-2 text-[11px]/4 transition-colors duration-150 ${
-                    dropTargetDir === ""
-                      ? "border-accent/80 bg-accent/12 text-text-primary"
-                      : "border-border-control text-text-muted"
-                  }`}
-                >
-                  Drop to move to workspace root
-                </div>
-              )}
-            </>
-          )}
-        </div>
-      )}
+          <SidebarToggleSvg size={16} strokeWidth={1.6} />
+        </button>
+      </div>
 
-      <div className="relative flex shrink-0 items-center gap-1 border-t border-border-subtle px-1.5 py-1">
+      {/* Borderless workspace switcher at top of sidebar */}
+      <div className="shrink-0 pt-1.5 pb-2">
         <WorkspaceSwitcher
           workspaceRoot={workspaceRoot}
           activeWorkspaceId={activeWorkspaceId}
@@ -955,15 +859,69 @@ export function Sidebar({
           onRevealWorkspace={onRevealWorkspace}
           onRemoveWorkspace={onRemoveWorkspace}
         />
+      </div>
+
+      {/* File tree */}
+      <div
+        onClick={(event) => {
+          if (event.target === event.currentTarget) {
+            onSelectFolder(null);
+          }
+        }}
+        onDragOver={(event) => handleDragOverTarget(event, "", null)}
+        onDragLeave={(event) => {
+          if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
+            clearHoverExpandTimer();
+            setDropTargetDir(null);
+          }
+        }}
+        onDrop={(event) => void handleDropOnTarget(event, "")}
+        className={`flex min-h-0 grow flex-col gap-0.5 overflow-y-auto pt-0.5 pb-2 transition-colors duration-150 ${
+          dropTargetDir === "" ? "rounded-[7px] bg-accent/5 ring-1 ring-inset ring-accent/40" : ""
+        }`}
+      >
+        {!workspaceRoot ? (
+          <div className="flex grow flex-col items-center justify-center px-4 text-center">
+            <p className="text-xs/5 text-text-muted">No folder open.</p>
+          </div>
+        ) : tree.length === 0 ? (
+          <div className="px-2 py-6 text-xs/5 text-text-muted">
+            No notes yet. Click <span className="font-medium text-text-secondary">+</span> in the
+            header to create one.
+          </div>
+        ) : (
+          <>
+            {renderNodes(tree, 0)}
+            {draggedItem && draggedItem.path.includes("/") && (
+              <div
+                onDragOver={(event) => handleDragOverTarget(event, "", null)}
+                onDrop={(event) => void handleDropOnTarget(event, "")}
+                className={`mt-2 flex min-h-9 shrink-0 items-center justify-center rounded-[7px] border border-dashed px-2 text-[11px]/4 transition-colors duration-150 ${
+                  dropTargetDir === ""
+                    ? "border-accent/80 bg-accent/12 text-text-primary"
+                    : "border-border-control text-text-muted"
+                }`}
+              >
+                Drop to move to workspace root
+              </div>
+            )}
+          </>
+        )}
+      </div>
+
+      {/* Borderless bottom Settings button */}
+      <div className="shrink-0 pt-2">
         <button
           type="button"
           onClick={onOpenSettings}
           aria-haspopup="dialog"
-          aria-label="Settings"
           title={`Settings (${isMac ? "⌘," : "Ctrl+,"})`}
-          className="flex size-7.5 shrink-0 items-center justify-center rounded-[5px] text-text-secondary transition-colors duration-150 hover:bg-surface-sidebar-hover hover:text-text-primary"
+          className="group flex h-8 w-full items-center gap-2 rounded-[7px] px-2 text-left text-[13px]/[18px] text-text-secondary transition-colors duration-150 hover:bg-surface-sidebar-hover hover:text-text-primary"
         >
-          <HugeiconsIcon icon={Settings02Icon} size={15} strokeWidth={1.6} />
+          <span className="flex size-4 shrink-0 items-center justify-center text-text-muted transition-colors duration-150 group-hover:text-text-primary">
+            <SettingsGearSvg size={15} strokeWidth={1.6} />
+          </span>
+          <span>Settings</span>
         </button>
       </div>
 

@@ -101,6 +101,11 @@ export function buildFileTree(
   return finalizeFolder(root);
 }
 
+/** Strips a trailing `.md` extension for display only while keeping the real filename on disk. */
+export function stripMdExtension(name: string): string {
+  return name.replace(/\.md$/i, "");
+}
+
 /** Collects all ancestor folder paths for a relative file path (e.g. `"a/b/c.md"` -> `["a", "a/b"]`). */
 export function getAncestorFolderPaths(relPath: string): string[] {
   const segments = relPath.split("/").filter(Boolean);

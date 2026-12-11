@@ -29,8 +29,8 @@ export interface SaveErrorState {
   readonly message: string;
 }
 
-/** Active panel displayed in the workspace sidebar. */
-export type SidebarMode = "files" | "search" | "history";
+/** Active right-side utility panel (Search or History) toggled from the editor header. */
+export type UtilityPanelMode = "search" | "history" | null;
 
 /** Filter scope for the edit history sidebar panel. */
 export type HistoryFilterScope = "all" | "current-file";
@@ -96,9 +96,3 @@ export interface DeleteConfirmGuard {
 
 /** Active Markdown editing presentation mode. */
 export type EditorMode = "live-preview" | "source";
-
-/** Cursor line/column (1-based) reported by the Markdown editor. */
-export interface CursorPosition {
-  readonly line: number;
-  readonly column: number;
-}
