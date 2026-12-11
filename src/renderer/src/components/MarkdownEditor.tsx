@@ -209,7 +209,7 @@ export function MarkdownEditor({
     }
 
     if (loaded.reloadVersion !== reloadVersion) {
-      // Sync doc on explicit file reload or accepted proposal without overwriting unsaved edits on conflict.
+      // Sync doc on explicit file reload or applied agent edit without overwriting unsaved edits on conflict.
       loadedRef.current = { documentId, reloadVersion };
       const currentDoc = view.state.doc.toString();
       if (currentDoc !== contentRef.current) {

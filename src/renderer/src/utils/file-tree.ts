@@ -1,6 +1,4 @@
 import type {
-  DiffLine,
-  PendingChange,
   ProposalActor,
   ProposalHistoryKind,
   ProposalHistorySummary,
@@ -12,26 +10,21 @@ interface MutableFileEntry {
   readonly kind: "file";
   readonly name: string;
   readonly path: string;
-  isVirtual: boolean;
-  pendingProposalId?: string;
 }
 
 interface MutableFolderNode {
   readonly kind: "folder";
   readonly name: string;
   readonly path: string;
-  isVirtual: boolean;
-  pendingProposalId?: string;
   readonly folders: Map<string, MutableFolderNode>;
   readonly files: Map<string, MutableFileEntry>;
 }
 
-function createFolderNode(name: string, path: string, isVirtual: boolean): MutableFolderNode {
+function createFolderNode(name: string, path: string): MutableFolderNode {
   return {
     kind: "folder",
     name,
     path,
-    isVirtual,
     folders: new Map(),
     files: new Map(),
   };
@@ -44,10 +37,6 @@ function finalizeFolder(folder: MutableFolderNode): readonly FileTreeNode[] {
       kind: "folder",
       name: child.name,
       path: child.path,
-      isVirtual: child.isVirtual,
-      ...(child.pendingProposalId !== undefined
-        ? { pendingProposalId: child.pendingProposalId }
-        : {}),
       children: finalizeFolder(child),
     }));
 
@@ -57,38 +46,30 @@ function finalizeFolder(folder: MutableFolderNode): readonly FileTreeNode[] {
       kind: "file",
       name: file.name,
       path: file.path,
-      isVirtual: file.isVirtual,
-      ...(file.pendingProposalId !== undefined
-        ? { pendingProposalId: file.pendingProposalId }
-        : {}),
     }));
 
   return [...sortedFolders, ...sortedFiles];
 }
 
 /**
- * Converts flat forward-slash relative file and folder paths (plus any pending
- * `create_file` / `create_folder` proposals) into a sorted nested tree, preserving
- * empty folders and synthesizing locked virtual ancestor folders for nested proposals.
+ * Converts flat forward-slash relative file and folder paths into a sorted nested tree,
+ * preserving empty folders.
  */
 export function buildFileTree(
   files: readonly string[],
   folders: readonly string[] = [],
-  proposals: readonly PendingChange[] = [],
 ): readonly FileTreeNode[] {
-  const root = createFolderNode("", "", false);
+  const root = createFolderNode("", "");
 
-  const ensureFolder = (segments: readonly string[], isVirtual: boolean): MutableFolderNode => {
+  const ensureFolder = (segments: readonly string[]): MutableFolderNode => {
     let current = root;
     for (let i = 0; i < segments.length; i += 1) {
       const segment = segments[i]!;
       const folderPath = segments.slice(0, i + 1).join("/");
       let next = current.folders.get(segment);
       if (!next) {
-        next = createFolderNode(segment, folderPath, isVirtual);
+        next = createFolderNode(segment, folderPath);
         current.folders.set(segment, next);
-      } else if (!isVirtual) {
-        next.isVirtual = false;
       }
       current = next;
     }
@@ -98,7 +79,7 @@ export function buildFileTree(
   for (const relFolder of folders) {
     const segments = relFolder.split("/").filter(Boolean);
     if (segments.length > 0) {
-      ensureFolder(segments, false);
+      ensureFolder(segments);
     }
   }
 
@@ -108,44 +89,13 @@ export function buildFileTree(
       continue;
     }
 
-    const parent = ensureFolder(segments.slice(0, -1), false);
+    const parent = ensureFolder(segments.slice(0, -1));
     const fileName = segments[segments.length - 1]!;
     parent.files.set(fileName, {
       kind: "file",
       name: fileName,
       path: relPath,
-      isVirtual: false,
     });
-  }
-
-  for (const proposal of proposals) {
-    if (proposal.kind === "create_folder") {
-      const segments = proposal.path.split("/").filter(Boolean);
-      if (segments.length === 0) {
-        continue;
-      }
-      const node = ensureFolder(segments, true);
-      node.pendingProposalId = proposal.id;
-    } else if (proposal.kind === "create_file") {
-      const segments = proposal.path.split("/").filter(Boolean);
-      if (segments.length === 0) {
-        continue;
-      }
-      const parent = ensureFolder(segments.slice(0, -1), true);
-      const fileName = segments[segments.length - 1]!;
-      const existing = parent.files.get(fileName);
-      if (existing) {
-        existing.pendingProposalId = proposal.id;
-      } else {
-        parent.files.set(fileName, {
-          kind: "file",
-          name: fileName,
-          path: proposal.path,
-          isVirtual: true,
-          pendingProposalId: proposal.id,
-        });
-      }
-    }
   }
 
   return finalizeFolder(root);
@@ -159,23 +109,6 @@ export function getAncestorFolderPaths(relPath: string): string[] {
     ancestors.push(segments.slice(0, i + 1).join("/"));
   }
   return ancestors;
-}
-
-/** Counts added and removed lines from core-computed `DiffLine` entries. */
-export function countDiffChanges(diffLines: readonly DiffLine[]): {
-  added: number;
-  removed: number;
-} {
-  let added = 0;
-  let removed = 0;
-  for (const line of diffLines) {
-    if (line.type === "added") {
-      added += 1;
-    } else if (line.type === "removed") {
-      removed += 1;
-    }
-  }
-  return { added, removed };
 }
 
 /** Formats an ISO-8601 timestamp as a compact relative age (e.g. `"12s ago"`). */
@@ -221,7 +154,7 @@ export function isMacPlatform(): boolean {
   return /mac|iphone|ipad|ipod/i.test(navigator.platform || navigator.userAgent);
 }
 
-/** Formats a proposal's protocol source and actor into compact display text and a detailed tooltip. */
+/** Formats an agent edit's protocol source and actor into compact display text and a detailed tooltip. */
 export function formatProposalOrigin(
   source: ProposalSource,
   actor: ProposalActor,
@@ -236,8 +169,8 @@ export function formatProposalOrigin(
   const badge = actorLabel ? `${sourceLabel} · ${actorLabel}` : sourceLabel;
   const versionSuffix = actorLabel && actor.version ? ` v${actor.version}` : "";
   const tooltip = actorLabel
-    ? `Proposed via ${sourceLabel} by ${actorLabel}${versionSuffix}`
-    : `Proposed via ${sourceLabel}`;
+    ? `Applied via ${sourceLabel} by ${actorLabel}${versionSuffix}`
+    : `Applied via ${sourceLabel}`;
   return { badge, actorLabel, tooltip };
 }
 
@@ -250,7 +183,7 @@ export function formatExactTimestamp(isoTimestamp: string): string {
   return new Date(parsed).toLocaleString();
 }
 
-/** Returns a concise tooltip describing what reverting a proposal history entry will do. */
+/** Returns a concise tooltip describing what reverting an edit history entry will do. */
 export function formatHistoryRevertTooltip(
   entry: Pick<ProposalHistorySummary, "kind" | "canRevert" | "previousPath" | "revertedAt">,
 ): string {
@@ -276,14 +209,14 @@ export function formatHistoryRevertTooltip(
   }
 }
 
-/** Returns human-readable labels for accepted proposal history kinds. */
+/** Returns human-readable labels for edit history kinds. */
 export function formatHistoryKindLabel(kind: ProposalHistoryKind): {
   readonly compact: string;
   readonly heading: string;
 } {
   switch (kind) {
     case "edit":
-      return { compact: "Edited", heading: "Accepted edit" };
+      return { compact: "Edited", heading: "Edited file" };
     case "create_file":
       return { compact: "New file", heading: "Created file" };
     case "create_folder":

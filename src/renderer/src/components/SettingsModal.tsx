@@ -170,7 +170,7 @@ export function SettingsModal({
             </span>
           ) : (
             <span className="text-xs/4 text-text-muted">
-              Agent edits always stage as proposals for your review.
+              Agent edits apply immediately and can be undone from History.
             </span>
           )}
           <button

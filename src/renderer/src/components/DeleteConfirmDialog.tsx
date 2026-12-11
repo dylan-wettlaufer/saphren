@@ -33,9 +33,6 @@ export function DeleteConfirmDialog({
   const { impact, isClean } = guard;
   const entryName = splitRelativePath(impact.path).fileName;
   const isFolder = impact.kind === "folder";
-  const proposalCount = impact.affectedProposals.length;
-  const proposalLabel =
-    proposalCount === 1 ? "1 pending proposal" : `${proposalCount} pending proposals`;
 
   return (
     <div
@@ -91,11 +88,6 @@ export function DeleteConfirmDialog({
                     {impact.activeFilePath ?? impact.path}
                   </span>{" "}
                   will be permanently lost.
-                </p>
-              )}
-              {proposalCount > 0 && (
-                <p className="rounded-md border border-border bg-conflict-bg px-3 py-2 text-[13px]/5 text-conflict-text">
-                  {proposalLabel} will be discarded.
                 </p>
               )}
             </div>

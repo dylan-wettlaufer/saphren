@@ -29,18 +29,13 @@ export function UnsavedChangesDialog({
 
   const isFileTransition = guard.kind === "file" || guard.kind === "create-file";
   const unsavedReason = isFileTransition ? guard.reason : guard.unsavedReason;
-  const proposalCount = isFileTransition ? 0 : guard.pendingProposalCount;
   const isRemove = guard.kind === "workspace-remove";
-  const proposalLabel =
-    proposalCount === 1 ? "1 pending proposal" : `${proposalCount} pending proposals`;
 
   const fileName = activePath ?? "active file";
   const title =
     unsavedReason === "conflict"
       ? `External conflict in ${fileName}`
-      : unsavedReason === "save-error"
-        ? `Could not save ${fileName}`
-        : `Discard ${proposalLabel}?`;
+      : `Could not save ${fileName}`;
 
   const targetAction =
     guard.kind === "create-file" ? (
@@ -57,14 +52,7 @@ export function UnsavedChangesDialog({
       <>switching to &ldquo;{guard.targetLabel}&rdquo;</>
     );
 
-  const discardLabel =
-    unsavedReason === null
-      ? isRemove
-        ? "Discard proposals & remove"
-        : "Discard proposals & switch"
-      : isRemove
-        ? "Discard & remove"
-        : "Discard & switch";
+  const discardLabel = isRemove ? "Discard & remove" : "Discard & switch";
 
   return (
     <div
@@ -83,23 +71,13 @@ export function UnsavedChangesDialog({
               This file changed or was deleted on disk and could not be auto-saved. Cancel to
               resolve the conflict, or discard your local edits before {targetAction}.
             </>
-          ) : unsavedReason === "save-error" ? (
+          ) : (
             <>
               Your changes could not be auto-saved to disk. Cancel to stay on this file, or discard
               your unsaved edits before {targetAction}.
             </>
-          ) : (
-            <>
-              You have {proposalLabel} in the current workspace. Continuing with {targetAction} will
-              clear them without applying changes.
-            </>
           )}
         </p>
-        {unsavedReason !== null && proposalCount > 0 && (
-          <p className="mt-2 rounded-[5px] border border-border bg-conflict-bg px-2.5 py-1.5 text-xs/5 text-conflict-text">
-            {proposalLabel} in the current workspace will also be cleared.
-          </p>
-        )}
         <div className="mt-5 flex flex-wrap items-center justify-end gap-2">
           <button
             type="button"

@@ -1,35 +1,18 @@
-import type { DeleteImpactView, ProposalConflictReason } from "@shared/ipc";
+import type { DeleteImpactView } from "@shared/ipc";
 
-/** Node in the nested workspace file tree built from flat relative Markdown paths and pending creations. */
+/** Node in the nested workspace file tree built from flat relative Markdown paths and folders. */
 export type FileTreeNode =
   | {
       readonly kind: "folder";
       readonly name: string;
       readonly path: string;
-      /** True when this folder does not exist on disk yet (proposed folder or synthesized virtual parent). */
-      readonly isVirtual: boolean;
-      /** Pending proposal ID if this folder itself is targeted by a `create_folder` proposal. */
-      readonly pendingProposalId?: string;
       readonly children: readonly FileTreeNode[];
     }
   | {
       readonly kind: "file";
       readonly name: string;
       readonly path: string;
-      /** True when this file does not exist on disk yet (pending `create_file` proposal). */
-      readonly isVirtual: boolean;
-      /** Pending proposal ID if this file is targeted by a `create_file` proposal. */
-      readonly pendingProposalId?: string;
     };
-
-/** Conflict state recorded after `proposals.accept` or `acceptAll` returns `status: "conflict"`. */
-export interface StaleProposalConflict {
-  readonly proposalId: string;
-  readonly path: string;
-  readonly currentHash: string | null;
-  readonly conflictReason: ProposalConflictReason;
-  readonly canForceOverwrite: boolean;
-}
 
 /** External disk conflict details for the currently open file buffer. */
 export interface ExternalConflictState {
@@ -49,7 +32,7 @@ export interface SaveErrorState {
 /** Active panel displayed in the workspace sidebar. */
 export type SidebarMode = "files" | "search" | "history";
 
-/** Filter scope for the proposal history sidebar panel. */
+/** Filter scope for the edit history sidebar panel. */
 export type HistoryFilterScope = "all" | "current-file";
 
 /** Target location to reveal and select inside `MarkdownEditor` after clicking a search match. */
@@ -66,14 +49,13 @@ export interface SearchRevealTarget {
   readonly endCol?: number;
 }
 
-/** Pending file, file-creation, or workspace transition paused due to a conflict, save error, or pending proposals. */
+/** Pending file, file-creation, or workspace transition paused due to a conflict or save error. */
 export type UnsavedSwitchGuard =
   | {
       readonly kind: "file";
       readonly targetPath: string;
       readonly reason: UnsavedBlockReason;
       readonly revealTarget?: SearchRevealTarget;
-      readonly forceEditView?: boolean;
     }
   | {
       readonly kind: "create-file";
@@ -84,30 +66,26 @@ export type UnsavedSwitchGuard =
       readonly kind: "workspace-switch";
       readonly workspaceId: string;
       readonly targetLabel: string;
-      readonly unsavedReason: UnsavedBlockReason | null;
-      readonly pendingProposalCount: number;
+      readonly unsavedReason: UnsavedBlockReason;
     }
   | {
       readonly kind: "workspace-open-folder";
       readonly folderPath: string;
       readonly targetLabel: string;
-      readonly unsavedReason: UnsavedBlockReason | null;
-      readonly pendingProposalCount: number;
+      readonly unsavedReason: UnsavedBlockReason;
     }
   | {
       readonly kind: "workspace-create";
       readonly name: string;
       readonly parentDir?: string;
       readonly targetLabel: string;
-      readonly unsavedReason: UnsavedBlockReason | null;
-      readonly pendingProposalCount: number;
+      readonly unsavedReason: UnsavedBlockReason;
     }
   | {
       readonly kind: "workspace-remove";
       readonly workspaceId: string;
       readonly targetLabel: string;
-      readonly unsavedReason: UnsavedBlockReason | null;
-      readonly pendingProposalCount: number;
+      readonly unsavedReason: UnsavedBlockReason;
     };
 
 /** Pending file or folder trash confirmation paused for user review. */
@@ -115,16 +93,6 @@ export interface DeleteConfirmGuard {
   readonly impact: DeleteImpactView;
   readonly isClean: boolean;
 }
-
-/** Summary notice shown when `Accept all` leaves one or more proposals conflicted or skipped deletes. */
-export interface AcceptAllNotice {
-  readonly acceptedCount: number;
-  readonly conflictedPaths: readonly string[];
-  readonly skippedDeletePaths: readonly string[];
-}
-
-/** Active presentation mode when the open file has a pending proposal. */
-export type ProposalViewMode = "diff" | "edit";
 
 /** Active Markdown editing presentation mode. */
 export type EditorMode = "live-preview" | "source";

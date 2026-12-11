@@ -45,11 +45,10 @@
   --color-syntax-comment: #6c707a;
   --color-syntax-tag: #e38888;
 
-  /* Pending proposal accent (#609bfa) */
+  /* Accent (#609bfa) */
   --color-accent: #609bfa;
   --color-accent-hover: #74a8fb;
   --color-accent-ink: #0b0c0d;
-  --color-accent-shortcut: #1e3566;
   --color-accent-selection: rgba(96, 155, 250, 0.25);
 
   /* Inline diff tokens */

@@ -3,7 +3,7 @@ import Clock01Icon from "@hugeicons/core-free-icons/Clock01Icon";
 import Folder02Icon from "@hugeicons/core-free-icons/Folder02Icon";
 import Search01Icon from "@hugeicons/core-free-icons/Search01Icon";
 import { HugeiconsIcon } from "@hugeicons/react";
-import type { OpenFileBuffer, ProposalKind } from "@shared/ipc";
+import type { OpenFileBuffer } from "@shared/ipc";
 import type { SidebarResizeState } from "../hooks/useSidebarWidth";
 import type { SidebarMode } from "../types";
 import { formatWorkspaceRoot, isMacPlatform } from "../utils/file-tree";
@@ -12,47 +12,31 @@ interface TitlebarProps {
   workspaceRoot: string | null;
   workspaceName?: string | null;
   openFile: OpenFileBuffer | null;
-  previewPath?: string | null;
   historyPreviewPath?: string | null;
-  previewProposalKind?: ProposalKind | null;
   saveError: string | null;
-  pendingCount: number;
-  batchAcceptableCount?: number;
-  conflictCount: number;
-  proposalBusy: boolean;
   sidebarOpen: boolean;
   sidebarMode: SidebarMode;
   sidebarResize: SidebarResizeState;
   onSidebarModeChange: (mode: SidebarMode) => void;
   onToggleSidebar: () => void;
-  onJumpToNextPending: () => void;
-  onAcceptAll: () => void;
 }
 
 export function Titlebar({
   workspaceRoot,
   workspaceName: explicitWorkspaceName,
   openFile,
-  previewPath = null,
   historyPreviewPath = null,
-  previewProposalKind = null,
   saveError,
-  pendingCount,
-  batchAcceptableCount = pendingCount,
-  conflictCount,
-  proposalBusy,
   sidebarOpen,
   sidebarMode,
   sidebarResize,
   onSidebarModeChange,
   onToggleSidebar,
-  onJumpToNextPending,
-  onAcceptAll,
 }: TitlebarProps) {
   const isMac = isMacPlatform();
   const workspaceName =
     explicitWorkspaceName ?? (workspaceRoot ? formatWorkspaceRoot(workspaceRoot).name : null);
-  const displayPath = historyPreviewPath ?? previewPath ?? openFile?.path ?? null;
+  const displayPath = historyPreviewPath ?? openFile?.path ?? null;
   const pathSegments = displayPath ? displayPath.split("/").filter(Boolean) : [];
 
   const hasWorkspace = workspaceRoot !== null;
@@ -111,8 +95,8 @@ export function Titlebar({
                 role="tab"
                 aria-selected={sidebarMode === "history"}
                 onClick={() => onSidebarModeChange("history")}
-                title={`Proposal history (${isMac ? "⌘⇧H" : "Ctrl+Shift+H"})`}
-                aria-label="Proposal history"
+                title={`Edit history (${isMac ? "⌘⇧H" : "Ctrl+Shift+H"})`}
+                aria-label="Edit history"
                 className={
                   sidebarMode === "history"
                     ? "flex size-[26px] items-center justify-center rounded-[5px] bg-surface-selected text-text-primary transition-colors duration-150"
@@ -177,7 +161,7 @@ export function Titlebar({
         <div className={isMac ? "h-full w-20 shrink-0" : "h-full w-3 shrink-0"} />
       )}
 
-      {/* Center breadcrumb (shown when a file is open or a creation proposal is being reviewed) */}
+      {/* Center breadcrumb (shown when a file is open or a history entry is being inspected) */}
       <div className="flex min-w-0 grow items-center gap-1.5 overflow-hidden px-4 text-[13px]/4 sm:px-5">
         {workspaceName && displayPath && (
           <>
@@ -211,22 +195,6 @@ export function Titlebar({
               <span className="ml-1 shrink-0 rounded bg-surface-selected px-1.5 py-0.5 text-[10px]/3 font-medium text-text-secondary">
                 History
               </span>
-            ) : previewPath ? (
-              <span
-                className={
-                  previewProposalKind === "delete"
-                    ? "ml-1 shrink-0 rounded bg-danger-bg px-1.5 py-0.5 text-[10px]/3 font-medium text-danger-text"
-                    : previewProposalKind === "move"
-                      ? "ml-1 shrink-0 rounded bg-accent/15 px-1.5 py-0.5 text-[10px]/3 font-medium text-accent"
-                      : "ml-1 shrink-0 rounded bg-diff-add-bg px-1.5 py-0.5 text-[10px]/3 font-medium text-diff-add"
-                }
-              >
-                {previewProposalKind === "delete"
-                  ? "Delete"
-                  : previewProposalKind === "move"
-                    ? "Move"
-                    : "New"}
-              </span>
             ) : openFile?.hasExternalConflict ? (
               <span
                 title="External conflict"
@@ -241,42 +209,6 @@ export function Titlebar({
           </>
         )}
       </div>
-
-      {/* Right pending controls */}
-      {pendingCount > 0 && (
-        <div className="titlebar-no-drag flex shrink-0 items-center gap-2 px-3 sm:gap-2.5 sm:px-4">
-          <button
-            type="button"
-            onClick={onJumpToNextPending}
-            title="Jump to next pending proposal"
-            className="flex h-6 items-center gap-1.5 rounded-[5px] border border-border-control px-2 text-xs/4 text-text-secondary transition-colors duration-150 hover:border-border-control-hover hover:bg-surface-hover hover:text-text-primary"
-          >
-            <span className="size-1.5 shrink-0 rounded-full bg-accent" />
-            <span>{pendingCount} pending</span>
-            {conflictCount > 0 && (
-              <span
-                title={`${conflictCount} conflicted`}
-                className="size-1.5 shrink-0 rounded-full bg-conflict"
-              />
-            )}
-          </button>
-          {batchAcceptableCount > 0 && (
-            <button
-              type="button"
-              onClick={onAcceptAll}
-              disabled={proposalBusy}
-              title={
-                batchAcceptableCount < pendingCount
-                  ? "Accept all non-destructive proposals (deletes require individual review)"
-                  : "Accept all non-conflicting proposals"
-              }
-              className="flex h-6 items-center rounded-[5px] border border-border-control px-2.5 text-xs/4 font-medium text-text-body transition-colors duration-150 hover:border-border-control-hover hover:bg-surface-hover hover:text-text-primary disabled:cursor-not-allowed disabled:opacity-50"
-            >
-              Accept all
-            </button>
-          )}
-        </div>
-      )}
     </header>
   );
 }

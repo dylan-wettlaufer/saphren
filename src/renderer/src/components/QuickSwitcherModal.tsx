@@ -1,16 +1,12 @@
 import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import Search01Icon from "@hugeicons/core-free-icons/Search01Icon";
 import { HugeiconsIcon } from "@hugeicons/react";
-import type { PendingChange } from "@shared/ipc";
 import { rankQuickSwitcherFiles, type QuickSwitcherItem } from "@shared/quick-switcher";
-import type { StaleProposalConflict } from "../types";
 
 interface QuickSwitcherModalProps {
   files: readonly string[];
   recentFiles: readonly string[];
   activePath: string | null;
-  proposalsByPath: ReadonlyMap<string, PendingChange>;
-  staleConflicts: ReadonlyMap<string, StaleProposalConflict>;
   onSelectFile: (relPath: string) => void;
   onClose: () => void;
 }
@@ -132,8 +128,6 @@ export function QuickSwitcherModal({
   files,
   recentFiles,
   activePath,
-  proposalsByPath,
-  staleConflicts,
   onSelectFile,
   onClose,
 }: QuickSwitcherModalProps) {
@@ -165,14 +159,6 @@ export function QuickSwitcherModal({
   const lastPointerRef = useRef<{ readonly x: number; readonly y: number } | null>(null);
   const previousFocusRef = useRef<HTMLElement | null>(null);
   const selectedFileRef = useRef(false);
-
-  const conflictedPaths = useMemo(() => {
-    const set = new Set<string>();
-    for (const conflict of staleConflicts.values()) {
-      set.add(conflict.path);
-    }
-    return set;
-  }, [staleConflicts]);
 
   // Auto-focus input on open, and restore previous focus if dismissed without switching files.
   useEffect(() => {
@@ -306,8 +292,6 @@ export function QuickSwitcherModal({
           ) : (
             results.map((item, index) => {
               const isHighlighted = index === selectedIndex;
-              const hasPending = proposalsByPath.has(item.path);
-              const hasConflict = conflictedPaths.has(item.path);
 
               return (
                 <button
@@ -362,23 +346,11 @@ export function QuickSwitcherModal({
                     )}
                   </span>
 
-                  <span className="flex shrink-0 items-center gap-1.5">
-                    {item.isActive && (
+                  {item.isActive && (
+                    <span className="flex shrink-0 items-center gap-1.5">
                       <span className="text-[11px]/4 text-text-faint">Current</span>
-                    )}
-                    {hasConflict && (
-                      <span
-                        title="Proposal conflict"
-                        className="size-1.5 shrink-0 rounded-full bg-conflict"
-                      />
-                    )}
-                    {hasPending && (
-                      <span
-                        title={hasConflict ? "Pending proposal (conflict)" : "Pending proposal"}
-                        className="size-1.5 shrink-0 rounded-full bg-accent"
-                      />
-                    )}
-                  </span>
+                    </span>
+                  )}
                 </button>
               );
             })
