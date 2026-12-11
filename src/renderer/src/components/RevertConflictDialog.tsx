@@ -223,7 +223,7 @@ export function RevertConflictDialog({
                 className={
                   details.isDestructiveConfirm
                     ? "h-8.5 rounded-md bg-danger px-4 text-sm font-medium text-white transition-opacity duration-150 hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50"
-                    : "h-8.5 rounded-md bg-conflict px-4 text-sm font-medium text-accent-ink transition-colors duration-150 hover:bg-conflict-hover disabled:cursor-not-allowed disabled:opacity-50"
+                    : "h-8.5 rounded-md bg-conflict px-4 text-sm font-medium text-conflict-ink transition-colors duration-150 hover:bg-conflict-hover disabled:cursor-not-allowed disabled:opacity-50"
                 }
               >
                 {busy ? "Reverting…" : details.confirmLabel}

@@ -52,7 +52,7 @@ export function ExternalConflictBanner({
         <button
           type="button"
           onClick={onKeepLocal}
-          className="h-7 rounded-[5px] bg-conflict px-2.5 text-xs/4 font-medium text-accent-ink transition-colors duration-150 hover:bg-conflict-hover"
+          className="h-7 rounded-[5px] bg-conflict px-2.5 text-xs/4 font-medium text-conflict-ink transition-colors duration-150 hover:bg-conflict-hover"
         >
           {conflict.deletedOnDisk ? "Recreate with local edits" : "Keep local edits"}
         </button>
