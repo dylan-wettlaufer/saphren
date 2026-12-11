@@ -220,11 +220,11 @@ export function ProposalHistoryPanel({
       <div className="flex min-h-0 grow flex-col overflow-y-auto px-2 pt-1.5 pb-2">
         {entries.length === 0 ? (
           <div className="px-2.5 py-6 text-xs/5 text-text-muted">
-            No accepted proposals yet. Approved agent edits will appear here.
+            No agent edits yet. Changes made by connected AI agents will appear here.
           </div>
         ) : filteredEntries.length === 0 ? (
           <div className="px-2.5 py-6 text-xs/5 text-text-muted">
-            No accepted proposals for this file.
+            No agent edits for this file.
           </div>
         ) : (
           <div className="flex flex-col gap-3">

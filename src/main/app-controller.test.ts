@@ -15,12 +15,12 @@ import {
 import { DEFAULT_BIND_HOST, McpConfigStore } from "@mcp/index";
 import {
   IPC_CHANNELS,
+  type AgentEditAppliedEvent,
   type FileAutoSaveErrorEvent,
   type IpcEventChannel,
   type IpcEventPayloadMap,
   type McpStatus,
   type OpenFileBuffer,
-  type PendingChange,
   type ProposalHistorySummary,
   type TreeUpdatedEvent,
 } from "@shared/ipc";
@@ -371,10 +371,6 @@ describe("AppController", () => {
     expect(watcherA!.isRunning).toBe(true);
     expect(controller.getWorkspaceState()?.root).toBe(fs.realpathSync(folderA));
 
-    // Queue a proposal in folderA to verify switching resets proposals:updated to empty.
-    controller.getWorkspaceState()!.proposeEdit("alpha.md", "# Alpha v2\n", "Update alpha");
-    expect(controller.listProposals()).toHaveLength(1);
-
     // Cancelling the dialog leaves the active workspace and watcher untouched.
     const cancelled = await controller.openFolder();
     expect(cancelled).toBeNull();
@@ -415,7 +411,6 @@ describe("AppController", () => {
     expect(watcherB).not.toBe(watcherA);
     expect(watcherB!.isRunning).toBe(true);
     expect(controller.getWorkspaceState()?.root).toBe(fs.realpathSync(folderB));
-    expect(controller.listProposals()).toEqual([]);
 
     expect(events).toEqual([
       {
@@ -424,10 +419,6 @@ describe("AppController", () => {
           files: ["beta.md", "nested/gamma.md"],
           folders: ["nested"],
         } satisfies TreeUpdatedEvent,
-      },
-      {
-        channel: IPC_CHANNELS.EVENT_PROPOSALS_UPDATED,
-        payload: [],
       },
       {
         channel: IPC_CHANNELS.EVENT_PROPOSAL_HISTORY_UPDATED,
@@ -442,18 +433,23 @@ describe("AppController", () => {
     expect(afterSwitch.files).toEqual(["beta.md", "nested/gamma.md"]);
   });
 
-  it("pushes proposals:updated with diffLines and baseHash on incoming MCP propose_edit and on accept/reject", async () => {
+  it("applies incoming MCP edit_file directly to disk, live-syncs active buffer, emits agent:edit-applied, and rejects stale expectedBaseHash", async () => {
     const workspaceDir = createWorkspaceDir({
       "notes.md": "# Notes\nLine 1\n",
       "todo.md": "- [ ] Item\n",
     });
 
-    const { controller, events } = createController();
+    const historyDir = path.join(makeTempDir("saphren-ctrl-hist-"), "history");
+    tempDirs.push(path.dirname(historyDir));
+    const { controller, events } = createController({
+      proposalHistoryStore: new ProposalHistoryStore({ historyDir }),
+    });
     await controller.openWorkspace(workspaceDir);
+    controller.openFile("notes.md");
 
     const mcpStatus = await controller.startMcp();
     expect(mcpStatus.connectedClients).toBe(0);
-    const conn = await connectMcpClient(mcpStatus);
+    const conn = await connectMcpClient(mcpStatus, { name: "claude-code", version: "1.5.0" });
     clients.push(conn);
     expect(controller.getMcpStatus().connectedClients).toBe(1);
 
@@ -464,74 +460,68 @@ describe("AppController", () => {
 
     events.length = 0;
 
-    const proposedText = "# Notes\nLine 1\nLine 2\n";
-    const proposeRes = parseToolJson<{
-      id: string;
+    const updatedText = "# Notes\nLine 1\nLine 2\n";
+    const editRes = parseToolJson<{
+      historyEntryId: string;
       path: string;
       baseHash: string;
+      resultHash: string;
       status: string;
     }>(
       await conn.client.callTool({
-        name: "propose_edit",
+        name: "edit_file",
         arguments: {
           path: "notes.md",
-          newContent: proposedText,
+          newContent: updatedText,
           reason: "Add line 2",
+          expectedBaseHash: hashContent("# Notes\nLine 1\n"),
         },
       }),
     );
 
-    expect(proposeRes.status).toBe("pending_review");
-    expect(proposeRes.baseHash).toBe(hashContent("# Notes\nLine 1\n"));
+    expect(editRes.status).toBe("applied");
+    expect(editRes.baseHash).toBe(hashContent("# Notes\nLine 1\n"));
+    expect(editRes.resultHash).toBe(hashContent(updatedText));
 
-    // Disk must remain untouched until explicit user acceptance.
-    expect(fs.readFileSync(path.join(workspaceDir, "notes.md"), "utf8")).toBe("# Notes\nLine 1\n");
+    // Disk and live open editor buffer are updated immediately.
+    expect(fs.readFileSync(path.join(workspaceDir, "notes.md"), "utf8")).toBe(updatedText);
+    expect(controller.getWorkspaceState()?.activeFile?.content).toBe(updatedText);
+    expect(controller.getWorkspaceState()?.activeFile?.isDirty).toBe(false);
 
-    const proposalEvents = events.filter(
-      (e) => e.channel === IPC_CHANNELS.EVENT_PROPOSALS_UPDATED,
-    );
-    expect(proposalEvents).toHaveLength(1);
-
-    const pushedProposals = proposalEvents[0]!.payload as readonly PendingChange[];
-    expect(pushedProposals).toHaveLength(1);
-    expect(pushedProposals[0]).toMatchObject({
-      id: proposeRes.id,
+    // agent:edit-applied carries entryId, operation, actor, and synced openFile.
+    const appliedEvents = events.filter((e) => e.channel === IPC_CHANNELS.EVENT_AGENT_EDIT_APPLIED);
+    expect(appliedEvents).toHaveLength(1);
+    const appliedPayload = appliedEvents[0]!.payload as AgentEditAppliedEvent;
+    expect(appliedPayload).toMatchObject({
+      entryId: editRes.historyEntryId,
       path: "notes.md",
-      baseHash: hashContent("# Notes\nLine 1\n"),
-      proposedContent: proposedText,
-      reason: "Add line 2",
+      operation: "edit",
+      entryKind: "file",
+      actor: { name: "claude-code", version: "1.5.0" },
+      canRevert: true,
     });
-    expect(pushedProposals[0]!.diffLines).toEqual([
-      { type: "context", value: "# Notes" },
-      { type: "context", value: "Line 1" },
-      { type: "added", value: "Line 2" },
-    ]);
+    expect(appliedPayload.openFile?.content).toBe(updatedText);
 
-    // Accept the proposal and verify disk + pushed empty list.
-    const acceptResult = await controller.acceptProposal(proposeRes.id);
-    expect(acceptResult.status).toBe("accepted");
-    expect(fs.readFileSync(path.join(workspaceDir, "notes.md"), "utf8")).toBe(proposedText);
+    // Stale expectedBaseHash is rejected without modifying disk or emitting another event.
+    events.length = 0;
+    const staleCall = await conn.client.callTool({
+      name: "edit_file",
+      arguments: {
+        path: "notes.md",
+        newContent: "# Clobbered\n",
+        reason: "Stale edit",
+        expectedBaseHash: hashContent("# Notes\nLine 1\n"),
+      },
+    });
+    expect(staleCall.isError).toBe(true);
+    expect(fs.readFileSync(path.join(workspaceDir, "notes.md"), "utf8")).toBe(updatedText);
+    expect(events.filter((e) => e.channel === IPC_CHANNELS.EVENT_AGENT_EDIT_APPLIED)).toEqual([]);
 
-    const afterAccept = events.filter((e) => e.channel === IPC_CHANNELS.EVENT_PROPOSALS_UPDATED);
-    expect(afterAccept).toHaveLength(2);
-    expect(afterAccept[1]!.payload).toEqual([]);
-
-    // Propose another edit and reject it; verify pushed empty list and disk untouched.
-    const rejectRes = parseToolJson<{ id: string }>(
-      await conn.client.callTool({
-        name: "propose_edit",
-        arguments: {
-          path: "todo.md",
-          newContent: "- [x] Item\n",
-          reason: "Mark done",
-        },
-      }),
-    );
-    controller.rejectProposal(rejectRes.id);
-    expect(fs.readFileSync(path.join(workspaceDir, "todo.md"), "utf8")).toBe("- [ ] Item\n");
-
-    const afterReject = events.filter((e) => e.channel === IPC_CHANNELS.EVENT_PROPOSALS_UPDATED);
-    expect(afterReject.at(-1)!.payload).toEqual([]);
+    // Instant undo using the entryId from agent:edit-applied restores the original file & buffer.
+    const undoRes = await controller.revertProposalHistory(appliedPayload.entryId);
+    expect(undoRes.status).toBe("reverted");
+    expect(fs.readFileSync(path.join(workspaceDir, "notes.md"), "utf8")).toBe("# Notes\nLine 1\n");
+    expect(controller.getWorkspaceState()?.activeFile?.content).toBe("# Notes\nLine 1\n");
   });
 
   it("manages active file editing and forwards watcher reload and external-conflict events", async () => {
@@ -623,7 +613,7 @@ describe("AppController", () => {
     ).rejects.toThrow();
   });
 
-  it("renames the active file with watcher suppression, proposal migration, and live MCP sync", async () => {
+  it("renames the active file with watcher suppression and live MCP sync", async () => {
     const workspaceDir = createWorkspaceDir({
       "notes.md": "# Notes\nLine 1\n",
       "other.md": "# Other\n",
@@ -638,41 +628,22 @@ describe("AppController", () => {
     controller.openFile("notes.md");
     controller.updateBuffer("# Notes\nLine 1\nUnsaved edit\n");
 
-    const proposeRes = parseToolJson<{ id: string; path: string; baseHash: string }>(
-      await conn.client.callTool({
-        name: "propose_edit",
-        arguments: {
-          path: "notes.md",
-          newContent: "# Notes\nLine 1\nUnsaved edit\nAgent line\n",
-          reason: "Append agent line",
-        },
-      }),
-    );
-    expect(proposeRes.path).toBe("notes.md");
-
     events.length = 0;
 
-    // Rename the dirty active file that also has a pending proposal.
+    // Rename the dirty active file.
     const renamed = controller.renameFile("project-plan.md");
     expect(renamed.oldPath).toBe("notes.md");
     expect(renamed.buffer.path).toBe("project-plan.md");
     expect(renamed.buffer.isDirty).toBe(true);
     expect(renamed.buffer.hasExternalConflict).toBe(false);
     expect(renamed.files).toEqual(["other.md", "project-plan.md"]);
-    expect(renamed.migratedProposal?.id).toBe(proposeRes.id);
-    expect(renamed.migratedProposal?.path).toBe("project-plan.md");
 
-    // Verify immediate tree + proposal updates were pushed.
     const treeEvents = events.filter((e) => e.channel === IPC_CHANNELS.EVENT_TREE_UPDATED);
     expect(treeEvents.length).toBeGreaterThanOrEqual(1);
     expect((treeEvents[0]!.payload as TreeUpdatedEvent).files).toEqual([
       "other.md",
       "project-plan.md",
     ]);
-
-    const proposalEvents = events.filter((e) => e.channel === IPC_CHANNELS.EVENT_PROPOSALS_UPDATED);
-    expect(proposalEvents).toHaveLength(1);
-    expect((proposalEvents[0]!.payload as PendingChange[])[0]?.path).toBe("project-plan.md");
 
     // Wait past chokidar debounce window to confirm zero spurious conflict/reload events.
     await new Promise((resolve) => setTimeout(resolve, 250));
@@ -700,9 +671,19 @@ describe("AppController", () => {
       isDirty: true,
     });
 
-    // Accepting the migrated proposal writes to the renamed file on disk.
-    const acceptResult = await controller.acceptProposal(proposeRes.id);
-    expect(acceptResult.status).toBe("accepted");
+    // Editing via MCP writes directly to the renamed file on disk and clears dirty state.
+    const editRes = parseToolJson<{ status: string; path: string }>(
+      await conn.client.callTool({
+        name: "edit_file",
+        arguments: {
+          path: "project-plan.md",
+          newContent: "# Notes\nLine 1\nUnsaved edit\nAgent line\n",
+          reason: "Append agent line",
+          expectedBaseHash: readRes.contentHash,
+        },
+      }),
+    );
+    expect(editRes.status).toBe("applied");
     expect(fs.readFileSync(path.join(workspaceDir, "project-plan.md"), "utf8")).toBe(
       "# Notes\nLine 1\nUnsaved edit\nAgent line\n",
     );
@@ -739,18 +720,8 @@ describe("AppController", () => {
     const secondFile = controller.createFile({ parentDir: "Untitled" });
     expect(secondFile.path).toBe("Untitled/Untitled 1.md");
 
-    // Make the active file dirty and stage a proposal, then rename the parent folder.
+    // Make the active file dirty, then rename the parent folder.
     controller.updateBuffer("# Draft\n");
-    const proposeRes = parseToolJson<{ id: string }>(
-      await conn.client.callTool({
-        name: "propose_edit",
-        arguments: {
-          path: "Untitled/Untitled 1.md",
-          newContent: "# Draft\nExpanded\n",
-          reason: "Expand draft",
-        },
-      }),
-    );
 
     events.length = 0;
     const renamedFolder = controller.renameFolder("Untitled", "Projects");
@@ -760,9 +731,6 @@ describe("AppController", () => {
     expect(renamedFolder.activeFile?.isDirty).toBe(true);
     expect(renamedFolder.folders).toEqual(["Projects"]);
     expect(renamedFolder.files).toEqual(["Projects/Untitled 1.md", "Projects/Untitled.md"]);
-    expect(renamedFolder.migratedProposals).toHaveLength(1);
-    expect(renamedFolder.migratedProposals[0]?.id).toBe(proposeRes.id);
-    expect(renamedFolder.migratedProposals[0]?.path).toBe("Projects/Untitled 1.md");
 
     // Wait past chokidar debounce window to confirm zero spurious conflicts.
     await new Promise((resolve) => setTimeout(resolve, 250));
@@ -988,7 +956,7 @@ describe("AppController", () => {
     expect(afterSwitch.files).toEqual(["b.md"]);
   });
 
-  it("moves files and folders via AppController with watcher suppression and proposal/tree events", async () => {
+  it("moves files and folders via AppController with watcher suppression and tree events", async () => {
     const dir = createWorkspaceDir({
       "Drafts/note.md": "# Note\n",
       "Target/existing.md": "# Existing\n",
@@ -999,8 +967,6 @@ describe("AppController", () => {
 
     controller.openFile("Drafts/note.md");
     controller.updateBuffer("# Dirty note\n");
-    const state = controller.getWorkspaceState()!;
-    const proposal = state.proposeEdit("Drafts/note.md", "# Dirty note\n+agent\n", "Expand");
 
     events.length = 0;
 
@@ -1010,21 +976,15 @@ describe("AppController", () => {
     expect(movedFile.newPath).toBe("Target/note.md");
     expect(movedFile.activeFile?.path).toBe("Target/note.md");
     expect(movedFile.activeFile?.isDirty).toBe(true);
-    expect(movedFile.migratedProposal?.id).toBe(proposal.id);
-    expect(movedFile.migratedProposal?.path).toBe("Target/note.md");
 
     const treeEvents = events.filter((e) => e.channel === IPC_CHANNELS.EVENT_TREE_UPDATED);
-    const proposalEvents = events.filter((e) => e.channel === IPC_CHANNELS.EVENT_PROPOSALS_UPDATED);
     expect(treeEvents.length).toBeGreaterThanOrEqual(1);
-    expect(proposalEvents.length).toBe(1);
-    expect((proposalEvents[0]!.payload as PendingChange[])[0]?.path).toBe("Target/note.md");
 
     // Move Target folder inside Drafts, then back to root.
     const movedFolder = controller.moveFolder("Target", "Drafts");
     expect(movedFolder.changed).toBe(true);
     expect(movedFolder.newPath).toBe("Drafts/Target");
     expect(movedFolder.activeFile?.path).toBe("Drafts/Target/note.md");
-    expect(movedFolder.migratedProposals[0]?.path).toBe("Drafts/Target/note.md");
 
     const movedBackToRoot = controller.moveFolder("Drafts/Target", "");
     expect(movedBackToRoot.changed).toBe(true);
@@ -1036,7 +996,7 @@ describe("AppController", () => {
     expect(events.filter((e) => e.channel === IPC_CHANNELS.EVENT_EXTERNAL_CONFLICT)).toEqual([]);
   });
 
-  it("guards dirty buffers and pending proposals on deleteEntry, preserves state on trash failure, and cleans up after trash", async () => {
+  it("guards dirty buffers on deleteEntry, preserves state on trash failure, and cleans up after trash", async () => {
     const dir = createWorkspaceDir({
       "Docs/active.md": "# Active\n",
       "Docs/other.md": "# Other\n",
@@ -1056,9 +1016,9 @@ describe("AppController", () => {
     });
     await controller.openWorkspace(dir);
 
-    // Clean file deletes immediately when allowDirtyOrProposals is false.
+    // Clean file deletes immediately when allowDirty is false.
     const cleanRes = await controller.deleteEntry("clean.md", "file", {
-      allowDirtyOrProposals: false,
+      allowDirty: false,
     });
     expect(cleanRes.status).toBe("deleted");
     if (cleanRes.status === "deleted") {
@@ -1068,52 +1028,42 @@ describe("AppController", () => {
     }
     expect(trashedPaths.length).toBe(1);
 
-    // Dirty active file + pending proposal inside Docs requires confirmation when unconfirmed.
+    // Dirty active file inside Docs requires confirmation when unconfirmed.
     controller.openFile("Docs/active.md");
     controller.updateBuffer("# Unsaved local edit\n");
-    const state = controller.getWorkspaceState()!;
-    const pOther = state.proposeEdit("Docs/other.md", "# Other v2\n", "Update other");
 
     const guardedRes = await controller.deleteEntry("Docs", "folder", {
-      allowDirtyOrProposals: false,
+      allowDirty: false,
     });
     expect(guardedRes.status).toBe("confirm_required");
     if (guardedRes.status === "confirm_required") {
       expect(guardedRes.impact.hasUnsavedChanges).toBe(true);
       expect(guardedRes.impact.activeFilePath).toBe("Docs/active.md");
-      expect(guardedRes.impact.affectedProposals.map((p) => p.id)).toEqual([pOther.id]);
     }
     // Disk and state remain untouched when guard triggers.
     expect(fs.existsSync(path.join(dir, "Docs/active.md"))).toBe(true);
     expect(controller.getWorkspaceState()?.activeFile?.path).toBe("Docs/active.md");
 
-    // If trashItem fails, active buffer and pending proposals remain intact.
+    // If trashItem fails, active buffer remains intact.
     shouldFailTrash = true;
     await expect(
-      controller.deleteEntry("Docs", "folder", { allowDirtyOrProposals: true }),
+      controller.deleteEntry("Docs", "folder", { allowDirty: true }),
     ).rejects.toThrow("OS Trash unavailable");
     expect(controller.getWorkspaceState()?.activeFile?.path).toBe("Docs/active.md");
-    expect(controller.listProposals().map((p) => p.id)).toEqual([pOther.id]);
 
-    // Confirmed delete succeeds, clears active buffer, drops affected proposals, and emits events.
+    // Confirmed delete succeeds, clears active buffer, and emits tree update.
     shouldFailTrash = false;
     events.length = 0;
     const confirmedRes = await controller.deleteEntry("Docs", "folder", {
-      allowDirtyOrProposals: true,
+      allowDirty: true,
     });
     expect(confirmedRes.status).toBe("deleted");
     if (confirmedRes.status === "deleted") {
       expect(confirmedRes.closedActiveFile).toBe(true);
-      expect(confirmedRes.droppedProposalIds).toEqual([pOther.id]);
       expect(confirmedRes.files).toEqual([]);
       expect(confirmedRes.folders).toEqual([]);
     }
     expect(controller.getWorkspaceState()?.activeFile).toBeNull();
-    expect(controller.listProposals()).toEqual([]);
-
-    const proposalEvents = events.filter((e) => e.channel === IPC_CHANNELS.EVENT_PROPOSALS_UPDATED);
-    expect(proposalEvents.length).toBe(1);
-    expect(proposalEvents[0]!.payload).toEqual([]);
 
     await new Promise((resolve) => setTimeout(resolve, 200));
     expect(events.filter((e) => e.channel === IPC_CHANNELS.EVENT_EXTERNAL_CONFLICT)).toEqual([]);
@@ -1135,17 +1085,12 @@ describe("AppController", () => {
 
     controller.openFile("active.md");
     controller.updateBuffer("# Dirty active\n");
-    const proposal = controller
-      .getWorkspaceState()!
-      .proposeEdit("Docs/other.md", "# Other v2\n", "Edit");
 
     const renamed = controller.renameFileAtPath("Docs/other.md", "updated.md");
     expect(renamed.changed).toBe(true);
     expect(renamed.newPath).toBe("Docs/updated.md");
     expect(renamed.activeFile?.path).toBe("active.md");
     expect(renamed.activeFile?.isDirty).toBe(true);
-    expect(renamed.migratedProposal?.id).toBe(proposal.id);
-    expect(renamed.migratedProposal?.path).toBe("Docs/updated.md");
 
     expect(await controller.revealEntry("Docs/updated.md", "file")).toBe(true);
     expect(await controller.revealEntry("Docs", "folder")).toBe(true);
@@ -1206,7 +1151,7 @@ describe("AppController", () => {
     ).toThrow(/Unsupported MCP agent/);
   });
 
-  it("routes MCP create_file and create_folder proposals through human approval and immediately emits tree updates on accept", async () => {
+  it("applies MCP create_file and create_folder directly to disk and emits tree and agent:edit-applied events", async () => {
     const dir = createWorkspaceDir({ "notes.md": "# Notes\n" });
     const { controller, events } = createController();
     await controller.openWorkspace(dir);
@@ -1217,38 +1162,16 @@ describe("AppController", () => {
 
     events.length = 0;
 
-    const fileRes = parseToolJson<{ id: string; kind: string }>(
+    const folderRes = parseToolJson<{ historyEntryId: string; kind: string; status: string }>(
       await conn.client.callTool({
-        name: "propose_create_file",
-        arguments: {
-          path: "Specs/design.md",
-          content: "# Design\n",
-          reason: "Create design doc",
-        },
-      }),
-    );
-    const folderRes = parseToolJson<{ id: string; kind: string }>(
-      await conn.client.callTool({
-        name: "propose_create_folder",
+        name: "create_folder",
         arguments: {
           path: "Archive/2026",
           reason: "Create archive folder",
         },
       }),
     );
-
-    // Proposals are pushed to the renderer, while disk remains untouched.
-    expect(controller.listProposals().map((p) => p.kind)).toEqual([
-      "create_file",
-      "create_folder",
-    ]);
-    expect(fs.existsSync(path.join(dir, "Specs"))).toBe(false);
-    expect(fs.existsSync(path.join(dir, "Archive"))).toBe(false);
-
-    // Accepting a single creation proposal immediately emits EVENT_TREE_UPDATED and EVENT_PROPOSALS_UPDATED.
-    events.length = 0;
-    const acceptedFolder = await controller.acceptProposal(folderRes.id);
-    expect(acceptedFolder.status).toBe("accepted");
+    expect(folderRes).toMatchObject({ kind: "create_folder", status: "applied" });
     expect(fs.statSync(path.join(dir, "Archive/2026")).isDirectory()).toBe(true);
 
     const folderTreeEvent = events.find((e) => e.channel === IPC_CHANNELS.EVENT_TREE_UPDATED);
@@ -1256,12 +1179,26 @@ describe("AppController", () => {
       files: ["notes.md"],
       folders: ["Archive", "Archive/2026"],
     });
-    expect(events.some((e) => e.channel === IPC_CHANNELS.EVENT_PROPOSALS_UPDATED)).toBe(true);
+    expect(
+      events.some(
+        (e) =>
+          e.channel === IPC_CHANNELS.EVENT_AGENT_EDIT_APPLIED &&
+          (e.payload as AgentEditAppliedEvent).entryId === folderRes.historyEntryId,
+      ),
+    ).toBe(true);
 
-    // acceptAllProposals also emits EVENT_TREE_UPDATED immediately for remaining creation proposals.
     events.length = 0;
-    const batch = await controller.acceptAllProposals();
-    expect(batch.accepted.map((a) => a.id)).toEqual([fileRes.id]);
+    const fileRes = parseToolJson<{ historyEntryId: string; kind: string; status: string }>(
+      await conn.client.callTool({
+        name: "create_file",
+        arguments: {
+          path: "Specs/design.md",
+          content: "# Design\n",
+          reason: "Create design doc",
+        },
+      }),
+    );
+    expect(fileRes).toMatchObject({ kind: "create_file", status: "applied" });
     expect(fs.readFileSync(path.join(dir, "Specs/design.md"), "utf8")).toBe("# Design\n");
 
     const fileTreeEvent = events.find((e) => e.channel === IPC_CHANNELS.EVENT_TREE_UPDATED);
@@ -1506,24 +1443,11 @@ describe("AppController", () => {
       vi.advanceTimersByTime(2500);
       expect(fs.readFileSync(path.join(workspaceDir, "b.md"), "utf8")).toBe("B\n");
 
-      // 6. acceptProposal on active file cancels pending timer.
-      controller.openFile("b.md");
-      controller.updateBuffer("B dirty before proposal\n");
-      const proposal = controller
-        .getWorkspaceState()!
-        .proposeEdit("b.md", "B proposed\n", "Accept proposal");
-      const accepted = await controller.acceptProposal(proposal.id);
-      expect(accepted.status).toBe("accepted");
-      events.length = 0;
-      vi.advanceTimersByTime(2500);
-      expect(events.filter((e) => e.channel === IPC_CHANNELS.EVENT_FILE_AUTO_SAVED)).toEqual([]);
-      expect(fs.readFileSync(path.join(workspaceDir, "b.md"), "utf8")).toBe("B proposed\n");
-
-      // 7. deleteEntry on active file cancels pending timer even while OS trash is in flight.
+      // 6. deleteEntry on active file cancels pending timer even while OS trash is in flight.
       controller.openFile("c.md");
       controller.updateBuffer("C dirty before trash\n");
       const deletePromise = controller.deleteEntry("c.md", "file", {
-        allowDirtyOrProposals: true,
+        allowDirty: true,
       });
       vi.advanceTimersByTime(2500);
       expect(fs.readFileSync(path.join(workspaceDir, "c.md"), "utf8")).toBe("C\n");
@@ -1730,7 +1654,7 @@ describe("AppController", () => {
     expect(personalEntry?.lastOpenFile).toBeNull();
   });
 
-  it("persists accepted MCP proposals per workspace, broadcasts summaries, serves full diffs, and cleans up on removeWorkspace", async () => {
+  it("persists direct MCP edits to history per workspace, broadcasts summaries, serves full diffs, and cleans up on removeWorkspace", async () => {
     const base = createWorkspaceDir({});
     const historyDir = path.join(base, "proposal-history");
     const registryFilePath = path.join(base, "workspaces.json");
@@ -1753,10 +1677,11 @@ describe("AppController", () => {
     const conn = await connectMcpClient(mcpStatus, { name: "claude-code", version: "1.4.0" });
     clients.push(conn);
 
-    // 1. Single accept records history and pushes lightweight summaries.
-    const editProposal = parseToolJson<{ id: string }>(
+    // 1. Direct edit records history immediately and pushes lightweight summaries + agent:edit-applied.
+    events.length = 0;
+    const editRes = parseToolJson<{ historyEntryId: string }>(
       await conn.client.callTool({
-        name: "propose_edit",
+        name: "edit_file",
         arguments: {
           path: "notes.md",
           newContent: "line 1\nline 2\n",
@@ -1765,10 +1690,6 @@ describe("AppController", () => {
       }),
     );
 
-    events.length = 0;
-    const accepted = await controller.acceptProposal(editProposal.id);
-    expect(accepted.status).toBe("accepted");
-
     const historyEvent = events.find(
       (e) => e.channel === IPC_CHANNELS.EVENT_PROPOSAL_HISTORY_UPDATED,
     );
@@ -1776,7 +1697,7 @@ describe("AppController", () => {
     const summaries = historyEvent!.payload as ProposalHistorySummary[];
     expect(summaries).toHaveLength(1);
     expect(summaries[0]).toMatchObject({
-      proposalId: editProposal.id,
+      id: editRes.historyEntryId,
       kind: "edit",
       path: "notes.md",
       source: "mcp",
@@ -1790,7 +1711,7 @@ describe("AppController", () => {
     expect(summaries[0]).not.toHaveProperty("afterContent");
     expect(summaries[0]).not.toHaveProperty("diffLines");
 
-    const fullEntry = controller.getProposalHistoryEntry(summaries[0]!.id);
+    const fullEntry = controller.getProposalHistoryEntry(editRes.historyEntryId);
     expect(fullEntry?.beforeContent).toBe("line 1\n");
     expect(fullEntry?.afterContent).toBe("line 1\nline 2\n");
     expect(fullEntry?.diffLines).toEqual([
@@ -1798,41 +1719,36 @@ describe("AppController", () => {
       { type: "added", value: "line 2" },
     ]);
 
-    // 2. Rejected proposal does not enter history.
-    const rejectedProposal = parseToolJson<{ id: string }>(
-      await conn.client.callTool({
-        name: "propose_edit",
-        arguments: { path: "todo.md", newContent: "nope\n", reason: "Reject me" },
-      }),
-    );
-    controller.rejectProposal(rejectedProposal.id);
+    // 2. Rejected stale expectedBaseHash does not enter history.
+    const staleRes = await conn.client.callTool({
+      name: "edit_file",
+      arguments: {
+        path: "todo.md",
+        newContent: "nope\n",
+        reason: "Stale edit",
+        expectedBaseHash: hashContent("wrong"),
+      },
+    });
+    expect(staleRes.isError).toBe(true);
     expect(controller.listProposalHistory()).toHaveLength(1);
 
-    // 3. Accept all records batch entries with shared batchId and path filter works.
+    // 3. Additional direct edit + create_file record immediately and path filter works.
     await conn.client.callTool({
-      name: "propose_edit",
+      name: "edit_file",
       arguments: { path: "todo.md", newContent: "- [x] item\n", reason: "Check item" },
     });
     await conn.client.callTool({
-      name: "propose_create_file",
+      name: "create_file",
       arguments: { path: "new.md", content: "# New\n", reason: "Create note" },
     });
-    const batchResult = await controller.acceptAllProposals();
-    expect(batchResult.accepted).toHaveLength(2);
-    const afterBatch = controller.listProposalHistory();
-    expect(afterBatch).toHaveLength(3);
-    expect(afterBatch[0]?.batchId).toBeTruthy();
-    expect(afterBatch[0]?.batchId).toBe(afterBatch[1]?.batchId);
+    expect(controller.listProposalHistory()).toHaveLength(3);
     expect(controller.listProposalHistory({ path: "notes.md" })).toHaveLength(1);
 
-    // 4. Move and delete proposals also persist actor attribution, previousPath, and beforeContent.
-    const moveProposal = parseToolJson<{ id: string }>(
-      await conn.client.callTool({
-        name: "propose_move",
-        arguments: { from: "new.md", to: "archive/new.md", reason: "Archive note" },
-      }),
-    );
-    expect((await controller.acceptProposal(moveProposal.id)).status).toBe("accepted");
+    // 4. Direct move and delete also persist actor attribution, previousPath, and beforeContent.
+    await conn.client.callTool({
+      name: "move_file",
+      arguments: { from: "new.md", to: "archive/new.md", reason: "Archive note" },
+    });
     const afterMove = controller.listProposalHistory();
     expect(afterMove[0]).toMatchObject({
       kind: "move",
@@ -1841,13 +1757,10 @@ describe("AppController", () => {
       actor: { name: "claude-code", version: "1.4.0" },
     });
 
-    const deleteProposal = parseToolJson<{ id: string }>(
-      await conn.client.callTool({
-        name: "propose_delete",
-        arguments: { path: "archive/new.md", reason: "Remove archived note" },
-      }),
-    );
-    expect((await controller.acceptProposal(deleteProposal.id)).status).toBe("accepted");
+    await conn.client.callTool({
+      name: "delete_file",
+      arguments: { path: "archive/new.md", reason: "Remove archived note" },
+    });
     const afterDelete = controller.listProposalHistory();
     expect(afterDelete[0]).toMatchObject({
       kind: "delete",
@@ -1882,13 +1795,10 @@ describe("AppController", () => {
 
     // 7. Removing a workspace deletes its history JSON file on disk.
     await controller.switchWorkspace(snapB.id!);
-    const editB = parseToolJson<{ id: string }>(
-      await conn.client.callTool({
-        name: "propose_edit",
-        arguments: { path: "other.md", newContent: "hello world\n", reason: "Update B" },
-      }),
-    );
-    await controller.acceptProposal(editB.id);
+    await conn.client.callTool({
+      name: "edit_file",
+      arguments: { path: "other.md", newContent: "hello world\n", reason: "Update B" },
+    });
     const historyFileB = historyStore.getHistoryFilePath(folderB);
     expect(fs.existsSync(historyFileB)).toBe(true);
 
@@ -1896,7 +1806,7 @@ describe("AppController", () => {
     expect(fs.existsSync(historyFileB)).toBe(false);
   });
 
-  it("treats proposal history write failures as non-fatal when accepting proposals", async () => {
+  it("treats history store write failures as non-fatal when applying direct MCP edits", async () => {
     const workspaceDir = createWorkspaceDir({ "notes.md": "v1\n" });
     const historyErrors: Error[] = [];
     const failingStore = new ProposalHistoryStore({
@@ -1912,24 +1822,29 @@ describe("AppController", () => {
     });
 
     await controller.openWorkspace(workspaceDir);
-    const state = controller.getWorkspaceState()!;
-    const prop = state.proposeEdit("notes.md", "v2\n", "Update to v2");
+    const mcpStatus = await controller.startMcp();
+    const conn = await connectMcpClient(mcpStatus);
+    clients.push(conn);
 
-    const result = await controller.acceptProposal(prop.id);
-    expect(result.status).toBe("accepted");
+    const res = parseToolJson<{ status: string }>(
+      await conn.client.callTool({
+        name: "edit_file",
+        arguments: { path: "notes.md", newContent: "v2\n", reason: "Update to v2" },
+      }),
+    );
+    expect(res.status).toBe("applied");
     expect(fs.readFileSync(path.join(workspaceDir, "notes.md"), "utf8")).toBe("v2\n");
     expect(historyErrors).toHaveLength(1);
     expect(historyErrors[0]?.message).toContain("Simulated disk full");
   });
 
-  it("auto-flushes dirty buffers, moves files/folders with mkdir -p, updates lastOpenFile, and routes deletes to OS Trash", async () => {
+  it("auto-flushes dirty buffers on MCP move_file, updates lastOpenFile, and routes delete_file to OS Trash", async () => {
     const base = createWorkspaceDir({});
     const registryFilePath = path.join(base, "workspaces.json");
     const defaultWorkspacesDir = path.join(base, "Saphren");
     const workspaceDir = createWorkspaceDir({
       "drafts/note.md": "# Draft\n",
       "scratch.md": "# Scratch\n",
-      "other.md": "# Other\n",
     });
 
     const trashedPaths: string[] = [];
@@ -1943,27 +1858,45 @@ describe("AppController", () => {
 
     const snap = await controller.openFolderPath(workspaceDir);
     const wsId = snap.id!;
+    const mcpStatus = await controller.startMcp();
+    const conn = await connectMcpClient(mcpStatus);
+    clients.push(conn);
 
-    // 1. Accepting a move on a dirty active file auto-flushes edits first, creates missing parents,
-    // updates activeFile.path and persisted lastOpenFile, and emits tree-updated.
+    // 1. MCP move_file on a dirty active file auto-flushes edits first, creates missing parents,
+    // updates activeFile.path and persisted lastOpenFile, and emits agent:edit-applied + tree-updated.
     controller.openFile("drafts/note.md");
     controller.updateBuffer("# Draft with unsaved edits\n");
     const state = controller.getWorkspaceState()!;
-    const fileMove = state.proposeMove("drafts/note.md", "projects/q2/note.md", "Move to projects");
 
     events.length = 0;
-    const moveRes = await controller.acceptProposal(fileMove.id);
-    expect(moveRes.status).toBe("accepted");
-    if (moveRes.status === "accepted") {
-      expect(moveRes.targetPath).toBe("projects/q2/note.md");
-      expect(moveRes.openFile?.path).toBe("projects/q2/note.md");
-      expect(moveRes.openFile?.isDirty).toBe(false);
-    }
+    const moveRes = parseToolJson<{ to: string; status: string }>(
+      await conn.client.callTool({
+        name: "move_file",
+        arguments: {
+          from: "drafts/note.md",
+          to: "projects/q2/note.md",
+          reason: "Move to projects",
+        },
+      }),
+    );
+    expect(moveRes).toMatchObject({ to: "projects/q2/note.md", status: "applied" });
+    expect(state.activeFile?.path).toBe("projects/q2/note.md");
+    expect(state.activeFile?.isDirty).toBe(false);
     expect(fs.existsSync(path.join(workspaceDir, "drafts/note.md"))).toBe(false);
     expect(fs.readFileSync(path.join(workspaceDir, "projects/q2/note.md"), "utf8")).toBe(
       "# Draft with unsaved edits\n",
     );
     expect(events.some((e) => e.channel === IPC_CHANNELS.EVENT_TREE_UPDATED)).toBe(true);
+    const moveAppliedEvent = events.find(
+      (e) => e.channel === IPC_CHANNELS.EVENT_AGENT_EDIT_APPLIED,
+    )?.payload as AgentEditAppliedEvent | undefined;
+    expect(moveAppliedEvent).toMatchObject({
+      operation: "move",
+      path: "projects/q2/note.md",
+      previousPath: "drafts/note.md",
+      entryKind: "file",
+    });
+    expect(moveAppliedEvent?.openFile?.path).toBe("projects/q2/note.md");
 
     const readPersistedLastOpen = (): string | null | undefined => {
       const persisted = JSON.parse(fs.readFileSync(registryFilePath, "utf8")) as {
@@ -1973,81 +1906,102 @@ describe("AppController", () => {
     };
     expect(readPersistedLastOpen()).toBe("projects/q2/note.md");
 
-    // 2. Accepting a folder move remaps the open file inside it and updates lastOpenFile.
-    const folderMove = state.proposeMove("projects", "archive/projects", "Archive projects");
-    const folderMoveRes = await controller.acceptProposal(folderMove.id);
-    expect(folderMoveRes.status).toBe("accepted");
+    // 2. Folder move remaps the open file inside it and updates lastOpenFile.
+    await conn.client.callTool({
+      name: "move_file",
+      arguments: { from: "projects", to: "archive/projects", reason: "Archive projects" },
+    });
     expect(state.activeFile?.path).toBe("archive/projects/q2/note.md");
     expect(readPersistedLastOpen()).toBe("archive/projects/q2/note.md");
 
-    // 3. Batch acceptAllProposals accepts edits & moves while skipping deletes (never calls trashItem).
-    const pendingEdit = state.proposeEdit("other.md", "# Other updated\n", "Edit");
-    const pendingDel = state.proposeDelete("scratch.md", "Delete scratch");
-    const batch = await controller.acceptAllProposals();
-    expect(batch.accepted.map((a) => a.id)).toEqual([pendingEdit.id]);
-    expect(batch.skippedDeletes?.map((d) => d.id)).toEqual([pendingDel.id]);
-    expect(trashedPaths).toHaveLength(0);
-    expect(fs.existsSync(path.join(workspaceDir, "scratch.md"))).toBe(true);
-
-    // 4. Accepting a folder delete containing the active file sends to OS Trash, closes active file,
-    // clears lastOpenFile, and emits tree-updated.
-    const folderDel = state.proposeDelete("archive", "Trash archive");
-    expect(folderDel.deleteSummary).toEqual({ fileCount: 1, folderCount: 2 });
+    // 3. Folder delete containing the active file sends to OS Trash, closes active file,
+    // clears lastOpenFile, and emits agent:edit-applied (canRevert: false for folder) + tree-updated.
     events.length = 0;
-    const delRes = await controller.acceptProposal(folderDel.id);
-    expect(delRes).toEqual({
-      status: "accepted",
-      id: folderDel.id,
-      kind: "delete",
+    const delRes = parseToolJson<{
+      path: string;
+      entryKind: string;
+      fileCount?: number;
+      folderCount?: number;
+      status: string;
+    }>(
+      await conn.client.callTool({
+        name: "delete_file",
+        arguments: { path: "archive", reason: "Trash archive" },
+      }),
+    );
+    expect(delRes).toMatchObject({
       path: "archive",
       entryKind: "folder",
-      openFile: null,
-      closedActiveFile: true,
+      fileCount: 1,
+      folderCount: 2,
+      status: "applied",
     });
     expect(trashedPaths).toHaveLength(1);
     expect(trashedPaths[0]).toBe(path.join(state.root, "archive"));
     expect(state.activeFile).toBeNull();
     expect(readPersistedLastOpen()).toBeNull();
+    const deleteAppliedEvent = events.find(
+      (e) => e.channel === IPC_CHANNELS.EVENT_AGENT_EDIT_APPLIED,
+    )?.payload as AgentEditAppliedEvent | undefined;
+    expect(deleteAppliedEvent).toMatchObject({
+      operation: "delete",
+      path: "archive",
+      entryKind: "folder",
+      canRevert: false,
+      closedActiveFile: true,
+    });
     expect(events.some((e) => e.channel === IPC_CHANNELS.EVENT_TREE_UPDATED)).toBe(true);
   });
 
-  it("cancels pending auto-save timer before trashing an active dirty file on acceptProposal(delete)", async () => {
-    vi.useFakeTimers();
+  it("cancels pending auto-save timer before trashing an active dirty file on MCP delete_file", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     try {
       const workspaceDir = createWorkspaceDir({
         "active.md": "# Original\n",
       });
 
-      let resolveTrash: (() => void) | null = null;
+      let notifyTrashEntered!: () => void;
+      const trashEntered = new Promise<void>((resolve) => {
+        notifyTrashEntered = resolve;
+      });
+      let releaseTrash!: () => void;
       const trashedPaths: string[] = [];
       const { controller } = createController({
         autoSaveDelayMs: 2000,
         trashItem: async (targetPath) => {
           trashedPaths.push(targetPath);
+          notifyTrashEntered();
           await new Promise<void>((resolve) => {
-            resolveTrash = resolve;
+            releaseTrash = resolve;
           });
           fs.rmSync(targetPath, { force: true });
         },
       });
       await controller.openWorkspace(workspaceDir);
 
+      const mcpStatus = await controller.startMcp();
+      const conn = await connectMcpClient(mcpStatus);
+      clients.push(conn);
+
       controller.openFile("active.md");
       controller.updateBuffer("# Dirty text that must not recreate file\n");
 
-      const delProp = controller.getWorkspaceState()!.proposeDelete("active.md", "Trash note");
-      const acceptPromise = controller.acceptProposal(delProp.id);
+      const deletePromise = conn.client.callTool({
+        name: "delete_file",
+        arguments: { path: "active.md", reason: "Trash note" },
+      });
 
-      // Advance past auto-save timer while OS trash is in flight: file must NOT be rewritten.
+      // Wait until trashItem has been entered before advancing fake timers.
+      await trashEntered;
+
       vi.advanceTimersByTime(2500);
       expect(fs.readFileSync(path.join(workspaceDir, "active.md"), "utf8")).toBe("# Original\n");
 
-      resolveTrash!();
-      const accepted = await acceptPromise;
-      expect(accepted.status).toBe("accepted");
+      releaseTrash();
+      const res = parseToolJson<{ status: string }>(await deletePromise);
+      expect(res.status).toBe("applied");
       expect(trashedPaths).toHaveLength(1);
 
-      // Advance again after trash completes: file must NOT be recreated.
       vi.advanceTimersByTime(2500);
       expect(fs.existsSync(path.join(workspaceDir, "active.md"))).toBe(false);
       expect(controller.getWorkspaceState()?.activeFile).toBeNull();
@@ -2056,7 +2010,7 @@ describe("AppController", () => {
     }
   });
 
-  it("reverts accepted edit, create_file, create_folder, move, and delete history entries via AppController", async () => {
+  it("reverts direct MCP edit, create_file, create_folder, move, and delete entries via AppController", async () => {
     const base = createWorkspaceDir({});
     const historyDir = path.join(base, "proposal-history");
     const registryFilePath = path.join(base, "workspaces.json");
@@ -2084,18 +2038,16 @@ describe("AppController", () => {
     const conn = await connectMcpClient(mcpStatus, { name: "claude-code", version: "1.4.0" });
     clients.push(conn);
 
-    // 1. Revert accepted edit: updates disk + active buffer, marks revertedAt, blocks second revert.
+    // 1. Revert direct edit: updates disk + active buffer, marks revertedAt, blocks second revert.
     controller.openFile("notes.md");
-    const editProp = parseToolJson<{ id: string }>(
+    const editRes = parseToolJson<{ historyEntryId: string }>(
       await conn.client.callTool({
-        name: "propose_edit",
+        name: "edit_file",
         arguments: { path: "notes.md", newContent: "v2\n", reason: "Update notes" },
       }),
     );
-    await controller.acceptProposal(editProp.id);
-    const editHistId = controller.listProposalHistory()[0]!.id;
+    const editHistId = editRes.historyEntryId;
 
-    // Modify buffer first to verify hash_mismatch conflict, then force: true succeeds.
     controller.updateBuffer("v3 user edit\n");
     const editConflict = await controller.revertProposalHistory(editHistId);
     expect(editConflict).toMatchObject({
@@ -2120,19 +2072,17 @@ describe("AppController", () => {
       conflictReason: "already_reverted",
     });
 
-    // 2. Revert accepted create_file: closes active file if open, trashes file, updates tree.
-    const createFileProp = parseToolJson<{ id: string }>(
+    // 2. Revert direct create_file: closes active file if open, trashes file, updates tree.
+    const createFileRes = parseToolJson<{ historyEntryId: string }>(
       await conn.client.callTool({
-        name: "propose_create_file",
+        name: "create_file",
         arguments: { path: "created.md", content: "# Created\n", reason: "Create note" },
       }),
     );
-    await controller.acceptProposal(createFileProp.id);
-    const createFileHistId = controller.listProposalHistory()[0]!.id;
     controller.openFile("created.md");
 
     events.length = 0;
-    const revertedCreateFile = await controller.revertProposalHistory(createFileHistId);
+    const revertedCreateFile = await controller.revertProposalHistory(createFileRes.historyEntryId);
     expect(revertedCreateFile).toMatchObject({
       status: "reverted",
       kind: "create_file",
@@ -2144,41 +2094,39 @@ describe("AppController", () => {
     expect(trashedPaths).toContain(path.join(controller.getWorkspaceState()!.root, "created.md"));
     expect(events.some((e) => e.channel === IPC_CHANNELS.EVENT_TREE_UPDATED)).toBe(true);
 
-    // 3. Revert accepted create_folder: detects non-empty folder_not_empty and supports force: true.
-    const createDirProp = parseToolJson<{ id: string }>(
+    // 3. Revert direct create_folder: detects non-empty folder_not_empty and supports force: true.
+    const createDirRes = parseToolJson<{ historyEntryId: string }>(
       await conn.client.callTool({
-        name: "propose_create_folder",
+        name: "create_folder",
         arguments: { path: "scratch-dir", reason: "Create folder" },
       }),
     );
-    await controller.acceptProposal(createDirProp.id);
-    const createDirHistId = controller.listProposalHistory()[0]!.id;
     fs.writeFileSync(path.join(workspaceDir, "scratch-dir/added.md"), "# Added\n");
 
-    const dirConflict = await controller.revertProposalHistory(createDirHistId);
+    const dirConflict = await controller.revertProposalHistory(createDirRes.historyEntryId);
     expect(dirConflict).toMatchObject({
       status: "conflict",
       conflictReason: "folder_not_empty",
       canForceRevert: true,
       folderSummary: { fileCount: 1, folderCount: 0 },
     });
-    const forcedDir = await controller.revertProposalHistory(createDirHistId, { force: true });
+    const forcedDir = await controller.revertProposalHistory(createDirRes.historyEntryId, {
+      force: true,
+    });
     expect(forcedDir.status).toBe("reverted");
     expect(fs.existsSync(path.join(workspaceDir, "scratch-dir"))).toBe(false);
 
-    // 4. Revert accepted move (folder): moves back to previousPath and updates active file.
+    // 4. Revert direct move (folder): moves back to previousPath and updates active file.
     controller.openFile("docs/guide.md");
-    const moveProp = parseToolJson<{ id: string }>(
+    const moveRes = parseToolJson<{ historyEntryId: string }>(
       await conn.client.callTool({
-        name: "propose_move",
+        name: "move_file",
         arguments: { from: "docs", to: "archive/docs", reason: "Archive docs" },
       }),
     );
-    await controller.acceptProposal(moveProp.id);
     expect(controller.getWorkspaceState()?.activeFile?.path).toBe("archive/docs/guide.md");
-    const moveHistId = controller.listProposalHistory()[0]!.id;
 
-    const revertedMove = await controller.revertProposalHistory(moveHistId);
+    const revertedMove = await controller.revertProposalHistory(moveRes.historyEntryId);
     expect(revertedMove).toMatchObject({
       status: "reverted",
       kind: "move",
@@ -2189,19 +2137,17 @@ describe("AppController", () => {
     expect(controller.getWorkspaceState()?.activeFile?.path).toBe("docs/guide.md");
     expect(fs.existsSync(path.join(workspaceDir, "docs/guide.md"))).toBe(true);
 
-    // 5. Revert accepted delete (file): restores deleted content and emits tree-updated.
-    const delProp = parseToolJson<{ id: string }>(
+    // 5. Revert direct delete (file): restores deleted content and emits tree-updated.
+    const delRes = parseToolJson<{ historyEntryId: string }>(
       await conn.client.callTool({
-        name: "propose_delete",
+        name: "delete_file",
         arguments: { path: "remove.md", reason: "Delete note" },
       }),
     );
-    await controller.acceptProposal(delProp.id);
     expect(fs.existsSync(path.join(workspaceDir, "remove.md"))).toBe(false);
-    const delHistId = controller.listProposalHistory()[0]!.id;
 
     events.length = 0;
-    const revertedDel = await controller.revertProposalHistory(delHistId);
+    const revertedDel = await controller.revertProposalHistory(delRes.historyEntryId);
     expect(revertedDel).toMatchObject({
       status: "reverted",
       kind: "delete",

@@ -2,12 +2,10 @@ import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import Search01Icon from "@hugeicons/core-free-icons/Search01Icon";
 import { HugeiconsIcon } from "@hugeicons/react";
 import type {
-  PendingChange,
   WorkspaceSearchMatch,
   WorkspaceSearchMatchRange,
   WorkspaceSearchResult,
 } from "@shared/ipc";
-import type { StaleProposalConflict } from "../types";
 
 const SEARCH_DEBOUNCE_MS = 150;
 const SNIPPET_LEAD_THRESHOLD = 28;
@@ -28,8 +26,6 @@ interface WorkspaceSearchPanelProps {
   files: readonly string[];
   activePath: string | null;
   activeContentHash: string | null;
-  proposalsByPath: ReadonlyMap<string, PendingChange>;
-  staleConflicts: ReadonlyMap<string, StaleProposalConflict>;
   onQueryChange: (query: string) => void;
   onCaseSensitiveChange: (caseSensitive: boolean) => void;
   onSelectMatch: (path: string, line: number, range?: WorkspaceSearchMatchRange) => void;
@@ -158,8 +154,6 @@ export function WorkspaceSearchPanel({
   files,
   activePath,
   activeContentHash,
-  proposalsByPath,
-  staleConflicts,
   onQueryChange,
   onCaseSensitiveChange,
   onSelectMatch,
@@ -179,14 +173,6 @@ export function WorkspaceSearchPanel({
   const [selectedMatchKey, setSelectedMatchKey] = useState<string | null>(null);
 
   const groups = useMemo(() => groupMatchesByFile(result.matches), [result.matches]);
-
-  const conflictedPaths = useMemo(() => {
-    const set = new Set<string>();
-    for (const conflict of staleConflicts.values()) {
-      set.add(conflict.path);
-    }
-    return set;
-  }, [staleConflicts]);
 
   // Focus and select query text on mount and whenever Cmd/Ctrl+Shift+F is triggered.
   useEffect(() => {
@@ -400,8 +386,6 @@ export function WorkspaceSearchPanel({
         ) : (
           groups.map((group) => {
             const isCollapsed = collapsedPaths.has(group.path);
-            const hasPending = proposalsByPath.has(group.path);
-            const hasConflict = conflictedPaths.has(group.path);
 
             return (
               <div key={group.path} className="flex flex-col">
@@ -439,18 +423,6 @@ export function WorkspaceSearchPanel({
                     )}
                   </span>
                   <span className="flex shrink-0 items-center gap-1.5">
-                    {hasConflict && (
-                      <span
-                        title="Proposal conflict"
-                        className="size-1.5 shrink-0 rounded-full bg-conflict"
-                      />
-                    )}
-                    {hasPending && (
-                      <span
-                        title={hasConflict ? "Pending proposal (conflict)" : "Pending proposal"}
-                        className="size-1.5 shrink-0 rounded-full bg-accent"
-                      />
-                    )}
                     <span className="text-[11px]/4 text-text-muted tabular-nums">
                       {group.matches.length}
                     </span>

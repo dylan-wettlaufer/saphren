@@ -10,7 +10,8 @@ import * as path from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { hashContent, WorkspaceState, type PendingChange } from "@core/index";
+import { hashContent, WorkspaceState, type ProposalHistoryRecord } from "@core/index";
+import type { AgentEditAppliedEvent } from "@shared/workspace-types";
 import {
   DEFAULT_BIND_HOST,
   MCP_PATH,
@@ -440,12 +441,12 @@ describe("SaphrenMcpServer", () => {
 
       const { tools } = await conn.client.listTools();
       expect(tools.map((t) => t.name).sort()).toEqual([
+        "create_file",
+        "create_folder",
+        "delete_file",
+        "edit_file",
         "list_files",
-        "propose_create_file",
-        "propose_create_folder",
-        "propose_delete",
-        "propose_edit",
-        "propose_move",
+        "move_file",
         "read_file",
         "search_files",
       ]);
@@ -466,18 +467,18 @@ describe("SaphrenMcpServer", () => {
       });
       expect(getToolErrorText(searchRes)).toContain("NoWorkspaceOpen");
 
-      const proposeRes = await conn.client.callTool({
-        name: "propose_edit",
+      const editRes = await conn.client.callTool({
+        name: "edit_file",
         arguments: {
           path: "notes.md",
           newContent: "# Updated\n",
           reason: "Test without workspace",
         },
       });
-      expect(getToolErrorText(proposeRes)).toContain("NoWorkspaceOpen");
+      expect(getToolErrorText(editRes)).toContain("NoWorkspaceOpen");
 
       const createFileRes = await conn.client.callTool({
-        name: "propose_create_file",
+        name: "create_file",
         arguments: {
           path: "new.md",
           content: "# New\n",
@@ -487,7 +488,7 @@ describe("SaphrenMcpServer", () => {
       expect(getToolErrorText(createFileRes)).toContain("NoWorkspaceOpen");
 
       const createFolderRes = await conn.client.callTool({
-        name: "propose_create_folder",
+        name: "create_folder",
         arguments: {
           path: "new-folder",
           reason: "Test without workspace",
@@ -496,7 +497,7 @@ describe("SaphrenMcpServer", () => {
       expect(getToolErrorText(createFolderRes)).toContain("NoWorkspaceOpen");
 
       const moveRes = await conn.client.callTool({
-        name: "propose_move",
+        name: "move_file",
         arguments: {
           from: "a.md",
           to: "b.md",
@@ -506,7 +507,7 @@ describe("SaphrenMcpServer", () => {
       expect(getToolErrorText(moveRes)).toContain("NoWorkspaceOpen");
 
       const deleteRes = await conn.client.callTool({
-        name: "propose_delete",
+        name: "delete_file",
         arguments: {
           path: "a.md",
           reason: "Test without workspace",
@@ -567,35 +568,34 @@ describe("SaphrenMcpServer", () => {
       expect(symlinkText).toContain("PathOutsideRoot");
       expect(symlinkText).not.toContain("OUTSIDE_SECRET_MD");
 
-      // Non-.md file on read_file and propose_edit
+      // Non-.md file on read_file and edit_file
       const nonMdRead = await conn.client.callTool({
         name: "read_file",
         arguments: { path: "plain.txt" },
       });
       expect(getToolErrorText(nonMdRead)).toContain("UnsupportedFileType");
 
-      const nonMdPropose = await conn.client.callTool({
-        name: "propose_edit",
+      const nonMdEdit = await conn.client.callTool({
+        name: "edit_file",
         arguments: {
           path: "plain.txt",
           newContent: "hacked",
           reason: "Attempt non-md edit",
         },
       });
-      expect(getToolErrorText(nonMdPropose)).toContain("UnsupportedFileType");
+      expect(getToolErrorText(nonMdEdit)).toContain("UnsupportedFileType");
 
-      // Path traversal on propose_edit
-      const traversalPropose = await conn.client.callTool({
-        name: "propose_edit",
+      // Path traversal on edit_file
+      const traversalEdit = await conn.client.callTool({
+        name: "edit_file",
         arguments: {
           path: "../outside.md",
           newContent: "hacked",
           reason: "Attempt traversal edit",
         },
       });
-      expect(getToolErrorText(traversalPropose)).toContain("PathOutsideRoot");
+      expect(getToolErrorText(traversalEdit)).toContain("PathOutsideRoot");
       expect(fs.readFileSync(outsideMd, "utf8")).toBe("# OUTSIDE_SECRET_MD\n");
-      expect(state.listProposals()).toHaveLength(0);
     });
 
     it("lists, reads live unsaved buffers, searches across live buffer + disk, and tracks workspace switches", async () => {
@@ -688,20 +688,21 @@ describe("SaphrenMcpServer", () => {
       expect(getToolErrorText(closedRes)).toContain("NoWorkspaceOpen");
     });
 
-    it("queues proposals via propose_edit without writing to disk and rejects stale expectedBaseHash", async () => {
+    it("applies edit_file directly to disk, syncs live buffer, emits onEditApplied, and rejects stale expectedBaseHash", async () => {
       const originalDisk = "# Plan\nInitial version\n";
       const wsDir = createWorkspaceDir({
         "plan.md": originalDisk,
       });
       const state = WorkspaceState.open(wsDir);
-      const createdProposals: PendingChange[] = [];
-      const onProposalCreated = vi.fn((proposal: PendingChange) => {
-        createdProposals.push(proposal);
+      const appliedEvents: Array<{ event: AgentEditAppliedEvent; record: ProposalHistoryRecord }> =
+        [];
+      const onEditApplied = vi.fn((event: AgentEditAppliedEvent, record: ProposalHistoryRecord) => {
+        appliedEvents.push({ event, record });
       });
 
       const server = new SaphrenMcpServer({
         getWorkspaceState: () => state,
-        onProposalCreated,
+        onEditApplied,
         port: 0,
       });
       servers.push(server);
@@ -718,62 +719,69 @@ describe("SaphrenMcpServer", () => {
         isDirty: boolean;
       }>(await conn.client.callTool({ name: "read_file", arguments: { path: "plan.md" } }));
 
-      // Queue proposal with matching expectedBaseHash
-      const proposedText = "# Plan\nExpanded section 2\n";
-      const proposeRes = parseToolJson<{
-        id: string;
+      // Apply edit directly with matching expectedBaseHash
+      const updatedText = "# Plan\nExpanded section 2\n";
+      const editRes = parseToolJson<{
+        historyEntryId: string;
         path: string;
         baseHash: string;
+        resultHash: string;
         status: string;
       }>(
         await conn.client.callTool({
-          name: "propose_edit",
+          name: "edit_file",
           arguments: {
             path: "plan.md",
-            newContent: proposedText,
+            newContent: updatedText,
             reason: "Expand section 2",
             expectedBaseHash: readRes.contentHash,
           },
         }),
       );
 
-      expect(proposeRes.path).toBe("plan.md");
-      expect(proposeRes.baseHash).toBe(readRes.contentHash);
-      expect(proposeRes.status).toBe("pending_review");
-      expect(proposeRes.id.length).toBeGreaterThan(0);
+      expect(editRes.path).toBe("plan.md");
+      expect(editRes.baseHash).toBe(readRes.contentHash);
+      expect(editRes.resultHash).toBe(hashContent(updatedText));
+      expect(editRes.status).toBe("applied");
+      expect(editRes.historyEntryId.length).toBeGreaterThan(0);
 
-      // Callback fired and proposal queued in core
-      expect(onProposalCreated).toHaveBeenCalledTimes(1);
-      expect(createdProposals[0]?.id).toBe(proposeRes.id);
-      const queued = state.getProposal(proposeRes.id);
-      expect(queued).not.toBeNull();
-      expect(queued?.proposedContent).toBe(proposedText);
-      expect(queued?.reason).toBe("Expand section 2");
+      // Disk is immediately updated and callback fired with matching history record
+      expect(fs.readFileSync(path.join(wsDir, "plan.md"), "utf8")).toBe(updatedText);
+      expect(onEditApplied).toHaveBeenCalledTimes(1);
+      expect(appliedEvents[0]?.event).toMatchObject({
+        entryId: editRes.historyEntryId,
+        path: "plan.md",
+        operation: "edit",
+        canRevert: true,
+      });
+      expect(appliedEvents[0]?.record).toMatchObject({
+        id: editRes.historyEntryId,
+        beforeContent: originalDisk,
+        afterContent: updatedText,
+        reason: "Expand section 2",
+      });
 
-      // Disk MUST remain untouched
-      expect(fs.readFileSync(path.join(wsDir, "plan.md"), "utf8")).toBe(originalDisk);
-
-      // User edits plan.md in the live buffer -> previous hash is now stale
+      // User edits plan.md in the live buffer -> previous resultHash is now stale
       state.openFile("plan.md");
       state.updateBuffer("plan.md", "# Plan\nUser edited line\n");
 
       const staleRes = await conn.client.callTool({
-        name: "propose_edit",
+        name: "edit_file",
         arguments: {
           path: "plan.md",
           newContent: "# Plan\nStale rewrite\n",
           reason: "Rewrite using outdated snapshot",
-          expectedBaseHash: readRes.contentHash,
+          expectedBaseHash: editRes.resultHash,
         },
       });
       const staleError = getToolErrorText(staleRes);
       expect(staleError).toContain("StaleBaseHash");
       expect(staleError).toContain("read_file");
 
-      // Original proposal was NOT replaced and callback was NOT fired again
-      expect(onProposalCreated).toHaveBeenCalledTimes(1);
-      expect(state.getProposal(proposeRes.id)).not.toBeNull();
-      expect(fs.readFileSync(path.join(wsDir, "plan.md"), "utf8")).toBe(originalDisk);
+      // Callback was NOT fired again and disk + live buffer remained untouched
+      expect(onEditApplied).toHaveBeenCalledTimes(1);
+      expect(fs.readFileSync(path.join(wsDir, "plan.md"), "utf8")).toBe(updatedText);
+      expect(state.activeFile?.content).toBe("# Plan\nUser edited line\n");
     });
 
     it("supports concurrent sessions and cleans up terminated sessions", async () => {
@@ -829,7 +837,7 @@ describe("SaphrenMcpServer", () => {
       expect(stillWorking.files).toEqual(["doc.md"]);
     });
 
-    it("lists folders (including empty ones) and stages file/folder creations without writing to disk", async () => {
+    it("lists folders (including empty ones) and creates files/folders directly on disk", async () => {
       const wsDir = createWorkspaceDir({
         "notes.md": "# Notes\n",
       });
@@ -837,14 +845,14 @@ describe("SaphrenMcpServer", () => {
       fs.mkdirSync(path.join(wsDir, "Projects/Q1"), { recursive: true });
 
       const state = WorkspaceState.open(wsDir);
-      const createdProposals: PendingChange[] = [];
-      const onProposalCreated = vi.fn((proposal: PendingChange) => {
-        createdProposals.push(proposal);
+      const appliedEvents: AgentEditAppliedEvent[] = [];
+      const onEditApplied = vi.fn((event: AgentEditAppliedEvent) => {
+        appliedEvents.push(event);
       });
 
       const server = new SaphrenMcpServer({
         getWorkspaceState: () => state,
-        onProposalCreated,
+        onEditApplied,
         port: 0,
       });
       servers.push(server);
@@ -862,15 +870,16 @@ describe("SaphrenMcpServer", () => {
         folders: ["EmptyFolder", "Projects", "Projects/Q1"],
       });
 
-      // propose_create_file with nested missing parents + optional empty content.
+      // create_file with nested missing parents + optional empty content.
       const fileRes = parseToolJson<{
-        id: string;
+        historyEntryId: string;
         path: string;
+        resultHash: string;
         kind: string;
         status: string;
       }>(
         await conn.client.callTool({
-          name: "propose_create_file",
+          name: "create_file",
           arguments: {
             path: "Projects/Q2/roadmap.md",
             content: "# Q2 Roadmap\n",
@@ -878,61 +887,67 @@ describe("SaphrenMcpServer", () => {
           },
         }),
       );
-      expect(fileRes.kind).toBe("create_file");
-      expect(fileRes.path).toBe("Projects/Q2/roadmap.md");
-      expect(fileRes.status).toBe("pending_review");
+      expect(fileRes).toMatchObject({
+        kind: "create_file",
+        path: "Projects/Q2/roadmap.md",
+        resultHash: hashContent("# Q2 Roadmap\n"),
+        status: "applied",
+      });
+      expect(fs.readFileSync(path.join(wsDir, "Projects/Q2/roadmap.md"), "utf8")).toBe(
+        "# Q2 Roadmap\n",
+      );
 
       const emptyFileRes = parseToolJson<{
-        id: string;
+        historyEntryId: string;
         path: string;
+        resultHash: string;
         kind: string;
         status: string;
       }>(
         await conn.client.callTool({
-          name: "propose_create_file",
+          name: "create_file",
           arguments: {
             path: "scratch.md",
             reason: "Create empty scratchpad",
           },
         }),
       );
-      expect(state.getProposal(emptyFileRes.id)?.proposedContent).toBe("");
+      expect(emptyFileRes.resultHash).toBe(hashContent(""));
+      expect(fs.readFileSync(path.join(wsDir, "scratch.md"), "utf8")).toBe("");
 
-      // propose_create_folder with nested missing parents.
+      // create_folder with nested missing parents.
       const folderRes = parseToolJson<{
-        id: string;
+        historyEntryId: string;
         path: string;
         kind: string;
         status: string;
       }>(
         await conn.client.callTool({
-          name: "propose_create_folder",
+          name: "create_folder",
           arguments: {
             path: "Research/2026",
             reason: "Organize 2026 research notes",
           },
         }),
       );
-      expect(folderRes.kind).toBe("create_folder");
-      expect(folderRes.path).toBe("Research/2026");
-      expect(folderRes.status).toBe("pending_review");
+      expect(folderRes).toMatchObject({
+        kind: "create_folder",
+        path: "Research/2026",
+        status: "applied",
+      });
+      expect(fs.statSync(path.join(wsDir, "Research/2026")).isDirectory()).toBe(true);
 
-      expect(onProposalCreated).toHaveBeenCalledTimes(3);
-      expect(createdProposals.map((p) => p.kind)).toEqual([
+      expect(onEditApplied).toHaveBeenCalledTimes(3);
+      expect(appliedEvents.map((e) => e.operation)).toEqual([
         "create_file",
         "create_file",
         "create_folder",
       ]);
 
-      // Disk MUST remain completely untouched.
-      expect(fs.existsSync(path.join(wsDir, "Projects/Q2"))).toBe(false);
-      expect(fs.existsSync(path.join(wsDir, "scratch.md"))).toBe(false);
-      expect(fs.existsSync(path.join(wsDir, "Research"))).toBe(false);
-
       // Rejects existing paths, traversal, dotfiles, and non-.md files without leaking OS paths.
       const existingErr = getToolErrorText(
         await conn.client.callTool({
-          name: "propose_create_file",
+          name: "create_file",
           arguments: { path: "notes.md", content: "dup", reason: "Duplicate" },
         }),
       );
@@ -941,7 +956,7 @@ describe("SaphrenMcpServer", () => {
 
       const traversalErr = getToolErrorText(
         await conn.client.callTool({
-          name: "propose_create_folder",
+          name: "create_folder",
           arguments: { path: "../escape", reason: "Escape" },
         }),
       );
@@ -950,7 +965,7 @@ describe("SaphrenMcpServer", () => {
 
       const dotfileErr = getToolErrorText(
         await conn.client.callTool({
-          name: "propose_create_file",
+          name: "create_file",
           arguments: { path: ".secret.md", content: "x", reason: "Hidden" },
         }),
       );
@@ -958,7 +973,7 @@ describe("SaphrenMcpServer", () => {
 
       const nonMdErr = getToolErrorText(
         await conn.client.callTool({
-          name: "propose_create_file",
+          name: "create_file",
           arguments: { path: "script.ts", content: "x", reason: "Non md" },
         }),
       );
@@ -971,9 +986,13 @@ describe("SaphrenMcpServer", () => {
       writeFile(wsDir, "a.md", "# A\n");
       writeFile(wsDir, "b.md", "# B\n");
       const state = WorkspaceState.open(wsDir);
+      const recordsById = new Map<string, ProposalHistoryRecord>();
 
       const server = new SaphrenMcpServer({
         getWorkspaceState: () => state,
+        onEditApplied: (_event, record) => {
+          recordsById.set(record.id, record);
+        },
         port: 0,
       });
       servers.push(server);
@@ -985,37 +1004,37 @@ describe("SaphrenMcpServer", () => {
       const cursorConn = await connectClient(status, { name: "cursor", version: "2.4.1" });
       clients.push(cursorConn);
 
-      // Client 1 proposes AFTER Client 2 initialized to ensure no singleton overwrite occurs.
-      const editA = parseToolJson<{ id: string }>(
+      // Client 1 writes AFTER Client 2 initialized to ensure no singleton overwrite occurs.
+      const editA = parseToolJson<{ historyEntryId: string }>(
         await claudeConn.client.callTool({
-          name: "propose_edit",
+          name: "edit_file",
           arguments: { path: "a.md", newContent: "# A updated\n", reason: "Claude edit" },
         }),
       );
-      const editB = parseToolJson<{ id: string }>(
+      const editB = parseToolJson<{ historyEntryId: string }>(
         await cursorConn.client.callTool({
-          name: "propose_edit",
+          name: "edit_file",
           arguments: { path: "b.md", newContent: "# B updated\n", reason: "Cursor edit" },
         }),
       );
-      const createFolder = parseToolJson<{ id: string }>(
+      const createFolder = parseToolJson<{ historyEntryId: string }>(
         await claudeConn.client.callTool({
-          name: "propose_create_folder",
+          name: "create_folder",
           arguments: { path: "notes", reason: "Claude folder" },
         }),
       );
 
-      expect(state.getProposal(editA.id)?.source).toBe("mcp");
-      expect(state.getProposal(editA.id)?.actor).toEqual({
+      expect(recordsById.get(editA.historyEntryId)?.source).toBe("mcp");
+      expect(recordsById.get(editA.historyEntryId)?.actor).toEqual({
         name: "claude-code",
         version: "1.2.0",
       });
-      expect(state.getProposal(editB.id)?.source).toBe("mcp");
-      expect(state.getProposal(editB.id)?.actor).toEqual({
+      expect(recordsById.get(editB.historyEntryId)?.source).toBe("mcp");
+      expect(recordsById.get(editB.historyEntryId)?.actor).toEqual({
         name: "cursor",
         version: "2.4.1",
       });
-      expect(state.getProposal(createFolder.id)?.actor).toEqual({
+      expect(recordsById.get(createFolder.historyEntryId)?.actor).toEqual({
         name: "claude-code",
         version: "1.2.0",
       });
@@ -1023,33 +1042,38 @@ describe("SaphrenMcpServer", () => {
       // Raw initialize request with blank clientInfo.name defaults actor to { name: "unknown" }.
       const anonConn = await connectClient(status, { name: "   ", version: "" });
       clients.push(anonConn);
-      const anonCreate = parseToolJson<{ id: string }>(
+      const anonCreate = parseToolJson<{ historyEntryId: string }>(
         await anonConn.client.callTool({
-          name: "propose_create_file",
+          name: "create_file",
           arguments: { path: "anon.md", content: "hi\n", reason: "Anon create" },
         }),
       );
-      expect(state.getProposal(anonCreate.id)?.source).toBe("mcp");
-      expect(state.getProposal(anonCreate.id)?.actor).toEqual({ name: "unknown" });
+      expect(recordsById.get(anonCreate.historyEntryId)?.source).toBe("mcp");
+      expect(recordsById.get(anonCreate.historyEntryId)?.actor).toEqual({ name: "unknown" });
     });
 
-    it("stages propose_move and propose_delete for files and folders without mutating disk", async () => {
+    it("applies move_file and delete_file directly (routing deletes through OS Trash) and enforces safety rules", async () => {
       const wsDir = createWorkspaceDir({
         "a.md": "# A\n",
         "drafts/one.md": "# One\n",
         "drafts/nested/two.md": "# Two\n",
+        "trash-me.md": "# Trash me\n",
       });
       fs.mkdirSync(path.join(wsDir, ".git"), { recursive: true });
 
       const state = WorkspaceState.open(wsDir);
-      const createdProposals: PendingChange[] = [];
-      const onProposalCreated = vi.fn((proposal: PendingChange) => {
-        createdProposals.push(proposal);
-      });
+      const trashedTargets: string[] = [];
+      const appliedEvents: AgentEditAppliedEvent[] = [];
 
       const server = new SaphrenMcpServer({
         getWorkspaceState: () => state,
-        onProposalCreated,
+        trashItem: async (targetPath) => {
+          trashedTargets.push(targetPath);
+          fs.rmSync(targetPath, { recursive: true, force: true });
+        },
+        onEditApplied: (event) => {
+          appliedEvents.push(event);
+        },
         port: 0,
       });
       servers.push(server);
@@ -1060,16 +1084,15 @@ describe("SaphrenMcpServer", () => {
 
       // 1. Move file into a missing folder.
       const fileMoveRes = parseToolJson<{
-        id: string;
+        historyEntryId: string;
         from: string;
         to: string;
         entryKind: string;
         kind: string;
-        missingParents: string[];
         status: string;
       }>(
         await conn.client.callTool({
-          name: "propose_move",
+          name: "move_file",
           arguments: {
             from: "a.md",
             to: "projects/2026/renamed.md",
@@ -1082,22 +1105,22 @@ describe("SaphrenMcpServer", () => {
         to: "projects/2026/renamed.md",
         entryKind: "file",
         kind: "move",
-        missingParents: ["projects", "projects/2026"],
-        status: "pending_review",
+        status: "applied",
       });
+      expect(fs.existsSync(path.join(wsDir, "a.md"))).toBe(false);
+      expect(fs.readFileSync(path.join(wsDir, "projects/2026/renamed.md"), "utf8")).toBe("# A\n");
 
       // 2. Move folder into archive.
       const folderMoveRes = parseToolJson<{
-        id: string;
+        historyEntryId: string;
         from: string;
         to: string;
         entryKind: string;
         kind: string;
-        missingParents: string[];
         status: string;
       }>(
         await conn.client.callTool({
-          name: "propose_move",
+          name: "move_file",
           arguments: {
             from: "drafts",
             to: "archive/drafts",
@@ -1110,13 +1133,28 @@ describe("SaphrenMcpServer", () => {
         to: "archive/drafts",
         entryKind: "folder",
         kind: "move",
-        missingParents: ["archive"],
-        status: "pending_review",
+        status: "applied",
       });
+      expect(fs.existsSync(path.join(wsDir, "archive/drafts/nested/two.md"))).toBe(true);
 
-      // 3. Delete non-empty folder returns exact nested counts.
+      // 3. Delete file with stale expectedBaseHash fails without invoking trashItem.
+      const staleDeleteErr = getToolErrorText(
+        await conn.client.callTool({
+          name: "delete_file",
+          arguments: {
+            path: "trash-me.md",
+            reason: "Remove stale",
+            expectedBaseHash: hashContent("outdated"),
+          },
+        }),
+      );
+      expect(staleDeleteErr).toContain("StaleBaseHash");
+      expect(trashedTargets).toHaveLength(0);
+      expect(fs.existsSync(path.join(wsDir, "trash-me.md"))).toBe(true);
+
+      // 4. Delete non-empty folder routes through trashItem and returns exact nested counts.
       const folderDelRes = parseToolJson<{
-        id: string;
+        historyEntryId: string;
         path: string;
         entryKind: string;
         kind: string;
@@ -1125,34 +1163,30 @@ describe("SaphrenMcpServer", () => {
         status: string;
       }>(
         await conn.client.callTool({
-          name: "propose_delete",
+          name: "delete_file",
           arguments: {
-            path: "drafts",
+            path: "archive/drafts",
             reason: "Remove obsolete drafts",
           },
         }),
       );
       expect(folderDelRes).toMatchObject({
-        path: "drafts",
+        path: "archive/drafts",
         entryKind: "folder",
         kind: "delete",
         fileCount: 2,
         folderCount: 1,
-        status: "pending_review",
+        status: "applied",
       });
+      expect(trashedTargets).toHaveLength(1);
+      expect(fs.existsSync(path.join(wsDir, "archive/drafts"))).toBe(false);
+      expect(appliedEvents.map((e) => e.operation)).toEqual(["move", "move", "delete"]);
 
-      expect(onProposalCreated).toHaveBeenCalledTimes(3);
-      // Disk MUST remain untouched.
-      expect(fs.existsSync(path.join(wsDir, "a.md"))).toBe(true);
-      expect(fs.existsSync(path.join(wsDir, "projects"))).toBe(false);
-      expect(fs.existsSync(path.join(wsDir, "archive"))).toBe(false);
-      expect(fs.existsSync(path.join(wsDir, "drafts/nested/two.md"))).toBe(true);
-
-      // 4. Rejects non-.md file move, traversal, and .git without leaking canonical OS paths.
+      // 5. Rejects non-.md file move, traversal, and .git without leaking canonical OS paths.
       const nonMdMoveErr = getToolErrorText(
         await conn.client.callTool({
-          name: "propose_move",
-          arguments: { from: "a.md", to: "a.txt", reason: "Bad ext" },
+          name: "move_file",
+          arguments: { from: "trash-me.md", to: "a.txt", reason: "Bad ext" },
         }),
       );
       expect(nonMdMoveErr).toContain("UnsupportedFileType");
@@ -1160,16 +1194,16 @@ describe("SaphrenMcpServer", () => {
 
       const scriptMoveErr = getToolErrorText(
         await conn.client.callTool({
-          name: "propose_move",
-          arguments: { from: "a.md", to: "script.sh", reason: "Bad ext" },
+          name: "move_file",
+          arguments: { from: "trash-me.md", to: "script.sh", reason: "Bad ext" },
         }),
       );
       expect(scriptMoveErr).toContain("UnsupportedFileType");
 
       const escapeErr = getToolErrorText(
         await conn.client.callTool({
-          name: "propose_move",
-          arguments: { from: "a.md", to: "../escape.md", reason: "Escape" },
+          name: "move_file",
+          arguments: { from: "trash-me.md", to: "../escape.md", reason: "Escape" },
         }),
       );
       expect(escapeErr).toContain("PathOutsideRoot");
@@ -1177,7 +1211,7 @@ describe("SaphrenMcpServer", () => {
 
       const hiddenDeleteErr = getToolErrorText(
         await conn.client.callTool({
-          name: "propose_delete",
+          name: "delete_file",
           arguments: { path: ".git", reason: "Dangerous" },
         }),
       );

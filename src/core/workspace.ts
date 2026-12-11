@@ -1136,25 +1136,6 @@ export class Workspace {
   }
 
   /**
-   * Returns ancestor folder paths (shallowest first) of `relPath` that do not yet
-   * exist on disk inside the workspace.
-   */
-  listMissingParentFolders(relPath: string): string[] {
-    const normalized = sandbox.normalizeRelative(relPath).split(path.sep).join("/");
-    const segments = normalized.split("/").filter(Boolean);
-    const missing: string[] = [];
-
-    for (let i = 0; i < segments.length - 1; i += 1) {
-      const ancestorRel = segments.slice(0, i + 1).join("/");
-      const inspection = this.inspectCreateTarget(ancestorRel);
-      if (inspection.status === "available") {
-        missing.push(ancestorRel);
-      }
-    }
-    return missing;
-  }
-
-  /**
    * Counts all nested visible files and subfolders inside a sandboxed directory
    * (excluding dotfiles, `node_modules`, and symlink escapes) for destructive delete guardrails.
    */

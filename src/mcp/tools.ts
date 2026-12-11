@@ -1,18 +1,70 @@
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
-import { WorkspaceError, type PendingChange, type WorkspaceState } from "@core/index";
-import type { ProposalActor } from "@shared/workspace-types";
+import {
+  WorkspaceError,
+  type AppliedAgentCreateFileResult,
+  type AppliedAgentCreateFolderResult,
+  type AppliedAgentDeleteResult,
+  type AppliedAgentEditResult,
+  type AppliedAgentMoveResult,
+  type ProposalHistoryRecord,
+  type WorkspaceState,
+} from "@core/index";
+import type {
+  AgentEditAppliedEvent,
+  ProposalActor,
+  ProposalOrigin,
+} from "@shared/workspace-types";
 
 /** Getter returning the currently open workspace state, or `null` if none is open. */
 export type WorkspaceStateGetter = () => WorkspaceState | null;
+
+/** Delegate handling direct MCP mutations (implemented by `AppController` or the built-in fallback). */
+export interface McpMutationExecutor {
+  applyEdit(params: {
+    readonly path: string;
+    readonly newContent: string;
+    readonly reason: string;
+    readonly expectedBaseHash?: string;
+    readonly origin: ProposalOrigin;
+  }): Promise<AppliedAgentEditResult> | AppliedAgentEditResult;
+  applyCreateFile(params: {
+    readonly path: string;
+    readonly content: string;
+    readonly reason: string;
+    readonly origin: ProposalOrigin;
+  }): Promise<AppliedAgentCreateFileResult> | AppliedAgentCreateFileResult;
+  applyCreateFolder(params: {
+    readonly path: string;
+    readonly reason: string;
+    readonly origin: ProposalOrigin;
+  }): Promise<AppliedAgentCreateFolderResult> | AppliedAgentCreateFolderResult;
+  applyMove(params: {
+    readonly from: string;
+    readonly to: string;
+    readonly reason: string;
+    readonly expectedBaseHash?: string;
+    readonly origin: ProposalOrigin;
+  }): Promise<AppliedAgentMoveResult> | AppliedAgentMoveResult;
+  applyDelete(params: {
+    readonly path: string;
+    readonly reason: string;
+    readonly expectedBaseHash?: string;
+    readonly origin: ProposalOrigin;
+  }): Promise<AppliedAgentDeleteResult> | AppliedAgentDeleteResult;
+}
 
 /** Options for registering Saphren's workspace tools on an `McpServer` instance. */
 export interface RegisterSaphrenToolsOptions {
   /** Dynamic workspace getter evaluated on every tool invocation. */
   getWorkspaceState: WorkspaceStateGetter;
-  /** Optional hook invoked after a new edit proposal is queued. */
-  onProposalCreated?: (proposal: PendingChange) => void;
+  /** Optional OS Trash handler used by the default executor for `delete_file`. */
+  trashItem?: (targetPath: string) => Promise<void>;
+  /** Optional hook invoked after a direct mutation succeeds in the default executor. */
+  onEditApplied?: (event: AgentEditAppliedEvent, record: ProposalHistoryRecord) => void;
+  /** Optional controller-provided mutation executor coordinating watcher, history, and IPC events. */
+  mutationExecutor?: McpMutationExecutor;
   /** Per-session MCP client identity extracted during the `initialize` handshake. */
   actor?: ProposalActor;
 }
@@ -57,65 +109,67 @@ const searchFilesOutputSchema = {
   ),
 };
 
-const proposeEditInputSchema = {
+const editFileInputSchema = {
   path: z.string().min(1).describe("Relative path to an existing .md file inside the workspace."),
-  newContent: z.string().describe("Full proposed Markdown content for the file."),
-  reason: z.string().min(1).describe("Brief explanation of why this edit is proposed."),
+  newContent: z.string().describe("Full Markdown content to write to the file."),
+  reason: z.string().min(1).describe("Brief explanation of why this edit is being made."),
   expectedBaseHash: z
     .string()
     .min(1)
     .optional()
     .describe(
-      "Optional SHA-256 contentHash from read_file. Rejects the proposal if the file changed since reading.",
+      "Optional SHA-256 contentHash from read_file. Rejects the write with a conflict error if the file changed since reading.",
     ),
 };
 
-const proposeEditOutputSchema = {
-  id: z.string(),
+const editFileOutputSchema = {
+  historyEntryId: z.string(),
   path: z.string(),
   baseHash: z.string(),
-  status: z.literal("pending_review"),
+  resultHash: z.string(),
+  status: z.literal("applied"),
 };
 
-const proposeCreateFileInputSchema = {
+const createFileInputSchema = {
   path: z
     .string()
     .min(1)
     .describe(
-      "Relative path for the new .md file inside the workspace (missing parent folders are created on approval).",
+      "Relative path for the new .md file inside the workspace (missing parent folders are created automatically).",
     ),
   content: z
     .string()
     .optional()
     .describe("Optional initial Markdown content for the new file (defaults to empty)."),
-  reason: z.string().min(1).describe("Brief explanation of why this file should be created."),
+  reason: z.string().min(1).describe("Brief explanation of why this file is being created."),
 };
 
-const proposeCreateFileOutputSchema = {
-  id: z.string(),
+const createFileOutputSchema = {
+  historyEntryId: z.string(),
   path: z.string(),
+  resultHash: z.string(),
   kind: z.literal("create_file"),
-  status: z.literal("pending_review"),
+  status: z.literal("applied"),
 };
 
-const proposeCreateFolderInputSchema = {
+const createFolderInputSchema = {
   path: z
     .string()
     .min(1)
     .describe(
-      "Relative path for the new folder inside the workspace (missing parent folders are created on approval).",
+      "Relative path for the new folder inside the workspace (missing parent folders are created automatically).",
     ),
-  reason: z.string().min(1).describe("Brief explanation of why this folder should be created."),
+  reason: z.string().min(1).describe("Brief explanation of why this folder is being created."),
 };
 
-const proposeCreateFolderOutputSchema = {
-  id: z.string(),
+const createFolderOutputSchema = {
+  historyEntryId: z.string(),
   path: z.string(),
   kind: z.literal("create_folder"),
-  status: z.literal("pending_review"),
+  status: z.literal("applied"),
 };
 
-const proposeMoveInputSchema = {
+const moveFileInputSchema = {
   from: z
     .string()
     .min(1)
@@ -124,25 +178,31 @@ const proposeMoveInputSchema = {
     .string()
     .min(1)
     .describe(
-      "Destination relative path inside the workspace (files must keep a .md extension; missing parent folders are created on approval).",
+      "Destination relative path inside the workspace (files must keep a .md extension; missing parent folders are created automatically).",
     ),
   reason: z
     .string()
     .min(1)
-    .describe("Brief explanation of why this file or folder should be renamed or moved."),
+    .describe("Brief explanation of why this file or folder is being renamed or moved."),
+  expectedBaseHash: z
+    .string()
+    .min(1)
+    .optional()
+    .describe(
+      "Optional SHA-256 contentHash from read_file when moving a file. Rejects the move if the file changed since reading.",
+    ),
 };
 
-const proposeMoveOutputSchema = {
-  id: z.string(),
+const moveFileOutputSchema = {
+  historyEntryId: z.string(),
   from: z.string(),
   to: z.string(),
   entryKind: z.enum(["file", "folder"]),
   kind: z.literal("move"),
-  missingParents: z.array(z.string()),
-  status: z.literal("pending_review"),
+  status: z.literal("applied"),
 };
 
-const proposeDeleteInputSchema = {
+const deleteFileInputSchema = {
   path: z
     .string()
     .min(1)
@@ -150,17 +210,24 @@ const proposeDeleteInputSchema = {
   reason: z
     .string()
     .min(1)
-    .describe("Brief explanation of why this file or folder should be moved to OS Trash."),
+    .describe("Brief explanation of why this file or folder is being moved to OS Trash."),
+  expectedBaseHash: z
+    .string()
+    .min(1)
+    .optional()
+    .describe(
+      "Optional SHA-256 contentHash from read_file when deleting a file. Rejects the delete if the file changed since reading.",
+    ),
 };
 
-const proposeDeleteOutputSchema = {
-  id: z.string(),
+const deleteFileOutputSchema = {
+  historyEntryId: z.string(),
   path: z.string(),
   entryKind: z.enum(["file", "folder"]),
   kind: z.literal("delete"),
   fileCount: z.number().int().nonnegative().optional(),
   folderCount: z.number().int().nonnegative().optional(),
-  status: z.literal("pending_review"),
+  status: z.literal("applied"),
 };
 
 function okResult<T extends Record<string, unknown>>(payload: T): CallToolResult {
@@ -191,7 +258,9 @@ function formatWorkspaceError(err: WorkspaceError): string {
     case "NotAFile":
       return "NotAFile: Target path is not a regular file.";
     case "AlreadyExists":
-      return "AlreadyExists: A file, directory, or conflicting proposal already exists at that path.";
+      return "AlreadyExists: A file or directory already exists at that path.";
+    case "StaleBaseHash":
+      return `StaleBaseHash: ${err.message}`;
     case "InvalidFileName":
       return `InvalidFileName: ${err.reason ?? "Invalid file or folder name."}`;
     case "InvalidMove":
@@ -205,17 +274,17 @@ function formatWorkspaceError(err: WorkspaceError): string {
   }
 }
 
-function runWithWorkspace(
+async function runWithWorkspace(
   getWorkspaceState: WorkspaceStateGetter,
-  handler: (state: WorkspaceState) => CallToolResult,
-): CallToolResult {
+  handler: (state: WorkspaceState) => CallToolResult | Promise<CallToolResult>,
+): Promise<CallToolResult> {
   const state = getWorkspaceState();
   if (!state) {
     return errorResult("NoWorkspaceOpen: No workspace is currently open in Saphren.");
   }
 
   try {
-    return handler(state);
+    return await handler(state);
   } catch (err) {
     if (err instanceof WorkspaceError) {
       return errorResult(formatWorkspaceError(err));
@@ -224,20 +293,133 @@ function runWithWorkspace(
   }
 }
 
+function createDefaultMutationExecutor(
+  getWorkspaceState: WorkspaceStateGetter,
+  trashItem?: (targetPath: string) => Promise<void>,
+  onEditApplied?: (event: AgentEditAppliedEvent, record: ProposalHistoryRecord) => void,
+): McpMutationExecutor {
+  const requireState = (): WorkspaceState => {
+    const state = getWorkspaceState();
+    if (!state) {
+      throw new Error("NoWorkspaceOpen");
+    }
+    return state;
+  };
+
+  return {
+    applyEdit({ path, newContent, reason, expectedBaseHash, origin }) {
+      const state = requireState();
+      const applied = state.applyAgentEdit(path, newContent, reason, { expectedBaseHash, origin });
+      onEditApplied?.(
+        {
+          entryId: applied.historyRecord.id,
+          path: applied.path,
+          operation: "edit",
+          entryKind: "file",
+          actor: applied.historyRecord.actor,
+          canRevert: true,
+          openFile: applied.openFile,
+        },
+        applied.historyRecord,
+      );
+      return applied;
+    },
+
+    applyCreateFile({ path, content, reason, origin }) {
+      const state = requireState();
+      const applied = state.applyAgentCreateFile(path, content, reason, { origin });
+      onEditApplied?.(
+        {
+          entryId: applied.historyRecord.id,
+          path: applied.path,
+          operation: "create_file",
+          entryKind: "file",
+          actor: applied.historyRecord.actor,
+          canRevert: true,
+        },
+        applied.historyRecord,
+      );
+      return applied;
+    },
+
+    applyCreateFolder({ path, reason, origin }) {
+      const state = requireState();
+      const applied = state.applyAgentCreateFolder(path, reason, { origin });
+      onEditApplied?.(
+        {
+          entryId: applied.historyRecord.id,
+          path: applied.path,
+          operation: "create_folder",
+          entryKind: "folder",
+          actor: applied.historyRecord.actor,
+          canRevert: true,
+        },
+        applied.historyRecord,
+      );
+      return applied;
+    },
+
+    applyMove({ from, to, reason, expectedBaseHash, origin }) {
+      const state = requireState();
+      const applied = state.applyAgentMove(from, to, reason, { expectedBaseHash, origin });
+      onEditApplied?.(
+        {
+          entryId: applied.historyRecord.id,
+          path: applied.to,
+          previousPath: applied.from,
+          operation: "move",
+          entryKind: applied.entryKind,
+          actor: applied.historyRecord.actor,
+          canRevert: true,
+          openFile: applied.openFile,
+        },
+        applied.historyRecord,
+      );
+      return applied;
+    },
+
+    async applyDelete({ path, reason, expectedBaseHash, origin }) {
+      const state = requireState();
+      const prepared = state.prepareAgentDelete(path, { expectedBaseHash });
+      if (!trashItem) {
+        throw WorkspaceError.invalidMove(path, "OS trash handler is not configured");
+      }
+      await trashItem(prepared.impact.targetPath);
+      const applied = state.completeAgentDelete(prepared, reason, { origin });
+      onEditApplied?.(
+        {
+          entryId: applied.historyRecord.id,
+          path: applied.path,
+          operation: "delete",
+          entryKind: applied.entryKind,
+          actor: applied.historyRecord.actor,
+          canRevert: applied.historyRecord.beforeContent !== null,
+          closedActiveFile: applied.closedActiveFile,
+        },
+        applied.historyRecord,
+      );
+      return applied;
+    },
+  };
+}
+
 /**
  * Registers Saphren's workspace tools (`list_files`, `read_file`, `search_files`,
- * `propose_edit`, `propose_create_file`, `propose_create_folder`, `propose_move`,
- * and `propose_delete`) on the provided `McpServer`.
+ * `edit_file`, `create_file`, `create_folder`, `move_file`, and `delete_file`)
+ * on the provided `McpServer`.
  *
- * Tools never write directly to disk; all mutations are staged as proposals
- * awaiting explicit user approval.
+ * Mutations apply directly to disk (or OS Trash for deletes), validate optional
+ * `expectedBaseHash` conflict guards, and record entries immediately in edit history.
  */
 export function registerSaphrenTools(
   server: McpServer,
   options: RegisterSaphrenToolsOptions,
 ): void {
-  const { getWorkspaceState, onProposalCreated, actor } = options;
-  const origin = { source: "mcp" as const, actor: actor ?? { name: "unknown" } };
+  const { getWorkspaceState, trashItem, onEditApplied, actor } = options;
+  const executor =
+    options.mutationExecutor ??
+    createDefaultMutationExecutor(getWorkspaceState, trashItem, onEditApplied);
+  const origin: ProposalOrigin = { source: "mcp", actor: actor ?? { name: "unknown" } };
 
   server.registerTool(
     "list_files",
@@ -311,13 +493,13 @@ export function registerSaphrenTools(
   );
 
   server.registerTool(
-    "propose_edit",
+    "edit_file",
     {
-      title: "Propose Markdown Edit",
+      title: "Edit Markdown File",
       description:
-        "Stages a proposed full-file edit to an existing .md file for user review without modifying disk.",
-      inputSchema: proposeEditInputSchema,
-      outputSchema: proposeEditOutputSchema,
+        "Applies a full-file edit directly to an existing .md file on disk, live-syncs the open editor, and records the change in edit history for instant undo. Pass expectedBaseHash from read_file to reject conflicting writes.",
+      inputSchema: editFileInputSchema,
+      outputSchema: editFileOutputSchema,
       annotations: {
         readOnlyHint: false,
         destructiveHint: false,
@@ -326,36 +508,32 @@ export function registerSaphrenTools(
       },
     },
     ({ path, newContent, reason, expectedBaseHash }) =>
-      runWithWorkspace(getWorkspaceState, (state) => {
-        if (expectedBaseHash !== undefined) {
-          const current = state.readFile(path);
-          if (current.contentHash !== expectedBaseHash) {
-            return errorResult(
-              `StaleBaseHash: File '${current.path}' has changed since it was read (expected ${expectedBaseHash}, current ${current.contentHash}). Re-read the file with read_file before proposing an edit.`,
-            );
-          }
-        }
-
-        const proposal = state.proposeEdit(path, newContent, reason, origin);
-        onProposalCreated?.(proposal);
-
+      runWithWorkspace(getWorkspaceState, async () => {
+        const applied = await executor.applyEdit({
+          path,
+          newContent,
+          reason,
+          expectedBaseHash,
+          origin,
+        });
         return okResult({
-          id: proposal.id,
-          path: proposal.path,
-          baseHash: proposal.baseHash ?? "",
-          status: "pending_review",
+          historyEntryId: applied.historyRecord.id,
+          path: applied.path,
+          baseHash: applied.baseHash,
+          resultHash: applied.resultHash,
+          status: "applied",
         });
       }),
   );
 
   server.registerTool(
-    "propose_create_file",
+    "create_file",
     {
-      title: "Propose New Markdown File",
+      title: "Create Markdown File",
       description:
-        "Stages a proposed new .md file for user review without modifying disk. Missing parent folders are created automatically upon approval.",
-      inputSchema: proposeCreateFileInputSchema,
-      outputSchema: proposeCreateFileOutputSchema,
+        "Creates a new .md file directly on disk (creating missing parent folders automatically) and records the creation in edit history for instant undo.",
+      inputSchema: createFileInputSchema,
+      outputSchema: createFileOutputSchema,
       annotations: {
         readOnlyHint: false,
         destructiveHint: false,
@@ -364,27 +542,31 @@ export function registerSaphrenTools(
       },
     },
     ({ path, content, reason }) =>
-      runWithWorkspace(getWorkspaceState, (state) => {
-        const proposal = state.proposeCreateFile(path, content ?? "", reason, origin);
-        onProposalCreated?.(proposal);
-
+      runWithWorkspace(getWorkspaceState, async () => {
+        const applied = await executor.applyCreateFile({
+          path,
+          content: content ?? "",
+          reason,
+          origin,
+        });
         return okResult({
-          id: proposal.id,
-          path: proposal.path,
+          historyEntryId: applied.historyRecord.id,
+          path: applied.path,
+          resultHash: applied.resultHash,
           kind: "create_file",
-          status: "pending_review",
+          status: "applied",
         });
       }),
   );
 
   server.registerTool(
-    "propose_create_folder",
+    "create_folder",
     {
-      title: "Propose New Folder",
+      title: "Create Folder",
       description:
-        "Stages a proposed new folder for user review without modifying disk. Missing parent folders are created automatically upon approval.",
-      inputSchema: proposeCreateFolderInputSchema,
-      outputSchema: proposeCreateFolderOutputSchema,
+        "Creates a new folder directly on disk (creating missing parent folders automatically) and records the creation in edit history for instant undo.",
+      inputSchema: createFolderInputSchema,
+      outputSchema: createFolderOutputSchema,
       annotations: {
         readOnlyHint: false,
         destructiveHint: false,
@@ -393,27 +575,29 @@ export function registerSaphrenTools(
       },
     },
     ({ path, reason }) =>
-      runWithWorkspace(getWorkspaceState, (state) => {
-        const proposal = state.proposeCreateFolder(path, reason, origin);
-        onProposalCreated?.(proposal);
-
+      runWithWorkspace(getWorkspaceState, async () => {
+        const applied = await executor.applyCreateFolder({
+          path,
+          reason,
+          origin,
+        });
         return okResult({
-          id: proposal.id,
-          path: proposal.path,
+          historyEntryId: applied.historyRecord.id,
+          path: applied.path,
           kind: "create_folder",
-          status: "pending_review",
+          status: "applied",
         });
       }),
   );
 
   server.registerTool(
-    "propose_move",
+    "move_file",
     {
-      title: "Propose Move or Rename",
+      title: "Move or Rename File or Folder",
       description:
-        "Stages a proposed rename or move for an existing .md file or folder without modifying disk. Files must retain a .md extension; missing destination parent folders are created automatically upon approval.",
-      inputSchema: proposeMoveInputSchema,
-      outputSchema: proposeMoveOutputSchema,
+        "Renames or moves an existing .md file or folder directly on disk (files must retain a .md extension; missing destination parent folders are created automatically) and records the move in edit history for instant undo.",
+      inputSchema: moveFileInputSchema,
+      outputSchema: moveFileOutputSchema,
       annotations: {
         readOnlyHint: false,
         destructiveHint: false,
@@ -421,31 +605,34 @@ export function registerSaphrenTools(
         openWorldHint: false,
       },
     },
-    ({ from, to, reason }) =>
-      runWithWorkspace(getWorkspaceState, (state) => {
-        const proposal = state.proposeMove(from, to, reason, origin);
-        onProposalCreated?.(proposal);
-
+    ({ from, to, reason, expectedBaseHash }) =>
+      runWithWorkspace(getWorkspaceState, async () => {
+        const applied = await executor.applyMove({
+          from,
+          to,
+          reason,
+          expectedBaseHash,
+          origin,
+        });
         return okResult({
-          id: proposal.id,
-          from: proposal.path,
-          to: proposal.targetPath ?? to,
-          entryKind: proposal.entryKind ?? "file",
+          historyEntryId: applied.historyRecord.id,
+          from: applied.from,
+          to: applied.to,
+          entryKind: applied.entryKind,
           kind: "move",
-          missingParents: proposal.missingParents ? [...proposal.missingParents] : [],
-          status: "pending_review",
+          status: "applied",
         });
       }),
   );
 
   server.registerTool(
-    "propose_delete",
+    "delete_file",
     {
-      title: "Propose Move to Trash",
+      title: "Move File or Folder to Trash",
       description:
-        "Stages a proposed deletion of an existing .md file or folder without modifying disk. Accepting moves the target to the OS Trash (never permanent rm).",
-      inputSchema: proposeDeleteInputSchema,
-      outputSchema: proposeDeleteOutputSchema,
+        "Moves an existing .md file or folder directly to the OS Trash (never permanent rm) and records the deletion in edit history for instant undo.",
+      inputSchema: deleteFileInputSchema,
+      outputSchema: deleteFileOutputSchema,
       annotations: {
         readOnlyHint: false,
         destructiveHint: true,
@@ -453,23 +640,26 @@ export function registerSaphrenTools(
         openWorldHint: false,
       },
     },
-    ({ path, reason }) =>
-      runWithWorkspace(getWorkspaceState, (state) => {
-        const proposal = state.proposeDelete(path, reason, origin);
-        onProposalCreated?.(proposal);
-
+    ({ path, reason, expectedBaseHash }) =>
+      runWithWorkspace(getWorkspaceState, async () => {
+        const applied = await executor.applyDelete({
+          path,
+          reason,
+          expectedBaseHash,
+          origin,
+        });
         return okResult({
-          id: proposal.id,
-          path: proposal.path,
-          entryKind: proposal.entryKind ?? "file",
+          historyEntryId: applied.historyRecord.id,
+          path: applied.path,
+          entryKind: applied.entryKind,
           kind: "delete",
-          ...(proposal.deleteSummary
+          ...(applied.deleteSummary
             ? {
-                fileCount: proposal.deleteSummary.fileCount,
-                folderCount: proposal.deleteSummary.folderCount,
+                fileCount: applied.deleteSummary.fileCount,
+                folderCount: applied.deleteSummary.folderCount,
               }
             : {}),
-          status: "pending_review",
+          status: "applied",
         });
       }),
   );

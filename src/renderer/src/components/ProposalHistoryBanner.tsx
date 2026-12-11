@@ -57,7 +57,7 @@ export function ProposalHistoryBanner({
 
   return (
     <section
-      aria-label="Accepted proposal history entry"
+      aria-label="Agent edit history entry"
       className="flex shrink-0 flex-col border-b border-border bg-surface"
     >
       <div className="flex min-h-12 shrink-0 flex-wrap items-center gap-3 py-2 pr-4 pl-4 sm:pr-5 sm:pl-6">
@@ -78,7 +78,7 @@ export function ProposalHistoryBanner({
             {origin.badge}
           </span>
           {relativeTime && (
-            <span title={`Accepted ${exactTimestamp}`} className="text-[13px]/4 text-text-muted">
+            <span title={`Applied ${exactTimestamp}`} className="text-[13px]/4 text-text-muted">
               · {relativeTime}
             </span>
           )}

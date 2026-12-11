@@ -4,7 +4,6 @@ import { ProposalHistoryStore, WorkspaceRegistry } from "@core/index";
 import { McpConfigStore } from "@mcp/index";
 import {
   IPC_CHANNELS,
-  type AcceptProposalOptions,
   type CloseActiveFileOptions,
   type CreateFileOptions,
   type CreateWorkspaceInput,
@@ -220,17 +219,6 @@ function registerIpcHandlers(appController: AppController): void {
       });
     },
   );
-
-  ipcMain.handle(IPC_CHANNELS.PROPOSALS_LIST, () => appController.listProposals());
-  ipcMain.handle(
-    IPC_CHANNELS.PROPOSALS_ACCEPT,
-    (_event, id: string, options?: AcceptProposalOptions) =>
-      appController.acceptProposal(id, options),
-  );
-  ipcMain.handle(IPC_CHANNELS.PROPOSALS_REJECT, (_event, id: string) =>
-    appController.rejectProposal(id),
-  );
-  ipcMain.handle(IPC_CHANNELS.PROPOSALS_ACCEPT_ALL, () => appController.acceptAllProposals());
 
   ipcMain.handle(
     IPC_CHANNELS.HISTORY_LIST,

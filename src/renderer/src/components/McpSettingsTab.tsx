@@ -248,7 +248,7 @@ export function McpSettingsTab({
       },
       {
         id: "prompt-edit",
-        prompt: `Propose an edit to tighten the intro of ${sampleFile} in Saphren`,
+        prompt: `Tighten the intro of ${sampleFile} in Saphren`,
       },
     ],
     [sampleFile],

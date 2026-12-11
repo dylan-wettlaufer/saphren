@@ -56,34 +56,45 @@ export type SaveActiveFileResult =
       readonly diskHash: string | null;
     };
 
-/** Origin protocol that staged a proposal (`"mcp"` today, `"acp"` for future in-app chat). */
+/** Origin protocol that applied an agent change (`"mcp"` today, `"acp"` for future in-app chat). */
 export type ProposalSource = "mcp" | "acp";
 
-/** Identity of the agent/client session that staged a proposal. */
+/** Identity of the agent/client session that applied a change. */
 export interface ProposalActor {
   readonly name: string;
   readonly version?: string;
 }
 
-/** Provenance metadata attaching a proposal to its protocol source and client session. */
+/** Provenance metadata attaching an agent change to its protocol source and client session. */
 export interface ProposalOrigin {
   readonly source: ProposalSource;
   readonly actor: ProposalActor;
 }
 
-/** Discriminates edit, creation, move/rename, and delete proposals. */
-export type ProposalKind = "edit" | "create_file" | "create_folder" | "move" | "delete";
+/** Discriminates edit, creation, move/rename, and delete agent operations. */
+export type ProposalHistoryKind = "edit" | "create_file" | "create_folder" | "move" | "delete";
 
-/** Proposal kinds supported in persisted history. */
-export type ProposalHistoryKind = ProposalKind;
-
-/** Reason why accepting a pending proposal resulted in a conflict. */
-export type ProposalConflictReason =
-  | "hash_mismatch"
-  | "already_exists"
-  | "type_mismatch"
-  | "source_missing"
-  | "external_conflict";
+/** Payload broadcast on `agent:edit-applied` whenever an agent mutation succeeds. */
+export interface AgentEditAppliedEvent {
+  /** Unique UUID of the recorded edit history entry (used for instant undo). */
+  readonly entryId: string;
+  /** Forward-slash path relative to the workspace root (destination path for moves). */
+  readonly path: string;
+  /** Previous forward-slash path relative to the workspace root when `operation === "move"`. */
+  readonly previousPath?: string;
+  /** Kind of mutation applied by the agent. */
+  readonly operation: ProposalHistoryKind;
+  /** Target entry kind (`file` or `folder`). */
+  readonly entryKind?: DeleteEntryKind;
+  /** Identity of the agent/client session that applied the change. */
+  readonly actor: ProposalActor;
+  /** Whether this change can be automatically reverted via `history.revert(entryId)`. */
+  readonly canRevert: boolean;
+  /** Updated active buffer snapshot when the edit or move affected the currently open file. */
+  readonly openFile?: OpenFileBuffer | null;
+  /** `true` when deleting an entry closed the currently open active file. */
+  readonly closedActiveFile?: boolean;
+}
 
 /** Exact nested item counts inside a folder targeted for deletion. */
 export interface FolderContentSummary {
@@ -93,90 +104,53 @@ export interface FolderContentSummary {
   readonly folderCount: number;
 }
 
-/** A staged proposal awaiting explicit user approval. */
-export interface PendingChange {
-  /** Unique UUID identifying this proposal. */
-  readonly id: string;
-  /** Kind of change staged by this proposal. */
-  readonly kind: ProposalKind;
-  /** Forward-slash source/target path relative to the workspace root. */
-  readonly path: string;
-  /** Protocol source that created this proposal. */
-  readonly source: ProposalSource;
-  /** Agent/client session identity that created this proposal. */
-  readonly actor: ProposalActor;
-  /**
-   * SHA-256 hex digest of the file content at proposal time (live buffer if open, else disk)
-   * for `edit` proposals, or `null` for other proposal kinds.
-   */
-  readonly baseHash: string | null;
-  /** Full proposed Markdown content to write if accepted (empty string for non-content proposals). */
-  readonly proposedContent: string;
-  /** Human-readable explanation of why the change was proposed. */
-  readonly reason: string;
-  /** Line-by-line diff from the base content to `proposedContent` (empty for folder/move/delete proposals). */
-  readonly diffLines: readonly DiffLine[];
-  /** ISO-8601 timestamp when the proposal was created. */
-  readonly createdAt: string;
-  /** Whether the target entry is a file or folder (set for `move` and `delete`). */
-  readonly entryKind?: DeleteEntryKind;
-  /** Forward-slash destination path relative to the workspace root (set for `move`). */
-  readonly targetPath?: string;
-  /** Missing parent folder paths that will be created via `mkdir -p` on accept (set for `move`). */
-  readonly missingParents?: readonly string[];
-  /** Nested file and subfolder counts at proposal time (set for folder `delete`). */
-  readonly deleteSummary?: FolderContentSummary;
-  /** Preview text of the file to be trashed (set for file `delete`). */
-  readonly deletePreviewContent?: string;
-}
-
-/** Lightweight accepted proposal history item returned by list and push-update IPC channels. */
+/** Lightweight applied agent edit history item returned by list and push-update IPC channels. */
 export interface ProposalHistorySummary {
   /** Unique UUID identifying this history entry. */
   readonly id: string;
-  /** Original UUID of the accepted pending proposal. */
+  /** Correlation UUID matching `id` (preserved for on-disk history schema compatibility). */
   readonly proposalId: string;
-  /** Kind of accepted change. */
+  /** Kind of applied change. */
   readonly kind: ProposalHistoryKind;
-  /** Forward-slash path relative to the workspace root recorded at accept time. */
+  /** Forward-slash path relative to the workspace root recorded when applied. */
   readonly path: string;
   /** Target entry kind (`file` or `folder`) when `kind` is `"move"` or `"delete"`. */
   readonly entryKind?: DeleteEntryKind;
-  /** Previous forward-slash path for `"move"` proposals. */
+  /** Previous forward-slash path for `"move"` entries. */
   readonly previousPath?: string;
-  /** Protocol source that created the proposal. */
+  /** Protocol source that initiated the edit. */
   readonly source: ProposalSource;
-  /** Agent/client session identity that created the proposal. */
+  /** Agent/client session identity that initiated the edit. */
   readonly actor: ProposalActor;
-  /** Human-readable explanation provided when proposing the change. */
+  /** Human-readable explanation provided with the change. */
   readonly reason: string;
-  /** ISO-8601 timestamp when the proposal was created. */
+  /** ISO-8601 timestamp when the edit was recorded. */
   readonly proposedAt: string;
-  /** ISO-8601 timestamp when the proposal was accepted. */
+  /** ISO-8601 timestamp when the edit was applied to disk. */
   readonly acceptedAt: string;
-  /** ISO-8601 timestamp when this accepted change was reverted, if reverted. */
+  /** ISO-8601 timestamp when this change was reverted, if reverted. */
   readonly revertedAt?: string;
   /** Whether this history entry can currently be reverted from the UI. */
   readonly canRevert: boolean;
-  /** Whether the proposal was accepted by force-overwriting a conflict. */
+  /** Legacy flag indicating whether an edit force-overwrote a conflict (always `false` for direct writes). */
   readonly forceOverwritten: boolean;
-  /** Shared UUID tagging entries accepted together via `Accept all`. */
+  /** Optional batch UUID shared by grouped history entries. */
   readonly batchId?: string;
-  /** SHA-256 hex digest at proposal time, or `null` for creations. */
+  /** SHA-256 hex digest before the change, or `null` for creations. */
   readonly baseHash: string | null;
   /** SHA-256 hex digest of the file content written to disk, or `null` for folders/deletes. */
   readonly resultHash: string | null;
-  /** Number of added lines in the accepted change. */
+  /** Number of added lines in the applied change. */
   readonly addedLines: number;
-  /** Number of removed lines in the accepted change. */
+  /** Number of removed lines in the applied change. */
   readonly removedLines: number;
 }
 
-/** Full accepted proposal history entry returned by `history.get(id)`, including computed diff lines. */
+/** Full applied agent edit history entry returned by `history.get(id)`, including computed diff lines. */
 export interface ProposalHistoryEntry extends ProposalHistorySummary {
-  /** Actual file content before accepting (`null` for newly created files/folders). */
+  /** Actual file content before the change (`null` for newly created files/folders). */
   readonly beforeContent: string | null;
-  /** File content written on accept (`null` for folder creations or deletes). */
+  /** File content written on apply (`null` for folder creations or deletes). */
   readonly afterContent: string | null;
   /** Line-by-line diff computed in core from `beforeContent` to `afterContent`. */
   readonly diffLines: readonly DiffLine[];
@@ -188,7 +162,7 @@ export interface ListProposalHistoryOptions {
   readonly path?: string;
 }
 
-/** Reason why reverting an accepted proposal history entry resulted in a conflict. */
+/** Reason why reverting a history entry resulted in a conflict. */
 export type RevertHistoryConflictReason =
   | "already_reverted"
   | "unsupported"
@@ -205,7 +179,7 @@ export interface RevertProposalHistoryOptions {
   readonly force?: boolean;
 }
 
-/** Outcome when an accepted proposal history entry is cleanly (or force-) reverted. */
+/** Outcome when a history entry is cleanly (or force-) reverted. */
 interface RevertedProposalHistoryResult {
   readonly status: "reverted";
   readonly id: string;
@@ -241,51 +215,6 @@ export interface ConflictedRevertHistoryResult {
 export type RevertProposalHistoryResult =
   | RevertedProposalHistoryResult
   | ConflictedRevertHistoryResult;
-
-/** Options controlling `acceptProposal`. */
-export interface AcceptProposalOptions {
-  /** When `true`, overwrites the file even if its content hash changed or a file appeared since proposal time. */
-  force?: boolean;
-}
-
-/** Outcome when a proposal is cleanly applied (or force-applied) to disk. */
-export interface AcceptedProposalResult {
-  readonly status: "accepted";
-  readonly id: string;
-  readonly kind: ProposalKind;
-  readonly path: string;
-  /** Destination path relative to workspace root when `kind === "move"`. */
-  readonly targetPath?: string;
-  /** Target entry kind (`file` or `folder`) when `kind === "move"` or `kind === "delete"`. */
-  readonly entryKind?: DeleteEntryKind;
-  /** Updated open file snapshot if the accepted proposal updated or remapped the active file, otherwise `null`. */
-  readonly openFile: OpenFileBuffer | null;
-  /** `true` when accepting a `delete` proposal closed the currently open active file. */
-  readonly closedActiveFile?: boolean;
-}
-
-/** Outcome when accepting a proposal is blocked because the workspace state diverged since proposal time. */
-export interface ConflictedProposalResult {
-  readonly status: "conflict";
-  readonly proposal: PendingChange;
-  /** Current SHA-256 hex digest of the file (live buffer if open, else disk), or `null` if absent/non-file. */
-  readonly currentHash: string | null;
-  /** Structured cause of the accept-time conflict. */
-  readonly conflictReason: ProposalConflictReason;
-  /** Whether the user can force-apply (`force: true`) to resolve this conflict. */
-  readonly canForceOverwrite: boolean;
-}
-
-/** Discriminated outcome returned by `acceptProposal`. */
-export type AcceptProposalResult = AcceptedProposalResult | ConflictedProposalResult;
-
-/** Outcome returned by `acceptAllProposals`. */
-export interface AcceptAllProposalsResult {
-  readonly accepted: readonly AcceptedProposalResult[];
-  readonly conflicted: readonly ConflictedProposalResult[];
-  /** Destructive `delete` proposals intentionally skipped during batch accept for individual review. */
-  readonly skippedDeletes?: readonly PendingChange[];
-}
 
 /** Distinguishes Saphren-managed workspaces from arbitrary opened local folders. */
 export type WorkspaceKind = "managed" | "folder";

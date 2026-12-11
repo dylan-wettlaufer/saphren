@@ -49,8 +49,8 @@ export function DiffView({ diffLines, isNewFile = false }: DiffViewProps) {
         {!hasChanges && (
           <div className="mb-4 rounded-[5px] border border-border bg-surface-elevated px-3 py-2 font-sans text-xs/5 text-text-muted">
             {isNewFile
-              ? "This proposal creates an empty Markdown file."
-              : "This proposal matches the base content with no line changes."}
+              ? "This edit creates an empty Markdown file."
+              : "This edit matches the previous content with no line changes."}
           </div>
         )}
 

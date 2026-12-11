@@ -22,7 +22,7 @@ function describeConflict(conflict: ConflictedRevertHistoryResult): {
       if (entry.kind === "create_file" && !entry.forceOverwritten) {
         return {
           title: "File changed since it was created",
-          description: `“${entry.path}” was edited after this proposal was accepted. Moving it to Trash will discard those changes.`,
+          description: `“${entry.path}” was edited after it was created. Moving it to Trash will discard those changes.`,
           callout: "The file will be moved to your system Trash.",
           confirmLabel: "Move to trash anyway",
           isDestructiveConfirm: true,
@@ -31,15 +31,15 @@ function describeConflict(conflict: ConflictedRevertHistoryResult): {
       if (currentHash === null) {
         return {
           title: "File was removed from disk",
-          description: `“${entry.path}” no longer exists at this path. Recreate it with the content from before this proposal was accepted?`,
+          description: `“${entry.path}” no longer exists at this path. Recreate it with the content from before this edit was applied?`,
           callout: null,
           confirmLabel: "Restore previous file",
           isDestructiveConfirm: false,
         };
       }
       return {
-        title: "File changed since proposal was accepted",
-        description: `“${entry.path}” has been modified after this change was accepted. Reverting now will overwrite those newer edits.`,
+        title: "File changed since edit was applied",
+        description: `“${entry.path}” has been modified after this change was applied. Reverting now will overwrite those newer edits.`,
         callout: "Your current edits in this file will be replaced.",
         confirmLabel: "Overwrite with previous version",
         isDestructiveConfirm: false,
@@ -108,7 +108,7 @@ function describeConflict(conflict: ConflictedRevertHistoryResult): {
     case "already_reverted":
       return {
         title: "Change already reverted",
-        description: `This accepted proposal for “${entry.path}” has already been reverted.`,
+        description: `This edit for “${entry.path}” has already been reverted.`,
         callout: null,
         confirmLabel: "Close",
         isDestructiveConfirm: false,
