@@ -1,9 +1,6 @@
 import { contextBridge, ipcRenderer, type IpcRendererEvent } from "electron";
 import {
   IPC_CHANNELS,
-  type AcceptAllProposalsResult,
-  type AcceptProposalOptions,
-  type AcceptProposalResult,
   type BootstrapWorkspaceResult,
   type CloseActiveFileOptions,
   type CreateFileOptions,
@@ -25,7 +22,6 @@ import {
   type MoveFolderResult,
   type OpenFileBuffer,
   type OpenFileOptions,
-  type PendingChange,
   type ProposalHistoryEntry,
   type ProposalHistorySummary,
   type RemoveWorkspaceResult,
@@ -155,19 +151,6 @@ const api: SaphrenApi = {
       ) as Promise<TreeContextMenuAction | null>,
   },
 
-  proposals: {
-    list: () => ipcRenderer.invoke(IPC_CHANNELS.PROPOSALS_LIST) as Promise<PendingChange[]>,
-    accept: (id: string, options?: AcceptProposalOptions) =>
-      ipcRenderer.invoke(
-        IPC_CHANNELS.PROPOSALS_ACCEPT,
-        id,
-        options,
-      ) as Promise<AcceptProposalResult>,
-    reject: (id: string) => ipcRenderer.invoke(IPC_CHANNELS.PROPOSALS_REJECT, id) as Promise<void>,
-    acceptAll: () =>
-      ipcRenderer.invoke(IPC_CHANNELS.PROPOSALS_ACCEPT_ALL) as Promise<AcceptAllProposalsResult>,
-  },
-
   history: {
     list: (options?: ListProposalHistoryOptions) =>
       ipcRenderer.invoke(IPC_CHANNELS.HISTORY_LIST, options) as Promise<ProposalHistorySummary[]>,
@@ -204,8 +187,7 @@ const api: SaphrenApi = {
   onFileAutoSaveError: (listener) => subscribe(IPC_CHANNELS.EVENT_FILE_AUTO_SAVE_ERROR, listener),
   onFileReloaded: (listener) => subscribe(IPC_CHANNELS.EVENT_FILE_RELOADED, listener),
   onExternalConflict: (listener) => subscribe(IPC_CHANNELS.EVENT_EXTERNAL_CONFLICT, listener),
-  onProposalsUpdated: (listener) =>
-    subscribe(IPC_CHANNELS.EVENT_PROPOSALS_UPDATED, (proposals) => listener([...proposals])),
+  onAgentEditApplied: (listener) => subscribe(IPC_CHANNELS.EVENT_AGENT_EDIT_APPLIED, listener),
   onProposalHistoryUpdated: (listener) =>
     subscribe(IPC_CHANNELS.EVENT_PROPOSAL_HISTORY_UPDATED, (entries) => listener([...entries])),
   onMcpStatusChanged: (listener) => subscribe(IPC_CHANNELS.EVENT_MCP_STATUS_CHANGED, listener),

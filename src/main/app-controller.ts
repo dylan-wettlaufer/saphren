@@ -1,4 +1,3 @@
-import { randomUUID } from "node:crypto";
 import {
   computeMovedFolderRelativePath,
   computeMovedRelativePath,
@@ -11,7 +10,11 @@ import {
   WorkspaceRegistry,
   WorkspaceState,
   WorkspaceWatcher,
-  type AcceptProposalWithRecordResult,
+  type AppliedAgentCreateFileResult,
+  type AppliedAgentCreateFolderResult,
+  type AppliedAgentDeleteResult,
+  type AppliedAgentEditResult,
+  type AppliedAgentMoveResult,
   type DeleteImpact,
   type ProposalHistoryRecord,
   type WorkspaceKind,
@@ -29,17 +32,13 @@ import {
   McpPortInUseError,
   SaphrenMcpServer,
   type McpAgentEnvironmentOptions,
+  type McpMutationExecutor,
   type SaphrenMcpServerOptions,
 } from "@mcp/index";
 import {
   IPC_CHANNELS,
-  type AcceptAllProposalsResult,
-  type AcceptedProposalResult,
-  type AcceptProposalOptions,
-  type AcceptProposalResult,
   type BootstrapWorkspaceResult,
   type CloseActiveFileOptions,
-  type ConflictedProposalResult,
   type CreateFileOptions,
   type CreateFileResult,
   type CreateFolderResult,
@@ -60,7 +59,6 @@ import {
   type MoveFolderResult,
   type OpenFileBuffer,
   type OpenFileOptions,
-  type PendingChange,
   type ProposalHistoryEntry,
   type ProposalHistorySummary,
   type RemoveWorkspaceResult,
@@ -76,6 +74,7 @@ import {
   type WorkspaceSearchResult,
   type WorkspaceSnapshot,
 } from "@shared/ipc";
+import type { ProposalOrigin } from "@shared/workspace-types";
 
 const DEFAULT_AUTO_SAVE_DELAY_MS = 2000;
 
@@ -437,12 +436,10 @@ export class AppController {
           const detail = err instanceof Error ? err.message : String(err);
           notice = `Could not open workspace "${removal.nextValid.name}": ${detail}`;
           this.emit(IPC_CHANNELS.EVENT_TREE_UPDATED, { files: [], folders: [] });
-          this.emit(IPC_CHANNELS.EVENT_PROPOSALS_UPDATED, []);
           this.emit(IPC_CHANNELS.EVENT_PROPOSAL_HISTORY_UPDATED, []);
         }
       } else {
         this.emit(IPC_CHANNELS.EVENT_TREE_UPDATED, { files: [], folders: [] });
-        this.emit(IPC_CHANNELS.EVENT_PROPOSALS_UPDATED, []);
         this.emit(IPC_CHANNELS.EVENT_PROPOSAL_HISTORY_UPDATED, []);
       }
     }
@@ -600,7 +597,6 @@ export class AppController {
       nextWatcher.removeAllListeners();
       await nextWatcher.stop().catch(() => {});
       this.emit(IPC_CHANNELS.EVENT_TREE_UPDATED, { files: [], folders: [] });
-      this.emit(IPC_CHANNELS.EVENT_PROPOSALS_UPDATED, []);
       this.emit(IPC_CHANNELS.EVENT_PROPOSAL_HISTORY_UPDATED, []);
       throw err;
     }
@@ -628,7 +624,6 @@ export class AppController {
 
     const tree = nextState.listTree();
     this.emit(IPC_CHANNELS.EVENT_TREE_UPDATED, tree);
-    this.emit(IPC_CHANNELS.EVENT_PROPOSALS_UPDATED, []);
     this.emit(
       IPC_CHANNELS.EVENT_PROPOSAL_HISTORY_UPDATED,
       this.listProposalHistoryBestEffort(nextState.root),
@@ -839,9 +834,6 @@ export class AppController {
     if (result.changed) {
       this.persistActiveFile(result.buffer.path);
       this.emit(IPC_CHANNELS.EVENT_TREE_UPDATED, tree);
-      if (result.migratedProposal) {
-        this.pushProposalsUpdated();
-      }
     }
 
     return {
@@ -849,13 +841,12 @@ export class AppController {
       buffer: result.buffer,
       files: tree.files,
       folders: tree.folders,
-      migratedProposal: result.migratedProposal,
     };
   }
 
   /**
    * Renames any existing `.md` file in place within its directory (active or inactive),
-   * suppressing self-initiated watcher events and migrating buffers and proposals.
+   * suppressing self-initiated watcher events and preserving any dirty active buffer.
    */
   renameFileAtPath(oldPath: string, newFileName: string): RenameFileAtPathResult {
     const state = this.requireWorkspace();
@@ -887,9 +878,6 @@ export class AppController {
         this.persistActiveFile(result.activeFile.path);
       }
       this.emit(IPC_CHANNELS.EVENT_TREE_UPDATED, tree);
-      if (result.migratedProposal) {
-        this.pushProposalsUpdated();
-      }
     }
 
     return {
@@ -898,7 +886,6 @@ export class AppController {
       activeFile: result.activeFile,
       files: tree.files,
       folders: tree.folders,
-      migratedProposal: result.migratedProposal,
       changed: result.changed,
     };
   }
@@ -983,9 +970,6 @@ export class AppController {
         this.persistActiveFile(result.activeFile.path);
       }
       this.emit(IPC_CHANNELS.EVENT_TREE_UPDATED, tree);
-      if (result.migratedProposals.length > 0) {
-        this.pushProposalsUpdated();
-      }
     }
 
     return {
@@ -994,14 +978,12 @@ export class AppController {
       activeFile: result.activeFile,
       files: tree.files,
       folders: tree.folders,
-      migratedProposals: result.migratedProposals,
     };
   }
 
   /**
    * Moves an existing `.md` file into `destParentDir` (`""` for workspace root),
-   * suppressing self-initiated file watcher events and pushing tree and migrated-proposal
-   * updates to the renderer.
+   * suppressing self-initiated file watcher events and pushing tree updates.
    */
   moveFile(oldPath: string, destParentDir = ""): MoveFileResult {
     const state = this.requireWorkspace();
@@ -1033,9 +1015,6 @@ export class AppController {
         this.persistActiveFile(result.activeFile.path);
       }
       this.emit(IPC_CHANNELS.EVENT_TREE_UPDATED, tree);
-      if (result.migratedProposal) {
-        this.pushProposalsUpdated();
-      }
     }
 
     return {
@@ -1044,15 +1023,13 @@ export class AppController {
       activeFile: result.activeFile,
       files: tree.files,
       folders: tree.folders,
-      migratedProposal: result.migratedProposal,
       changed: result.changed,
     };
   }
 
   /**
    * Moves an existing folder into `destParentDir` (`""` for workspace root),
-   * suppressing self-initiated file watcher events and pushing tree and migrated-proposal
-   * updates to the renderer.
+   * suppressing self-initiated file watcher events and pushing tree updates.
    */
   moveFolder(oldPath: string, destParentDir = ""): MoveFolderResult {
     const state = this.requireWorkspace();
@@ -1084,9 +1061,6 @@ export class AppController {
         this.persistActiveFile(result.activeFile.path);
       }
       this.emit(IPC_CHANNELS.EVENT_TREE_UPDATED, tree);
-      if (result.migratedProposals.length > 0) {
-        this.pushProposalsUpdated();
-      }
     }
 
     return {
@@ -1095,12 +1069,11 @@ export class AppController {
       activeFile: result.activeFile,
       files: tree.files,
       folders: tree.folders,
-      migratedProposals: result.migratedProposals,
       changed: result.changed,
     };
   }
 
-  /** Inspects whether trashing a file or folder affects unsaved edits or pending proposals. */
+  /** Inspects whether trashing a file or folder affects unsaved edits. */
   inspectDelete(relPath: string, kind: DeleteEntryKind): DeleteImpactView {
     const state = this.requireWorkspace();
     return toDeleteImpactView(state.inspectDelete(relPath, kind));
@@ -1109,8 +1082,8 @@ export class AppController {
   /**
    * Moves a sandboxed file or folder to the OS trash via the injected `trashItem` handler.
    *
-   * When unsaved edits or pending proposals are affected and `options.allowDirtyOrProposals`
-   * is not `true`, returns `{ status: "confirm_required", impact }` without touching disk.
+   * When unsaved edits are affected and `options.allowDirty` is not `true`, returns
+   * `{ status: "confirm_required", impact }` without touching disk.
    */
   async deleteEntry(
     relPath: string,
@@ -1121,8 +1094,7 @@ export class AppController {
     const state = this.requireWorkspace();
     const impact = state.inspectDelete(relPath, kind);
 
-    const hasGuard = impact.hasUnsavedChanges || impact.affectedProposals.length > 0;
-    if (hasGuard && !options?.allowDirtyOrProposals) {
+    if (impact.hasUnsavedChanges && !options?.allowDirty) {
       return {
         status: "confirm_required",
         impact: toDeleteImpactView(impact),
@@ -1162,7 +1134,6 @@ export class AppController {
         deletedPath: impact.path,
         kind,
         closedActiveFile: false,
-        droppedProposalIds: [],
         files: [],
         folders: [],
       };
@@ -1175,249 +1146,241 @@ export class AppController {
     }
     const tree = state.listTree();
     this.emit(IPC_CHANNELS.EVENT_TREE_UPDATED, tree);
-    if (applied.droppedProposalIds.length > 0) {
-      this.pushProposalsUpdated();
-    }
 
     return {
       status: "deleted",
       deletedPath: applied.deletedPath,
       kind: applied.kind,
       closedActiveFile: applied.closedActiveFile,
-      droppedProposalIds: applied.droppedProposalIds,
       files: tree.files,
       folders: tree.folders,
     };
   }
 
-  /** Lists all currently pending edit proposals in the active workspace. */
-  listProposals(): PendingChange[] {
-    if (!this.workspaceState) {
-      return [];
-    }
-    return this.workspaceState.listProposals();
-  }
-
-  /** Accepts a pending proposal by ID and pushes updated tree/proposals/history when resolved. */
-  async acceptProposal(
-    id: string,
-    options?: AcceptProposalOptions,
-  ): Promise<AcceptProposalResult> {
-    this.assertNotDisposed();
-    const state = this.requireWorkspace();
-    const { result, historyRecord } = await this.acceptSingleProposalInternal(state, id, options);
-    if (result.status === "accepted") {
-      if (
-        result.kind === "create_file" ||
-        result.kind === "create_folder" ||
-        result.kind === "move" ||
-        result.kind === "delete"
-      ) {
-        if (!this.disposed && this.workspaceState === state) {
-          this.emit(IPC_CHANNELS.EVENT_TREE_UPDATED, state.listTree());
-        }
-      }
-      if (result.openFile && !result.openFile.isDirty) {
-        this.clearAutoSaveTimer();
-      }
-      if (!this.disposed && this.workspaceState === state) {
-        this.pushProposalsUpdated();
-        if (historyRecord) {
-          this.recordProposalHistoryBestEffort(state.root, [historyRecord]);
-        }
-      }
-    }
-    return result;
-  }
-
-  /** Rejects a pending proposal by ID and pushes the updated proposal list. */
-  rejectProposal(id: string): void {
-    const state = this.requireWorkspace();
-    state.rejectProposal(id);
-    this.pushProposalsUpdated();
-  }
-
-  /**
-   * Accepts all non-destructive pending proposals (edits, creations, and moves) and
-   * intentionally skips `delete` proposals so trashing always requires individual approval.
-   */
-  async acceptAllProposals(): Promise<AcceptAllProposalsResult> {
-    this.assertNotDisposed();
-    const state = this.requireWorkspace();
-    const pendingIds = state.listProposals().map((proposal) => proposal.id);
-
-    const accepted: AcceptedProposalResult[] = [];
-    const conflicted: ConflictedProposalResult[] = [];
-    const skippedDeletes: PendingChange[] = [];
-    const records: ProposalHistoryRecord[] = [];
-
-    for (const id of pendingIds) {
-      if (this.disposed || this.workspaceState !== state) {
-        break;
-      }
-      const proposal = state.getProposal(id);
-      if (!proposal) {
-        continue;
-      }
-      if (proposal.kind === "delete") {
-        skippedDeletes.push(proposal);
-        continue;
-      }
-
-      const { result, historyRecord } = await this.acceptSingleProposalInternal(state, id, {
-        force: false,
-      });
-      if (result.status === "accepted") {
-        accepted.push(result);
-        if (historyRecord) {
-          records.push(historyRecord);
-        }
-      } else {
-        conflicted.push(result);
-      }
-    }
-
-    let historyRecords: ProposalHistoryRecord[] = records;
-    if (records.length > 1) {
-      const batchId = randomUUID();
-      historyRecords = records.map((record) => ({ ...record, batchId }));
-    }
-
-    if (accepted.length > 0 && !this.disposed && this.workspaceState === state) {
-      if (
-        accepted.some(
-          (item) =>
-            item.kind === "create_file" ||
-            item.kind === "create_folder" ||
-            item.kind === "move" ||
-            item.kind === "delete",
-        )
-      ) {
-        this.emit(IPC_CHANNELS.EVENT_TREE_UPDATED, state.listTree());
-      }
-      if (accepted.some((item) => item.openFile !== null && !item.openFile.isDirty)) {
-        this.clearAutoSaveTimer();
-      }
-      this.pushProposalsUpdated();
-      if (historyRecords.length > 0) {
-        this.recordProposalHistoryBestEffort(state.root, historyRecords);
-      }
-    }
-
+  private createMcpMutationExecutor(): McpMutationExecutor {
     return {
-      accepted,
-      conflicted,
-      ...(skippedDeletes.length > 0 ? { skippedDeletes } : {}),
+      applyEdit: (params) => this.applyAgentEdit(params),
+      applyCreateFile: (params) => this.applyAgentCreateFile(params),
+      applyCreateFolder: (params) => this.applyAgentCreateFolder(params),
+      applyMove: (params) => this.applyAgentMove(params),
+      applyDelete: (params) => this.applyAgentDelete(params),
     };
   }
 
-  private async acceptSingleProposalInternal(
-    state: WorkspaceState,
-    id: string,
-    options?: AcceptProposalOptions,
-  ): Promise<AcceptProposalWithRecordResult> {
-    const proposal = state.getProposal(id);
-    if (!proposal) {
-      throw WorkspaceError.proposalNotFound(id);
+  private applyAgentEdit(params: {
+    readonly path: string;
+    readonly newContent: string;
+    readonly reason: string;
+    readonly expectedBaseHash?: string;
+    readonly origin: ProposalOrigin;
+  }): AppliedAgentEditResult {
+    this.assertNotDisposed();
+    const state = this.requireWorkspace();
+    const applied = state.applyAgentEdit(params.path, params.newContent, params.reason, {
+      expectedBaseHash: params.expectedBaseHash,
+      origin: params.origin,
+    });
+    if (applied.openFile && !applied.openFile.isDirty) {
+      this.clearAutoSaveTimer();
+    }
+    if (!this.disposed && this.workspaceState === state) {
+      this.recordProposalHistoryBestEffort(state.root, [applied.historyRecord]);
+      this.emit(IPC_CHANNELS.EVENT_AGENT_EDIT_APPLIED, {
+        entryId: applied.historyRecord.id,
+        path: applied.path,
+        operation: "edit",
+        entryKind: "file",
+        actor: applied.historyRecord.actor,
+        canRevert: true,
+        openFile: applied.openFile,
+      });
+    }
+    return applied;
+  }
+
+  private applyAgentCreateFile(params: {
+    readonly path: string;
+    readonly content: string;
+    readonly reason: string;
+    readonly origin: ProposalOrigin;
+  }): AppliedAgentCreateFileResult {
+    this.assertNotDisposed();
+    const state = this.requireWorkspace();
+    const applied = state.applyAgentCreateFile(params.path, params.content, params.reason, {
+      origin: params.origin,
+    });
+    if (!this.disposed && this.workspaceState === state) {
+      this.recordProposalHistoryBestEffort(state.root, [applied.historyRecord]);
+      this.emit(IPC_CHANNELS.EVENT_AGENT_EDIT_APPLIED, {
+        entryId: applied.historyRecord.id,
+        path: applied.path,
+        operation: "create_file",
+        entryKind: "file",
+        actor: applied.historyRecord.actor,
+        canRevert: true,
+      });
+      this.emit(IPC_CHANNELS.EVENT_TREE_UPDATED, state.listTree());
+    }
+    return applied;
+  }
+
+  private applyAgentCreateFolder(params: {
+    readonly path: string;
+    readonly reason: string;
+    readonly origin: ProposalOrigin;
+  }): AppliedAgentCreateFolderResult {
+    this.assertNotDisposed();
+    const state = this.requireWorkspace();
+    const applied = state.applyAgentCreateFolder(params.path, params.reason, {
+      origin: params.origin,
+    });
+    if (!this.disposed && this.workspaceState === state) {
+      this.recordProposalHistoryBestEffort(state.root, [applied.historyRecord]);
+      this.emit(IPC_CHANNELS.EVENT_AGENT_EDIT_APPLIED, {
+        entryId: applied.historyRecord.id,
+        path: applied.path,
+        operation: "create_folder",
+        entryKind: "folder",
+        actor: applied.historyRecord.actor,
+        canRevert: true,
+      });
+      this.emit(IPC_CHANNELS.EVENT_TREE_UPDATED, state.listTree());
+    }
+    return applied;
+  }
+
+  private applyAgentMove(params: {
+    readonly from: string;
+    readonly to: string;
+    readonly reason: string;
+    readonly expectedBaseHash?: string;
+    readonly origin: ProposalOrigin;
+  }): AppliedAgentMoveResult {
+    this.assertNotDisposed();
+    const state = this.requireWorkspace();
+    const sourceEntry = state.workspace.inspectExistingEntry(params.from);
+
+    if (sourceEntry.kind === "file" && params.expectedBaseHash !== undefined) {
+      const current = state.readFile(sourceEntry.normalizedPath);
+      if (current.contentHash !== params.expectedBaseHash) {
+        throw WorkspaceError.staleBaseHash(
+          current.path,
+          params.expectedBaseHash,
+          current.contentHash,
+        );
+      }
     }
 
-    if (proposal.kind === "delete") {
-      const prepared = state.prepareDeleteProposal(id);
-      if (prepared.status === "conflict") {
-        return { result: prepared.conflict, historyRecord: null };
+    if (
+      state.activeFile?.isDirty &&
+      state.isActiveFileAffectedByPath(sourceEntry.normalizedPath, sourceEntry.kind)
+    ) {
+      const flushResult = this.flushAutoSave();
+      if (flushResult.status === "conflict") {
+        throw WorkspaceError.invalidMove(
+          sourceEntry.normalizedPath,
+          "active file has an unresolved external conflict",
+        );
       }
-
-      if (!this.trashItemFn) {
-        throw new Error("OS trash handler is not configured");
+      if (flushResult.status === "error") {
+        throw WorkspaceError.invalidMove(
+          sourceEntry.normalizedPath,
+          `could not save active file before moving: ${flushResult.message}`,
+        );
       }
-
-      const { impact, beforeContent } = prepared;
-      const { stale } = await this.trashImpactEntry(state, impact);
-      if (stale) {
-        return {
-          result: {
-            status: "accepted",
-            id,
-            kind: "delete",
-            path: impact.path,
-            entryKind: impact.kind,
-            openFile: null,
-            closedActiveFile: false,
-          },
-          historyRecord: null,
-        };
-      }
-
-      const completed = state.completeDeleteProposalWithRecord(id, impact, beforeContent);
-      if (completed.result.closedActiveFile) {
-        this.clearAutoSaveTimer();
-        this.persistActiveFile(null);
-      }
-      return completed;
     }
 
-    if (proposal.kind === "move") {
-      if (state.activeFile?.isDirty) {
-        const flushResult = this.flushAutoSave();
-        if (flushResult.status === "conflict" && state.isActiveFileAffectedByMove(id)) {
-          return {
-            result: {
-              status: "conflict",
-              proposal,
-              currentHash: flushResult.buffer.contentHash,
-              conflictReason: "external_conflict",
-              canForceOverwrite: false,
-            },
-            historyRecord: null,
-          };
-        }
-        if (flushResult.status === "error" && state.isActiveFileAffectedByMove(id)) {
-          throw new Error(
-            `Could not save "${flushResult.path}" before moving: ${flushResult.message}`,
-          );
-        }
+    const normalizedTo = params.to.replace(/\\/g, "/").replace(/^\.\//, "").replace(/\/+$/, "");
+    const willChange = normalizedTo.length > 0 && normalizedTo !== sourceEntry.normalizedPath;
+    if (willChange) {
+      if (sourceEntry.kind === "folder") {
+        this.watcher?.suppressFolderRename(sourceEntry.normalizedPath, normalizedTo);
+      } else {
+        this.watcher?.suppressRename(sourceEntry.normalizedPath, normalizedTo);
       }
+    }
 
-      const entryKind = proposal.entryKind ?? "file";
-      const targetPath = proposal.targetPath ?? "";
-      const willChange = targetPath.length > 0 && targetPath !== proposal.path;
+    let applied: AppliedAgentMoveResult;
+    try {
+      applied = state.applyAgentMove(params.from, params.to, params.reason, {
+        expectedBaseHash: params.expectedBaseHash,
+        origin: params.origin,
+      });
+    } catch (err) {
       if (willChange) {
-        if (entryKind === "folder") {
-          this.watcher?.suppressFolderRename(proposal.path, targetPath);
+        if (sourceEntry.kind === "folder") {
+          this.watcher?.clearSuppressedFolderRename(sourceEntry.normalizedPath, normalizedTo);
         } else {
-          this.watcher?.suppressRename(proposal.path, targetPath);
+          this.watcher?.clearSuppressedRename(sourceEntry.normalizedPath, normalizedTo);
         }
       }
-
-      let outcome: AcceptProposalWithRecordResult;
-      try {
-        outcome = state.acceptProposalWithRecord(id, options);
-      } catch (err) {
-        if (willChange) {
-          if (entryKind === "folder") {
-            this.watcher?.clearSuppressedFolderRename(proposal.path, targetPath);
-          } else {
-            this.watcher?.clearSuppressedRename(proposal.path, targetPath);
-          }
-        }
-        throw err;
-      }
-
-      if (outcome.result.status !== "accepted" && willChange) {
-        if (entryKind === "folder") {
-          this.watcher?.clearSuppressedFolderRename(proposal.path, targetPath);
-        } else {
-          this.watcher?.clearSuppressedRename(proposal.path, targetPath);
-        }
-      }
-
-      if (outcome.result.status === "accepted" && outcome.result.openFile) {
-        this.persistActiveFile(outcome.result.openFile.path);
-      }
-      return outcome;
+      throw err;
     }
 
-    return state.acceptProposalWithRecord(id, options);
+    if (applied.openFile) {
+      this.persistActiveFile(applied.openFile.path);
+    }
+    if (!this.disposed && this.workspaceState === state) {
+      this.recordProposalHistoryBestEffort(state.root, [applied.historyRecord]);
+      this.emit(IPC_CHANNELS.EVENT_AGENT_EDIT_APPLIED, {
+        entryId: applied.historyRecord.id,
+        path: applied.to,
+        previousPath: applied.from,
+        operation: "move",
+        entryKind: applied.entryKind,
+        actor: applied.historyRecord.actor,
+        canRevert: true,
+        openFile: applied.openFile,
+      });
+      this.emit(IPC_CHANNELS.EVENT_TREE_UPDATED, state.listTree());
+    }
+    return applied;
+  }
+
+  private async applyAgentDelete(params: {
+    readonly path: string;
+    readonly reason: string;
+    readonly expectedBaseHash?: string;
+    readonly origin: ProposalOrigin;
+  }): Promise<AppliedAgentDeleteResult> {
+    this.assertNotDisposed();
+    const state = this.requireWorkspace();
+    const prepared = state.prepareAgentDelete(params.path, {
+      expectedBaseHash: params.expectedBaseHash,
+    });
+    if (!this.trashItemFn) {
+      throw WorkspaceError.invalidMove(params.path, "OS trash handler is not configured");
+    }
+
+    const { stale } = await this.trashImpactEntry(state, prepared.impact);
+    if (stale) {
+      throw WorkspaceError.invalidWorkspaceRoot(
+        state.root,
+        "workspace changed while moving entry to trash",
+      );
+    }
+
+    const applied = state.completeAgentDelete(prepared, params.reason, {
+      origin: params.origin,
+    });
+    if (applied.closedActiveFile) {
+      this.clearAutoSaveTimer();
+      this.persistActiveFile(null);
+    }
+    if (!this.disposed && this.workspaceState === state) {
+      this.recordProposalHistoryBestEffort(state.root, [applied.historyRecord]);
+      this.emit(IPC_CHANNELS.EVENT_AGENT_EDIT_APPLIED, {
+        entryId: applied.historyRecord.id,
+        path: applied.path,
+        operation: "delete",
+        entryKind: applied.entryKind,
+        actor: applied.historyRecord.actor,
+        canRevert: applied.historyRecord.beforeContent !== null,
+        closedActiveFile: applied.closedActiveFile,
+      });
+      this.emit(IPC_CHANNELS.EVENT_TREE_UPDATED, state.listTree());
+    }
+    return applied;
   }
 
   /** Lists accepted proposal history summaries for the active workspace, newest first. */
@@ -1502,9 +1465,6 @@ export class AppController {
 
       const revertedAt = new Date().toISOString();
       this.emit(IPC_CHANNELS.EVENT_TREE_UPDATED, state.listTree());
-      if (applied.droppedProposalIds.length > 0) {
-        this.pushProposalsUpdated();
-      }
       this.markProposalHistoryRevertedBestEffort(state.root, record.id, revertedAt);
 
       return {
@@ -1596,7 +1556,6 @@ export class AppController {
         this.persistActiveFile(outcome.openFile.path);
       }
       this.emit(IPC_CHANNELS.EVENT_TREE_UPDATED, state.listTree());
-      this.pushProposalsUpdated();
       this.markProposalHistoryRevertedBestEffort(state.root, record.id, outcome.revertedAt);
       return outcome;
     }
@@ -1926,9 +1885,7 @@ export class AppController {
 
     const server = this.createMcpServerFn({
       getWorkspaceState: () => this.getWorkspaceState(),
-      onProposalCreated: () => {
-        this.pushProposalsUpdated();
-      },
+      mutationExecutor: this.createMcpMutationExecutor(),
       onClientsChanged: () => {
         if (this.mcpServer === server && !this.disposed) {
           this.emit(IPC_CHANNELS.EVENT_MCP_STATUS_CHANGED, this.getMcpStatus());
@@ -2142,13 +2099,6 @@ export class AppController {
     await previousWatcher.stop();
   }
 
-  private pushProposalsUpdated(): void {
-    if (this.disposed) {
-      return;
-    }
-    this.emit(IPC_CHANNELS.EVENT_PROPOSALS_UPDATED, this.listProposals());
-  }
-
   private emit<K extends IpcEventChannel>(channel: K, payload: IpcEventPayloadMap[K]): void {
     this.emitFn?.(channel, payload);
   }
@@ -2174,6 +2124,5 @@ function toDeleteImpactView(impact: DeleteImpact): DeleteImpactView {
     affectsActiveFile: impact.affectsActiveFile,
     activeFilePath: impact.activeFilePath,
     hasUnsavedChanges: impact.hasUnsavedChanges,
-    affectedProposals: impact.affectedProposals,
   };
 }
