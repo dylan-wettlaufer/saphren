@@ -8,11 +8,12 @@ import { drawSelection, EditorView, keymap, lineNumbers } from "@codemirror/view
 import { markdownEditingKeymap } from "../editor/commands";
 import { createLivePreviewExtension } from "../editor/live-preview";
 import {
-  livePreviewEditorTheme,
+  getLivePreviewEditorTheme,
+  getSourceEditorTheme,
   saphrenHighlightStyle,
-  sourceEditorTheme,
 } from "../editor/theme";
-import type { CursorPosition, EditorMode, SearchRevealTarget } from "../types";
+import type { ResolvedTheme } from "../hooks/useTheme";
+import type { EditorMode, SearchRevealTarget } from "../types";
 import { InlineFileTitle, type RenameOutcome } from "./InlineFileTitle";
 
 interface MarkdownEditorProps {
@@ -21,32 +22,27 @@ interface MarkdownEditorProps {
   readonly content: string;
   readonly reloadVersion: number;
   readonly mode: EditorMode;
+  readonly resolvedTheme: ResolvedTheme;
   readonly revealTarget?: SearchRevealTarget | null;
   readonly autoFocusTitle?: boolean;
   readonly renameDisabled?: boolean;
   readonly onChange: (content: string) => void;
   readonly onSave: () => void;
   readonly onRename: (newName: string) => Promise<RenameOutcome>;
-  readonly onCursorChange: (cursor: CursorPosition) => void;
   readonly onOpenExternalLink: (url: string) => void;
 }
 
 const externalSyncAnnotation = Annotation.define<boolean>();
 
-function getCursorPosition(state: EditorState): CursorPosition {
-  const head = state.selection.main.head;
-  const line = state.doc.lineAt(head);
-  return {
-    line: line.number,
-    column: head - line.from + 1,
-  };
-}
-
-function buildModeExtensions(mode: EditorMode, onOpenLink: (url: string) => void): Extension {
+function buildModeExtensions(
+  mode: EditorMode,
+  isDark: boolean,
+  onOpenLink: (url: string) => void,
+): Extension {
   if (mode === "live-preview") {
-    return [livePreviewEditorTheme, createLivePreviewExtension({ onOpenLink })];
+    return [getLivePreviewEditorTheme(isDark), createLivePreviewExtension({ onOpenLink })];
   }
-  return [lineNumbers(), sourceEditorTheme];
+  return [lineNumbers(), getSourceEditorTheme(isDark)];
 }
 
 export function MarkdownEditor({
@@ -55,13 +51,13 @@ export function MarkdownEditor({
   content,
   reloadVersion,
   mode,
+  resolvedTheme,
   revealTarget = null,
   autoFocusTitle = false,
   renameDisabled = false,
   onChange,
   onSave,
   onRename,
-  onCursorChange,
   onOpenExternalLink,
 }: MarkdownEditorProps) {
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
@@ -81,14 +77,15 @@ export function MarkdownEditor({
   const modeRef = useRef(mode);
   modeRef.current = mode;
 
+  const isDark = resolvedTheme === "dark";
+  const isDarkRef = useRef(isDark);
+  isDarkRef.current = isDark;
+
   const onChangeRef = useRef(onChange);
   onChangeRef.current = onChange;
 
   const onSaveRef = useRef(onSave);
   onSaveRef.current = onSave;
-
-  const onCursorChangeRef = useRef(onCursorChange);
-  onCursorChangeRef.current = onCursorChange;
 
   const onOpenExternalLinkRef = useRef(onOpenExternalLink);
   onOpenExternalLinkRef.current = onOpenExternalLink;
@@ -122,9 +119,6 @@ export function MarkdownEditor({
             onChangeRef.current(update.state.doc.toString());
           }
         }
-        if (update.selectionSet || update.docChanged) {
-          onCursorChangeRef.current(getCursorPosition(update.state));
-        }
       }),
     ],
     [],
@@ -137,7 +131,9 @@ export function MarkdownEditor({
         extensions: [
           ...baseExtensions,
           modeCompartmentRef.current.of(
-            buildModeExtensions(modeRef.current, (url) => onOpenExternalLinkRef.current(url)),
+            buildModeExtensions(modeRef.current, isDarkRef.current, (url) =>
+              onOpenExternalLinkRef.current(url),
+            ),
           ),
         ],
       }),
@@ -158,17 +154,13 @@ export function MarkdownEditor({
 
     viewRef.current = view;
     loadedRef.current = { documentId, reloadVersion };
-    onCursorChangeRef.current(getCursorPosition(view.state));
-    if (!autoFocusTitleRef.current) {
-      view.focus();
-    }
 
     return () => {
       view.destroy();
       viewRef.current = null;
       loadedRef.current = null;
     };
-    // Mount once; file switches, external reloads, and mode switches are synced in effects below.
+    // Mount once; file switches, external reloads, and mode/theme switches are synced in effects below.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [createState]);
 
@@ -177,13 +169,13 @@ export function MarkdownEditor({
     if (!view) {
       return;
     }
-    // Reconfigure via Compartment so toggling Live Preview <-> Source keeps undo history and cursor.
+    // Reconfigure via Compartment so toggling Live Preview <-> Source or Light <-> Dark keeps undo history and cursor.
     view.dispatch({
       effects: modeCompartmentRef.current.reconfigure(
-        buildModeExtensions(mode, (url) => onOpenExternalLinkRef.current(url)),
+        buildModeExtensions(mode, isDark, (url) => onOpenExternalLinkRef.current(url)),
       ),
     });
-  }, [mode]);
+  }, [mode, isDark]);
 
   useEffect(() => {
     const view = viewRef.current;
@@ -201,8 +193,7 @@ export function MarkdownEditor({
       if (scrollContainerRef.current) {
         scrollContainerRef.current.scrollTop = 0;
       }
-      onCursorChangeRef.current(getCursorPosition(nextState));
-      if (!autoFocusTitleRef.current) {
+      if (!autoFocusTitleRef.current && contentRef.current.length === 0) {
         view.focus();
       }
       return;
@@ -285,8 +276,8 @@ export function MarkdownEditor({
       <div
         className={
           mode === "live-preview"
-            ? "mx-auto w-full max-w-[700px] px-5 pt-8 pb-24 sm:px-12 sm:pt-12"
-            : "mx-auto w-full max-w-[880px] px-4 pt-8 pb-24 sm:px-12 sm:pt-12"
+            ? "mx-auto w-full max-w-[700px] px-6 pt-9 pb-28 sm:px-12 sm:pt-10"
+            : "mx-auto w-full max-w-[880px] px-6 pt-9 pb-28 sm:px-12 sm:pt-10"
         }
       >
         <div ref={titleContainerRef}>

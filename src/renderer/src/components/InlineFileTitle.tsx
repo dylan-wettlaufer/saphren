@@ -154,8 +154,8 @@ export function InlineFileTitle({
   const borderClass = inlineError
     ? "border-danger-border"
     : isLivePreview
-      ? "border-transparent hover:border-border/70 focus-within:border-border-control"
-      : "border-border/60 hover:border-border-control focus-within:border-border-control-hover";
+      ? "border-transparent focus-within:border-border-control"
+      : "border-border-subtle hover:border-border-control focus-within:border-border-control-hover";
 
   return (
     <div className={isLivePreview ? "mb-5" : "mb-4 pl-16"}>
@@ -168,8 +168,8 @@ export function InlineFileTitle({
           value={draft}
           disabled={disabled}
           readOnly={submitting}
-          title={disabled ? disabledReason : "Rename file"}
-          aria-label="File name"
+          title={disabled ? disabledReason : "Rename note"}
+          aria-label="Note title"
           aria-invalid={inlineError !== null}
           spellCheck={false}
           autoComplete="off"
@@ -184,20 +184,18 @@ export function InlineFileTitle({
           placeholder="Untitled"
           className={
             isLivePreview
-              ? "min-w-0 grow bg-transparent font-sans text-[26px]/8 font-semibold tracking-[-0.02em] text-text-primary placeholder:text-text-faint focus:outline-none disabled:cursor-not-allowed disabled:opacity-60"
-              : "min-w-0 grow bg-transparent font-mono text-[15px]/6 font-medium text-text-primary placeholder:text-text-faint focus:outline-none disabled:cursor-not-allowed disabled:opacity-60"
+              ? "min-w-0 grow bg-transparent font-sans text-[34px]/[41px] font-bold tracking-[-0.025em] text-text-primary placeholder:text-text-muted focus:outline-none disabled:cursor-not-allowed disabled:opacity-60"
+              : "min-w-0 grow bg-transparent font-mono text-[15px]/6 font-medium text-text-primary placeholder:text-text-muted focus:outline-none disabled:cursor-not-allowed disabled:opacity-60"
           }
         />
-        <span
-          aria-hidden="true"
-          className={
-            isLivePreview
-              ? "shrink-0 font-mono text-xs text-text-faint opacity-0 transition-opacity duration-150 select-none group-focus-within:opacity-100 group-hover:opacity-100"
-              : "shrink-0 font-mono text-xs text-text-muted select-none"
-          }
-        >
-          .md
-        </span>
+        {!isLivePreview && (
+          <span
+            aria-hidden="true"
+            className="shrink-0 font-mono text-xs text-text-muted select-none"
+          >
+            .md
+          </span>
+        )}
       </div>
       {inlineError && (
         <p role="alert" className="mt-1.5 text-xs/4 text-danger-text">
