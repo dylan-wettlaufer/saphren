@@ -3,7 +3,7 @@ import Clock01Icon from "@hugeicons/core-free-icons/Clock01Icon";
 import Folder02Icon from "@hugeicons/core-free-icons/Folder02Icon";
 import Search01Icon from "@hugeicons/core-free-icons/Search01Icon";
 import { HugeiconsIcon } from "@hugeicons/react";
-import type { OpenFileBuffer } from "@shared/ipc";
+import type { OpenFileBuffer, ProposalKind } from "@shared/ipc";
 import type { SidebarResizeState } from "../hooks/useSidebarWidth";
 import type { SidebarMode } from "../types";
 import { formatWorkspaceRoot, isMacPlatform } from "../utils/file-tree";
@@ -14,8 +14,10 @@ interface TitlebarProps {
   openFile: OpenFileBuffer | null;
   previewPath?: string | null;
   historyPreviewPath?: string | null;
+  previewProposalKind?: ProposalKind | null;
   saveError: string | null;
   pendingCount: number;
+  batchAcceptableCount?: number;
   conflictCount: number;
   proposalBusy: boolean;
   sidebarOpen: boolean;
@@ -33,8 +35,10 @@ export function Titlebar({
   openFile,
   previewPath = null,
   historyPreviewPath = null,
+  previewProposalKind = null,
   saveError,
   pendingCount,
+  batchAcceptableCount = pendingCount,
   conflictCount,
   proposalBusy,
   sidebarOpen,
@@ -208,8 +212,20 @@ export function Titlebar({
                 History
               </span>
             ) : previewPath ? (
-              <span className="ml-1 shrink-0 rounded bg-diff-add-bg px-1.5 py-0.5 text-[10px]/3 font-medium text-diff-add">
-                New
+              <span
+                className={
+                  previewProposalKind === "delete"
+                    ? "ml-1 shrink-0 rounded bg-danger-bg px-1.5 py-0.5 text-[10px]/3 font-medium text-danger-text"
+                    : previewProposalKind === "move"
+                      ? "ml-1 shrink-0 rounded bg-accent/15 px-1.5 py-0.5 text-[10px]/3 font-medium text-accent"
+                      : "ml-1 shrink-0 rounded bg-diff-add-bg px-1.5 py-0.5 text-[10px]/3 font-medium text-diff-add"
+                }
+              >
+                {previewProposalKind === "delete"
+                  ? "Delete"
+                  : previewProposalKind === "move"
+                    ? "Move"
+                    : "New"}
               </span>
             ) : openFile?.hasExternalConflict ? (
               <span
@@ -244,15 +260,21 @@ export function Titlebar({
               />
             )}
           </button>
-          <button
-            type="button"
-            onClick={onAcceptAll}
-            disabled={proposalBusy}
-            title="Accept all non-conflicting proposals"
-            className="flex h-6 items-center rounded-[5px] border border-border-control px-2.5 text-xs/4 font-medium text-text-body transition-colors duration-150 hover:border-border-control-hover hover:bg-surface-hover hover:text-text-primary disabled:cursor-not-allowed disabled:opacity-50"
-          >
-            Accept all
-          </button>
+          {batchAcceptableCount > 0 && (
+            <button
+              type="button"
+              onClick={onAcceptAll}
+              disabled={proposalBusy}
+              title={
+                batchAcceptableCount < pendingCount
+                  ? "Accept all non-destructive proposals (deletes require individual review)"
+                  : "Accept all non-conflicting proposals"
+              }
+              className="flex h-6 items-center rounded-[5px] border border-border-control px-2.5 text-xs/4 font-medium text-text-body transition-colors duration-150 hover:border-border-control-hover hover:bg-surface-hover hover:text-text-primary disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              Accept all
+            </button>
+          )}
         </div>
       )}
     </header>

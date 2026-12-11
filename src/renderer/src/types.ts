@@ -116,10 +116,11 @@ export interface DeleteConfirmGuard {
   readonly isClean: boolean;
 }
 
-/** Summary notice shown when `Accept all` leaves one or more proposals conflicted. */
+/** Summary notice shown when `Accept all` leaves one or more proposals conflicted or skipped deletes. */
 export interface AcceptAllNotice {
   readonly acceptedCount: number;
   readonly conflictedPaths: readonly string[];
+  readonly skippedDeletePaths: readonly string[];
 }
 
 /** Active presentation mode when the open file has a pending proposal. */

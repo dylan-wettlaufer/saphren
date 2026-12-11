@@ -1,10 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import FolderPlusIcon from "@hugeicons/core-free-icons/FolderPlusIcon";
 import PencilEdit02Icon from "@hugeicons/core-free-icons/PencilEdit02Icon";
+import Settings02Icon from "@hugeicons/core-free-icons/Settings02Icon";
 import { HugeiconsIcon } from "@hugeicons/react";
 import type {
   DeleteEntryKind,
-  McpStatus,
   PendingChange,
   ProposalHistorySummary,
   WorkspaceListItem,
@@ -56,8 +56,7 @@ interface SidebarProps {
   proposalsByPath: ReadonlyMap<string, PendingChange>;
   staleConflicts: ReadonlyMap<string, StaleProposalConflict>;
   sidebarResize: SidebarResizeState;
-  mcpStatus: McpStatus;
-  onOpenConnectAgent: () => void;
+  onOpenSettings: () => void;
   onSelectFile: (relPath: string) => void;
   onSelectProposal: (proposalId: string) => void;
   onSelectHistoryEntry: (id: string) => void;
@@ -163,8 +162,7 @@ export function Sidebar({
   proposalsByPath,
   staleConflicts,
   sidebarResize,
-  mcpStatus,
-  onOpenConnectAgent,
+  onOpenSettings,
   onSelectFile,
   onSelectProposal,
   onSelectHistoryEntry,
@@ -681,9 +679,13 @@ export function Sidebar({
     nodes.map((node) => {
       if (node.kind === "folder") {
         const isExpanded = expandedFolders.has(node.path);
-        const hasPendingSelf = node.pendingProposalId !== undefined;
+        const folderProposal = !node.isVirtual ? proposalsByPath.get(node.path) : undefined;
+        const selfProposalId = node.pendingProposalId ?? folderProposal?.id;
+        const hasPendingSelf = selfProposalId !== undefined;
         const isReviewingSelf =
-          hasPendingSelf && selectedProposalId === node.pendingProposalId;
+          hasPendingSelf && selectedProposalId === selfProposalId;
+        const isPendingFolderMove = folderProposal?.kind === "move";
+        const isPendingFolderDelete = folderProposal?.kind === "delete";
         const isSelected =
           !node.isVirtual && selectedProposalId === null && selectedFolderPath === node.path;
         const isRenaming =
@@ -878,8 +880,9 @@ export function Sidebar({
                 type="button"
                 draggable={!renamingEntry}
                 onClick={() => {
-                  if (node.pendingProposalId) {
-                    onSelectProposal(node.pendingProposalId);
+                  if (selfProposalId) {
+                    onSelectFolder(null);
+                    onSelectProposal(selfProposalId);
                   } else {
                     toggleFolder(node.path);
                   }
@@ -905,7 +908,17 @@ export function Sidebar({
                         : "flex h-7 shrink-0 items-center gap-1.5 rounded-[5px] pr-2 text-left text-[13px]/4 text-text-secondary transition-colors duration-150 hover:bg-surface-sidebar-hover hover:text-text-primary"
                 }${isDraggingSelf ? " opacity-45" : ""}`}
               >
-                <span className="flex w-3 shrink-0 justify-center text-text-muted">
+                <span
+                  onClick={
+                    selfProposalId
+                      ? (event) => {
+                          event.stopPropagation();
+                          toggleFolder(node.path, false);
+                        }
+                      : undefined
+                  }
+                  className="flex w-3 shrink-0 justify-center text-text-muted"
+                >
                   <svg
                     width="10"
                     height="10"
@@ -921,8 +934,24 @@ export function Sidebar({
                     )}
                   </svg>
                 </span>
-                <span className="min-w-0 grow truncate">{node.name}</span>
+                <span
+                  className={
+                    isPendingFolderDelete
+                      ? "min-w-0 grow truncate text-text-muted line-through"
+                      : "min-w-0 grow truncate"
+                  }
+                >
+                  {node.name}
+                </span>
                 <span className="flex shrink-0 items-center justify-end gap-1">
+                  {isPendingFolderMove && (
+                    <span
+                      title={`Proposed move to ${folderProposal?.targetPath ?? ""}`}
+                      className="font-mono text-[11px]/4 font-medium text-accent"
+                    >
+                      →
+                    </span>
+                  )}
                   {hasConflictSelf && (
                     <span
                       title="Proposal conflict"
@@ -932,10 +961,20 @@ export function Sidebar({
                   {(hasPendingSelf || hasHiddenPending) && (
                     <span
                       title={
-                        hasPendingSelf ? "Pending folder proposal" : "Contains pending proposals"
+                        isPendingFolderDelete
+                          ? "Pending folder delete proposal"
+                          : isPendingFolderMove
+                            ? `Pending move to ${folderProposal?.targetPath ?? ""}`
+                            : hasPendingSelf
+                              ? "Pending folder proposal"
+                              : "Contains pending proposals"
                       }
                       className={`size-1.5 shrink-0 rounded-full ${
-                        hasPendingSelf ? "bg-accent" : "bg-accent/70"
+                        isPendingFolderDelete
+                          ? "bg-danger"
+                          : hasPendingSelf
+                            ? "bg-accent"
+                            : "bg-accent/70"
                       }`}
                     />
                   )}
@@ -1011,11 +1050,17 @@ export function Sidebar({
         );
       }
 
-      const isSelected = selectedProposalId === null && activePath === node.path;
+      const fileProposal = proposalsByPath.get(node.path);
+      const isReviewingFileProposal =
+        fileProposal !== undefined && selectedProposalId === fileProposal.id;
+      const isSelected =
+        isReviewingFileProposal || (selectedProposalId === null && activePath === node.path);
       const isRenamingFile = renamingEntry?.kind === "file" && renamingEntry.path === node.path;
       const isContextTarget = contextMenuTargetPath === node.path;
       const isDraggingSelf = draggedItem?.kind === "file" && draggedItem.path === node.path;
-      const hasPending = proposalsByPath.has(node.path);
+      const hasPending = fileProposal !== undefined;
+      const isPendingFileMove = fileProposal?.kind === "move";
+      const isPendingFileDelete = fileProposal?.kind === "delete";
       const hasConflict = conflictedPaths.has(node.path);
       const paddingLeft = 26 + depth * 12;
       const fileParentDir = splitRelativePath(node.path).parentDir;
@@ -1087,6 +1132,10 @@ export function Sidebar({
           draggable={!renamingEntry}
           onClick={() => {
             onSelectFolder(null);
+            if (fileProposal && (fileProposal.kind === "move" || fileProposal.kind === "delete")) {
+              onSelectProposal(fileProposal.id);
+              return;
+            }
             onSelectFile(node.path);
           }}
           onContextMenu={(event) => void openContextMenu(event, "file", node.path, node.name)}
@@ -1104,8 +1153,24 @@ export function Sidebar({
                 : "flex h-7 shrink-0 items-center gap-1.5 rounded-[5px] pr-2 text-left text-[13px]/4 text-text-secondary transition-colors duration-150 hover:bg-surface-sidebar-hover hover:text-text-primary"
           }${isDraggingSelf ? " opacity-45" : ""}`}
         >
-          <span className="min-w-0 grow truncate">{node.name}</span>
+          <span
+            className={
+              isPendingFileDelete
+                ? "min-w-0 grow truncate text-text-muted line-through"
+                : "min-w-0 grow truncate"
+            }
+          >
+            {node.name}
+          </span>
           <span className="flex shrink-0 items-center justify-end gap-1">
+            {isPendingFileMove && (
+              <span
+                title={`Proposed move to ${fileProposal?.targetPath ?? ""}`}
+                className="font-mono text-[11px]/4 font-medium text-accent"
+              >
+                →
+              </span>
+            )}
             {hasConflict && (
               <span
                 title="Proposal conflict"
@@ -1114,8 +1179,18 @@ export function Sidebar({
             )}
             {hasPending && (
               <span
-                title={hasConflict ? "Pending proposal (conflict)" : "Pending proposal"}
-                className="size-1.5 shrink-0 rounded-full bg-accent"
+                title={
+                  isPendingFileDelete
+                    ? "Pending delete proposal"
+                    : isPendingFileMove
+                      ? `Pending move to ${fileProposal?.targetPath ?? ""}`
+                      : hasConflict
+                        ? "Pending proposal (conflict)"
+                        : "Pending proposal"
+                }
+                className={`size-1.5 shrink-0 rounded-full ${
+                  isPendingFileDelete ? "bg-danger" : "bg-accent"
+                }`}
               />
             )}
           </span>
@@ -1123,24 +1198,8 @@ export function Sidebar({
       );
     });
 
-  const mcpDotClass = mcpStatus.running
-    ? "bg-diff-add"
-    : mcpStatus.error
-      ? "bg-conflict"
-      : "bg-text-faint";
-
-  const mcpSummaryLabel = mcpStatus.running
-    ? mcpStatus.connectedClients > 0
-      ? `${mcpStatus.connectedClients} connected`
-      : "Running"
-    : mcpStatus.error?.code === "PortInUse"
-      ? `Port ${mcpStatus.error.port ?? mcpStatus.configuredPort} busy`
-      : mcpStatus.error
-        ? "Error"
-        : "Off";
-
   return (
-    <aside className="relative flex w-(--sidebar-width) shrink-0 flex-col border-r border-border bg-surface-sidebar select-none max-sm:absolute max-sm:inset-y-10 max-sm:left-0 max-sm:z-20 max-sm:max-w-[calc(100vw-2rem)] max-sm:shadow-xl">
+    <aside className="relative flex w-(--sidebar-width) shrink-0 flex-col border-r border-border bg-surface-sidebar select-none max-sm:absolute max-sm:top-10 max-sm:bottom-0 max-sm:left-0 max-sm:z-20 max-sm:max-w-[calc(100vw-2rem)] max-sm:shadow-xl">
       {workspaceRoot && sidebarMode === "files" && (
         <div
           role="toolbar"
@@ -1244,55 +1303,30 @@ export function Sidebar({
         </div>
       )}
 
-      <div className="border-t border-border-subtle px-2 py-2">
-        <div className="mb-1.5 flex items-center justify-between px-1">
-          <span className="text-[11px]/4 font-medium text-text-muted">MCP</span>
-          <span className="flex items-center gap-1.5 text-[11px]/4 text-text-muted">
-            <span className={`size-1.5 shrink-0 rounded-full ${mcpDotClass}`} />
-            <span className={mcpStatus.error && !mcpStatus.running ? "text-conflict-title" : ""}>
-              {mcpSummaryLabel}
-            </span>
-          </span>
-        </div>
+      <div className="relative flex shrink-0 items-center gap-1 border-t border-border-subtle px-1.5 py-1">
+        <WorkspaceSwitcher
+          workspaceRoot={workspaceRoot}
+          activeWorkspaceId={activeWorkspaceId}
+          activeWorkspaceName={activeWorkspaceName}
+          workspaces={workspaces}
+          onRefreshWorkspaces={onRefreshWorkspaces}
+          onSwitchWorkspace={onSwitchWorkspace}
+          onNewWorkspace={onNewWorkspace}
+          onOpenFolder={onOpenFolder}
+          onRevealWorkspace={onRevealWorkspace}
+          onRemoveWorkspace={onRemoveWorkspace}
+        />
         <button
           type="button"
-          onClick={onOpenConnectAgent}
+          onClick={onOpenSettings}
           aria-haspopup="dialog"
-          className="flex h-7 w-full items-center gap-2 rounded-[5px] border border-border-control bg-surface-elevated/70 px-2.5 text-left text-xs/4 font-medium text-text-body transition-colors duration-150 hover:border-border-control-hover hover:bg-surface-sidebar-hover hover:text-text-primary"
+          aria-label="Settings"
+          title={`Settings (${isMac ? "⌘," : "Ctrl+,"})`}
+          className="flex size-7.5 shrink-0 items-center justify-center rounded-[5px] text-text-secondary transition-colors duration-150 hover:bg-surface-sidebar-hover hover:text-text-primary"
         >
-          <svg
-            width="13"
-            height="13"
-            viewBox="0 0 16 16"
-            fill="none"
-            xmlns="http://www.w3.org/2000/svg"
-            className="shrink-0 text-text-secondary"
-            aria-hidden="true"
-          >
-            <path
-              d="M6.5 3.5v2.75M9.5 3.5v2.75M4.5 6.25h7v1.75a3.5 3.5 0 0 1-7 0V6.25ZM8 11.5v2"
-              stroke="currentColor"
-              strokeWidth="1.4"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-            />
-          </svg>
-          <span className="grow truncate">Connect agent</span>
+          <HugeiconsIcon icon={Settings02Icon} size={15} strokeWidth={1.6} />
         </button>
       </div>
-
-      <WorkspaceSwitcher
-        workspaceRoot={workspaceRoot}
-        activeWorkspaceId={activeWorkspaceId}
-        activeWorkspaceName={activeWorkspaceName}
-        workspaces={workspaces}
-        onRefreshWorkspaces={onRefreshWorkspaces}
-        onSwitchWorkspace={onSwitchWorkspace}
-        onNewWorkspace={onNewWorkspace}
-        onOpenFolder={onOpenFolder}
-        onRevealWorkspace={onRevealWorkspace}
-        onRemoveWorkspace={onRemoveWorkspace}
-      />
 
       <div
         role="separator"

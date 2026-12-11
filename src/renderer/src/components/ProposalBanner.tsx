@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import type { PendingChange } from "@shared/ipc";
+import { splitRelativePath } from "@shared/quick-switcher";
 import type { ProposalViewMode } from "../types";
 import {
   countDiffChanges,
@@ -16,6 +17,17 @@ interface ProposalBannerProps {
   onToggleViewMode: (nextMode: ProposalViewMode) => void;
   onAccept: () => void;
   onReject: () => void;
+}
+
+function formatFolderCounts(fileCount: number, folderCount: number): string {
+  const parts: string[] = [];
+  if (fileCount > 0) {
+    parts.push(`${fileCount} ${fileCount === 1 ? "file" : "files"}`);
+  }
+  if (folderCount > 0) {
+    parts.push(`${folderCount} ${folderCount === 1 ? "subfolder" : "subfolders"}`);
+  }
+  return parts.length > 0 ? parts.join(", ") : "Empty folder";
 }
 
 export function ProposalBanner({
@@ -48,11 +60,47 @@ export function ProposalBanner({
   const origin = formatProposalOrigin(proposal.source, proposal.actor);
   const isEdit = proposal.kind === "edit";
   const isNewFile = proposal.kind === "create_file";
+  const isMove = proposal.kind === "move";
+  const isDelete = proposal.kind === "delete";
+  const isFolderTarget = proposal.entryKind === "folder";
+
+  const isSameDirRename =
+    isMove &&
+    proposal.targetPath !== undefined &&
+    splitRelativePath(proposal.path).parentDir ===
+      splitRelativePath(proposal.targetPath).parentDir;
+
   const headingLabel = isEdit
     ? "Proposed edit"
     : isNewFile
       ? "Proposed new file"
-      : "Proposed new folder";
+      : isMove
+        ? isSameDirRename
+          ? isFolderTarget
+            ? "Proposed rename folder"
+            : "Proposed rename"
+          : isFolderTarget
+            ? "Proposed move folder"
+            : "Proposed move"
+        : isDelete
+          ? isFolderTarget
+            ? "Proposed delete folder"
+            : "Proposed delete"
+          : "Proposed new folder";
+
+  const barColorClass = hasStaleConflict
+    ? "bg-conflict"
+    : isDelete
+      ? "bg-danger"
+      : "bg-accent";
+
+  const missingParents = proposal.missingParents ?? [];
+  const deleteSummary = proposal.deleteSummary;
+  const hasNonEmptyFolderDelete =
+    isDelete &&
+    isFolderTarget &&
+    deleteSummary !== undefined &&
+    (deleteSummary.fileCount > 0 || deleteSummary.folderCount > 0);
 
   return (
     <section
@@ -60,15 +108,9 @@ export function ProposalBanner({
       className="flex shrink-0 flex-col border-b border-border bg-surface"
     >
       <div className="flex min-h-12 shrink-0 flex-wrap items-center gap-3 py-2 pr-4 pl-4 sm:pr-5 sm:pl-6">
-        <div
-          className={
-            hasStaleConflict
-              ? "h-5 w-0.5 shrink-0 rounded-[1px] bg-conflict"
-              : "h-5 w-0.5 shrink-0 rounded-[1px] bg-accent"
-          }
-        />
+        <div className={`h-5 w-0.5 shrink-0 rounded-[1px] ${barColorClass}`} />
 
-        <div className="flex min-w-0 grow items-baseline gap-2">
+        <div className="flex min-w-0 grow flex-wrap items-baseline gap-2">
           <span className="text-[13px]/4 font-medium text-text-primary">{headingLabel}</span>
           {origin.actorLabel && (
             <span title={origin.tooltip} className="truncate text-[13px]/4 text-text-secondary">
@@ -85,6 +127,17 @@ export function ProposalBanner({
             </>
           )}
           {isNewFile && <span className="font-mono text-xs/4 text-diff-add">+{added}</span>}
+          {isDelete && isFolderTarget && deleteSummary && (
+            <span
+              className={
+                hasNonEmptyFolderDelete
+                  ? "rounded bg-danger-bg px-1.5 py-0.5 text-[11px]/4 font-medium text-danger-text"
+                  : "text-xs/4 text-text-muted"
+              }
+            >
+              {formatFolderCounts(deleteSummary.fileCount, deleteSummary.folderCount)}
+            </span>
+          )}
         </div>
 
         <div className="flex shrink-0 flex-wrap items-center gap-2">
@@ -119,21 +172,59 @@ export function ProposalBanner({
             )}
           </button>
 
-          <button
-            type="button"
-            onClick={onAccept}
-            disabled={busy}
-            className="flex h-7 items-center gap-2 rounded-[5px] bg-accent px-2.5 text-[13px]/4 font-medium text-accent-ink transition-colors duration-150 hover:bg-accent-hover disabled:cursor-not-allowed disabled:opacity-50"
-          >
-            <span>Accept</span>
-            {viewMode === "diff" && (
-              <kbd className="hidden font-mono text-[11px]/4 font-medium text-accent-shortcut sm:inline">
-                {isMac ? "⌘↵" : "Ctrl+↵"}
-              </kbd>
-            )}
-          </button>
+          {isDelete ? (
+            <button
+              type="button"
+              onClick={onAccept}
+              disabled={busy}
+              className="flex h-7 items-center gap-2 rounded-[5px] bg-danger px-2.5 text-[13px]/4 font-medium text-white transition-opacity duration-150 hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              <span>Delete (Move to Trash)</span>
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={onAccept}
+              disabled={busy}
+              className="flex h-7 items-center gap-2 rounded-[5px] bg-accent px-2.5 text-[13px]/4 font-medium text-accent-ink transition-colors duration-150 hover:bg-accent-hover disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              <span>Accept</span>
+              {viewMode === "diff" && (
+                <kbd className="hidden font-mono text-[11px]/4 font-medium text-accent-shortcut sm:inline">
+                  {isMac ? "⌘↵" : "Ctrl+↵"}
+                </kbd>
+              )}
+            </button>
+          )}
         </div>
       </div>
+
+      {isMove && proposal.targetPath && (
+        <div className="flex flex-col gap-1 pr-4 pb-2.5 pl-7 sm:pr-5 sm:pl-9.5">
+          <div className="flex flex-wrap items-center gap-2 font-mono text-xs/5">
+            <span className="rounded bg-surface-elevated px-1.5 py-0.5 text-text-secondary">
+              {proposal.path}
+              {isFolderTarget ? "/" : ""}
+            </span>
+            <span className="text-text-muted" aria-hidden="true">
+              →
+            </span>
+            <span className="rounded bg-accent/15 px-1.5 py-0.5 font-medium text-text-primary">
+              {proposal.targetPath}
+              {isFolderTarget ? "/" : ""}
+            </span>
+          </div>
+          {missingParents.length > 0 && (
+            <p className="text-xs/4 text-text-muted">
+              Will create missing{" "}
+              {missingParents.length === 1 ? "parent folder" : "parent folders"}:{" "}
+              <span className="font-mono text-text-secondary">
+                {missingParents.map((dir) => `${dir}/`).join(", ")}
+              </span>
+            </p>
+          )}
+        </div>
+      )}
 
       <div className="flex items-start gap-3 pr-4 pb-3.5 pl-7 sm:pr-5 sm:pl-9.5">
         <span className="w-13 shrink-0 text-xs/5 font-medium text-text-muted">Reason</span>

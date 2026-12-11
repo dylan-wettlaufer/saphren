@@ -612,11 +612,7 @@ export function useWorkspace(): UseWorkspaceResult {
           const prevPath = selectedProposalPathRef.current;
           const replacement =
             prevPath !== null
-              ? nextProposals.find(
-                  (p) =>
-                    p.path === prevPath &&
-                    (p.kind === "create_file" || p.kind === "create_folder"),
-                )
+              ? nextProposals.find((p) => p.path === prevPath && p.kind !== "edit")
               : undefined;
           if (replacement) {
             selectedProposalIdRef.current = replacement.id;
@@ -1977,7 +1973,7 @@ export function useWorkspace(): UseWorkspaceResult {
   const selectProposalOrFileByPath = useCallback(
     async (relPath: string) => {
       const pending = proposalsRef.current.find((p) => p.path === relPath);
-      if (pending && (pending.kind === "create_file" || pending.kind === "create_folder")) {
+      if (pending && pending.kind !== "edit") {
         await selectProposal(pending.id);
         return;
       }
@@ -1988,10 +1984,34 @@ export function useWorkspace(): UseWorkspaceResult {
 
   const acceptProposal = useCallback(
     async (id: string, force = false) => {
+      const targetProposal = proposalsRef.current.find((p) => p.id === id);
       const wasReviewing = selectedProposalIdRef.current === id;
       setProposalBusy(true);
       setErrorMessage(null);
+
+      let setFileRenameGuard = false;
+      let setFolderRenameGuard = false;
+      let setDeleteGuard = false;
+      if (targetProposal?.kind === "move") {
+        if (targetProposal.entryKind === "folder") {
+          inFlightFolderRenameFromRef.current = targetProposal.path;
+          setFolderRenameGuard = true;
+        } else {
+          inFlightRenameFromRef.current = targetProposal.path;
+          setFileRenameGuard = true;
+        }
+      } else if (targetProposal?.kind === "delete") {
+        inFlightDeleteRef.current = {
+          path: targetProposal.path,
+          kind: targetProposal.entryKind ?? "file",
+        };
+        setDeleteGuard = true;
+      }
+
       try {
+        if (pendingBufferSyncRef.current) {
+          await pendingBufferSyncRef.current;
+        }
         const result = await window.saphren.proposals.accept(id, { force });
         if (result.status === "accepted") {
           if (wasReviewing) {
@@ -1999,6 +2019,40 @@ export function useWorkspace(): UseWorkspaceResult {
             selectedProposalPathRef.current = null;
             setSelectedProposalId(null);
           }
+
+          if (result.kind === "move" && result.targetPath) {
+            const movedFrom = result.path;
+            const movedTo = result.targetPath;
+            setRecentFiles((prev) => {
+              const next =
+                result.entryKind === "folder"
+                  ? remapRecentFilesOnFolderRename(prev, movedFrom, movedTo)
+                  : remapRecentFilesOnFileRename(prev, movedFrom, movedTo);
+              saveRecentFiles(workspaceRootRef.current, next);
+              return next;
+            });
+          } else if (result.kind === "delete") {
+            const deleteKind = result.entryKind ?? "file";
+            setRecentFiles((prev) => {
+              const next = prev.filter(
+                (entry) => !matchesDeletedPath(entry, result.path, deleteKind),
+              );
+              if (next.length !== prev.length) {
+                saveRecentFiles(workspaceRootRef.current, next);
+              }
+              return next;
+            });
+            if (result.closedActiveFile) {
+              bufferSyncSeqRef.current += 1;
+              openFileRef.current = null;
+              setOpenFile(null);
+              setExternalConflict(null);
+              setSaveError(null);
+              setAutoFocusTitle(false);
+              setSearchRevealTarget(null);
+            }
+          }
+
           if (result.openFile) {
             bufferSyncSeqRef.current += 1;
             openFileRef.current = result.openFile;
@@ -2016,6 +2070,7 @@ export function useWorkspace(): UseWorkspaceResult {
             acceptedFolderSeqRef.current += 1;
             setLastAcceptedFolder({ path: result.path, seq: acceptedFolderSeqRef.current });
           }
+
           setStaleConflicts((prev) => {
             if (!prev.has(id)) {
               return prev;
@@ -2028,8 +2083,15 @@ export function useWorkspace(): UseWorkspaceResult {
             if (!prev) {
               return null;
             }
-            const remaining = prev.conflictedPaths.filter((p) => p !== result.path);
-            return remaining.length === 0 ? null : { ...prev, conflictedPaths: remaining };
+            const remainingConflicts = prev.conflictedPaths.filter((p) => p !== result.path);
+            const remainingDeletes = prev.skippedDeletePaths.filter((p) => p !== result.path);
+            return remainingConflicts.length === 0 && remainingDeletes.length === 0
+              ? null
+              : {
+                  ...prev,
+                  conflictedPaths: remainingConflicts,
+                  skippedDeletePaths: remainingDeletes,
+                };
           });
         } else {
           setStaleConflicts((prev) => {
@@ -2047,6 +2109,15 @@ export function useWorkspace(): UseWorkspaceResult {
       } catch (err) {
         setErrorMessage(getErrorMessage(err));
       } finally {
+        if (setFileRenameGuard && inFlightRenameFromRef.current === targetProposal?.path) {
+          inFlightRenameFromRef.current = null;
+        }
+        if (setFolderRenameGuard && inFlightFolderRenameFromRef.current === targetProposal?.path) {
+          inFlightFolderRenameFromRef.current = null;
+        }
+        if (setDeleteGuard && inFlightDeleteRef.current?.path === targetProposal?.path) {
+          inFlightDeleteRef.current = null;
+        }
         setProposalBusy(false);
       }
     },
@@ -2078,8 +2149,19 @@ export function useWorkspace(): UseWorkspaceResult {
           if (!prev) {
             return null;
           }
-          const remaining = prev.conflictedPaths.filter((p) => p !== targetProposal.path);
-          return remaining.length === 0 ? null : { ...prev, conflictedPaths: remaining };
+          const remainingConflicts = prev.conflictedPaths.filter(
+            (p) => p !== targetProposal.path,
+          );
+          const remainingDeletes = prev.skippedDeletePaths.filter(
+            (p) => p !== targetProposal.path,
+          );
+          return remainingConflicts.length === 0 && remainingDeletes.length === 0
+            ? null
+            : {
+                ...prev,
+                conflictedPaths: remainingConflicts,
+                skippedDeletePaths: remainingDeletes,
+              };
         });
       }
     } catch (err) {
@@ -2094,13 +2176,51 @@ export function useWorkspace(): UseWorkspaceResult {
       return;
     }
     const reviewedId = selectedProposalIdRef.current;
+    const currentOpenPath = openFileRef.current?.path ?? null;
+    const matchingMove = currentOpenPath
+      ? proposalsRef.current.find(
+          (p) =>
+            p.kind === "move" &&
+            (p.entryKind === "folder"
+              ? currentOpenPath.startsWith(`${p.path}/`)
+              : p.path === currentOpenPath),
+        )
+      : undefined;
+
     setProposalBusy(true);
     setErrorMessage(null);
+    let setFileRenameGuard = false;
+    let setFolderRenameGuard = false;
+    if (matchingMove) {
+      if (matchingMove.entryKind === "folder") {
+        inFlightFolderRenameFromRef.current = matchingMove.path;
+        setFolderRenameGuard = true;
+      } else {
+        inFlightRenameFromRef.current = matchingMove.path;
+        setFileRenameGuard = true;
+      }
+    }
+
     try {
+      if (pendingBufferSyncRef.current) {
+        await pendingBufferSyncRef.current;
+      }
       const result = await window.saphren.proposals.acceptAll();
       let reviewedAcceptedFile: string | null = null;
       let lastAcceptedFolderPath: string | null = null;
       for (const accepted of result.accepted) {
+        if (accepted.kind === "move" && accepted.targetPath) {
+          const movedFrom = accepted.path;
+          const movedTo = accepted.targetPath;
+          setRecentFiles((prev) => {
+            const next =
+              accepted.entryKind === "folder"
+                ? remapRecentFilesOnFolderRename(prev, movedFrom, movedTo)
+                : remapRecentFilesOnFileRename(prev, movedFrom, movedTo);
+            saveRecentFiles(workspaceRootRef.current, next);
+            return next;
+          });
+        }
         if (accepted.openFile) {
           bufferSyncSeqRef.current += 1;
           openFileRef.current = accepted.openFile;
@@ -2130,7 +2250,10 @@ export function useWorkspace(): UseWorkspaceResult {
         });
       }
 
-      if (result.conflicted.length > 0) {
+      const conflictedPaths = result.conflicted.map((c) => c.proposal.path);
+      const skippedDeletePaths = (result.skippedDeletes ?? []).map((d) => d.path);
+
+      if (result.conflicted.length > 0 || skippedDeletePaths.length > 0) {
         setStaleConflicts((prev) => {
           const next = new Map(prev);
           for (const accepted of result.accepted) {
@@ -2147,19 +2270,16 @@ export function useWorkspace(): UseWorkspaceResult {
           }
           return next;
         });
-        const conflictedPaths = result.conflicted.map((c) => c.proposal.path);
         setAcceptAllNotice({
           acceptedCount: result.accepted.length,
           conflictedPaths,
+          skippedDeletePaths,
         });
 
         const firstConflict = result.conflicted[0];
         const current = openFileRef.current;
         if (firstConflict) {
-          if (
-            firstConflict.proposal.kind === "create_file" ||
-            firstConflict.proposal.kind === "create_folder"
-          ) {
+          if (firstConflict.proposal.kind !== "edit") {
             selectedProposalIdRef.current = firstConflict.proposal.id;
             selectedProposalPathRef.current = firstConflict.proposal.path;
             setSelectedProposalId(firstConflict.proposal.id);
@@ -2184,6 +2304,12 @@ export function useWorkspace(): UseWorkspaceResult {
     } catch (err) {
       setErrorMessage(getErrorMessage(err));
     } finally {
+      if (setFileRenameGuard && inFlightRenameFromRef.current === matchingMove?.path) {
+        inFlightRenameFromRef.current = null;
+      }
+      if (setFolderRenameGuard && inFlightFolderRenameFromRef.current === matchingMove?.path) {
+        inFlightFolderRenameFromRef.current = null;
+      }
       setProposalBusy(false);
     }
   }, [selectFile]);
@@ -2201,7 +2327,7 @@ export function useWorkspace(): UseWorkspaceResult {
         ? list.findIndex((p) => p.path === currentPath)
         : -1;
     const nextProposal = list[(currentIndex + 1) % list.length]!;
-    if (nextProposal.kind === "create_file" || nextProposal.kind === "create_folder") {
+    if (nextProposal.kind !== "edit") {
       await selectProposal(nextProposal.id);
       return;
     }

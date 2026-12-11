@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import {
   computeMovedFolderRelativePath,
   computeMovedRelativePath,
@@ -9,6 +10,7 @@ import {
   WorkspaceRegistry,
   WorkspaceState,
   WorkspaceWatcher,
+  type AcceptProposalWithRecordResult,
   type DeleteImpact,
   type ProposalHistoryRecord,
   type WorkspaceKind,
@@ -31,10 +33,12 @@ import {
 import {
   IPC_CHANNELS,
   type AcceptAllProposalsResult,
+  type AcceptedProposalResult,
   type AcceptProposalOptions,
   type AcceptProposalResult,
   type BootstrapWorkspaceResult,
   type CloseActiveFileOptions,
+  type ConflictedProposalResult,
   type CreateFileOptions,
   type CreateFileResult,
   type CreateFolderResult,
@@ -1192,19 +1196,32 @@ export class AppController {
   }
 
   /** Accepts a pending proposal by ID and pushes updated tree/proposals/history when resolved. */
-  acceptProposal(id: string, options?: AcceptProposalOptions): AcceptProposalResult {
+  async acceptProposal(
+    id: string,
+    options?: AcceptProposalOptions,
+  ): Promise<AcceptProposalResult> {
+    this.assertNotDisposed();
     const state = this.requireWorkspace();
-    const { result, historyRecord } = state.acceptProposalWithRecord(id, options);
+    const { result, historyRecord } = await this.acceptSingleProposalInternal(state, id, options);
     if (result.status === "accepted") {
-      if (result.kind === "create_file" || result.kind === "create_folder") {
-        this.emit(IPC_CHANNELS.EVENT_TREE_UPDATED, state.listTree());
+      if (
+        result.kind === "create_file" ||
+        result.kind === "create_folder" ||
+        result.kind === "move" ||
+        result.kind === "delete"
+      ) {
+        if (!this.disposed && this.workspaceState === state) {
+          this.emit(IPC_CHANNELS.EVENT_TREE_UPDATED, state.listTree());
+        }
       }
-      if (result.openFile) {
+      if (result.openFile && !result.openFile.isDirty) {
         this.clearAutoSaveTimer();
       }
-      this.pushProposalsUpdated();
-      if (historyRecord) {
-        this.recordProposalHistoryBestEffort(state.root, [historyRecord]);
+      if (!this.disposed && this.workspaceState === state) {
+        this.pushProposalsUpdated();
+        if (historyRecord) {
+          this.recordProposalHistoryBestEffort(state.root, [historyRecord]);
+        }
       }
     }
     return result;
@@ -1217,19 +1234,65 @@ export class AppController {
     this.pushProposalsUpdated();
   }
 
-  /** Accepts all non-conflicting pending proposals and pushes updated tree/proposals/history if any resolved. */
-  acceptAllProposals(): AcceptAllProposalsResult {
+  /**
+   * Accepts all non-destructive pending proposals (edits, creations, and moves) and
+   * intentionally skips `delete` proposals so trashing always requires individual approval.
+   */
+  async acceptAllProposals(): Promise<AcceptAllProposalsResult> {
+    this.assertNotDisposed();
     const state = this.requireWorkspace();
-    const { result, historyRecords } = state.acceptAllProposalsWithRecords();
-    if (result.accepted.length > 0) {
+    const pendingIds = state.listProposals().map((proposal) => proposal.id);
+
+    const accepted: AcceptedProposalResult[] = [];
+    const conflicted: ConflictedProposalResult[] = [];
+    const skippedDeletes: PendingChange[] = [];
+    const records: ProposalHistoryRecord[] = [];
+
+    for (const id of pendingIds) {
+      if (this.disposed || this.workspaceState !== state) {
+        break;
+      }
+      const proposal = state.getProposal(id);
+      if (!proposal) {
+        continue;
+      }
+      if (proposal.kind === "delete") {
+        skippedDeletes.push(proposal);
+        continue;
+      }
+
+      const { result, historyRecord } = await this.acceptSingleProposalInternal(state, id, {
+        force: false,
+      });
+      if (result.status === "accepted") {
+        accepted.push(result);
+        if (historyRecord) {
+          records.push(historyRecord);
+        }
+      } else {
+        conflicted.push(result);
+      }
+    }
+
+    let historyRecords: ProposalHistoryRecord[] = records;
+    if (records.length > 1) {
+      const batchId = randomUUID();
+      historyRecords = records.map((record) => ({ ...record, batchId }));
+    }
+
+    if (accepted.length > 0 && !this.disposed && this.workspaceState === state) {
       if (
-        result.accepted.some(
-          (item) => item.kind === "create_file" || item.kind === "create_folder",
+        accepted.some(
+          (item) =>
+            item.kind === "create_file" ||
+            item.kind === "create_folder" ||
+            item.kind === "move" ||
+            item.kind === "delete",
         )
       ) {
         this.emit(IPC_CHANNELS.EVENT_TREE_UPDATED, state.listTree());
       }
-      if (result.accepted.some((item) => item.openFile !== null)) {
+      if (accepted.some((item) => item.openFile !== null && !item.openFile.isDirty)) {
         this.clearAutoSaveTimer();
       }
       this.pushProposalsUpdated();
@@ -1237,7 +1300,149 @@ export class AppController {
         this.recordProposalHistoryBestEffort(state.root, historyRecords);
       }
     }
-    return result;
+
+    return {
+      accepted,
+      conflicted,
+      ...(skippedDeletes.length > 0 ? { skippedDeletes } : {}),
+    };
+  }
+
+  private async acceptSingleProposalInternal(
+    state: WorkspaceState,
+    id: string,
+    options?: AcceptProposalOptions,
+  ): Promise<AcceptProposalWithRecordResult> {
+    const proposal = state.getProposal(id);
+    if (!proposal) {
+      throw WorkspaceError.proposalNotFound(id);
+    }
+
+    if (proposal.kind === "delete") {
+      const prepared = state.prepareDeleteProposal(id);
+      if (prepared.status === "conflict") {
+        return { result: prepared.conflict, historyRecord: null };
+      }
+
+      if (!this.trashItemFn) {
+        throw new Error("OS trash handler is not configured");
+      }
+
+      const { impact, beforeContent } = prepared;
+      const generation = this.workspaceGeneration;
+      const watcher = this.watcher;
+
+      if (impact.affectsActiveFile) {
+        // Cancel any pending auto-save before trashing so it cannot recreate the file on disk.
+        this.clearAutoSaveTimer();
+      }
+      watcher?.suppressDelete(impact.path, impact.kind);
+      try {
+        await this.trashItemFn(impact.targetPath);
+      } catch (err) {
+        watcher?.clearSuppressedDelete(impact.path, impact.kind);
+        if (
+          impact.affectsActiveFile &&
+          !this.disposed &&
+          this.workspaceGeneration === generation &&
+          this.workspaceState === state &&
+          state.activeFile?.isDirty &&
+          !state.activeFile.hasExternalConflict
+        ) {
+          this.scheduleAutoSave();
+        }
+        throw err;
+      }
+
+      if (
+        this.disposed ||
+        this.workspaceGeneration !== generation ||
+        this.workspaceState !== state
+      ) {
+        return {
+          result: {
+            status: "accepted",
+            id,
+            kind: "delete",
+            path: impact.path,
+            entryKind: impact.kind,
+            openFile: null,
+            closedActiveFile: false,
+          },
+          historyRecord: null,
+        };
+      }
+
+      const completed = state.completeDeleteProposalWithRecord(id, impact, beforeContent);
+      if (completed.result.closedActiveFile) {
+        this.clearAutoSaveTimer();
+        this.persistActiveFile(null);
+      }
+      return completed;
+    }
+
+    if (proposal.kind === "move") {
+      if (state.activeFile?.isDirty) {
+        const flushResult = this.flushAutoSave();
+        if (flushResult.status === "conflict" && state.isActiveFileAffectedByMove(id)) {
+          return {
+            result: {
+              status: "conflict",
+              proposal,
+              currentHash: flushResult.buffer.contentHash,
+              conflictReason: "external_conflict",
+              canForceOverwrite: false,
+            },
+            historyRecord: null,
+          };
+        }
+        if (flushResult.status === "error" && state.isActiveFileAffectedByMove(id)) {
+          throw new Error(
+            `Could not save "${flushResult.path}" before moving: ${flushResult.message}`,
+          );
+        }
+      }
+
+      const entryKind = proposal.entryKind ?? "file";
+      const targetPath = proposal.targetPath ?? "";
+      const willChange = targetPath.length > 0 && targetPath !== proposal.path;
+      if (willChange) {
+        if (entryKind === "folder") {
+          this.watcher?.suppressFolderRename(proposal.path, targetPath);
+        } else {
+          this.watcher?.suppressRename(proposal.path, targetPath);
+        }
+      }
+
+      let outcome: AcceptProposalWithRecordResult;
+      try {
+        outcome = state.acceptProposalWithRecord(id, options);
+      } catch (err) {
+        if (willChange) {
+          if (entryKind === "folder") {
+            this.watcher?.clearSuppressedFolderRename(proposal.path, targetPath);
+          } else {
+            this.watcher?.clearSuppressedRename(proposal.path, targetPath);
+          }
+        }
+        throw err;
+      }
+
+      if (outcome.result.status !== "accepted" && willChange) {
+        if (entryKind === "folder") {
+          this.watcher?.clearSuppressedFolderRename(proposal.path, targetPath);
+        } else {
+          this.watcher?.clearSuppressedRename(proposal.path, targetPath);
+        }
+      }
+
+      if (outcome.result.status === "accepted" && outcome.result.openFile) {
+        this.persistActiveFile(outcome.result.openFile.path);
+      }
+      return outcome;
+    }
+
+    return state.acceptProposalWithRecord(id, options);
   }
 
   /** Lists accepted proposal history summaries for the active workspace, newest first. */

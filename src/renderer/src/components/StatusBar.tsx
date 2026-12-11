@@ -1,8 +1,7 @@
-import type { McpStatus, OpenFileBuffer, ProposalKind } from "@shared/ipc";
+import type { OpenFileBuffer, ProposalKind } from "@shared/ipc";
 import type { CursorPosition, EditorMode, ProposalViewMode } from "../types";
 
 interface StatusBarProps {
-  mcpStatus: McpStatus;
   openFile: OpenFileBuffer | null;
   saveError: string | null;
   hasActiveProposal: boolean;
@@ -13,12 +12,10 @@ interface StatusBarProps {
   hasActiveStaleConflict: boolean;
   editorMode: EditorMode;
   cursor: CursorPosition;
-  onOpenConnectAgent: () => void;
   onToggleEditorMode: () => void;
 }
 
 export function StatusBar({
-  mcpStatus,
   openFile,
   saveError,
   hasActiveProposal,
@@ -29,25 +26,8 @@ export function StatusBar({
   hasActiveStaleConflict,
   editorMode,
   cursor,
-  onOpenConnectAgent,
   onToggleEditorMode,
 }: StatusBarProps) {
-  const connectedLabel = mcpStatus.running
-    ? `${mcpStatus.connectedClients} ${
-        mcpStatus.connectedClients === 1 ? "client" : "clients"
-      } connected`
-    : mcpStatus.error?.code === "PortInUse"
-      ? `Port ${mcpStatus.error.port ?? mcpStatus.configuredPort} busy`
-      : mcpStatus.error
-        ? "Error"
-        : "Off";
-
-  const statusDotClass = mcpStatus.running
-    ? "bg-diff-add"
-    : mcpStatus.error
-      ? "bg-conflict"
-      : "bg-text-faint";
-
   let statusLabel = "";
   let statusColor = "text-text-secondary";
   let statusTitle: string | undefined;
@@ -58,6 +38,12 @@ export function StatusBar({
     if (hasActiveStaleConflict) {
       statusLabel = "Conflict";
       statusColor = "text-conflict";
+    } else if (activeProposalKind === "delete") {
+      statusLabel = "Reviewing delete";
+      statusColor = "text-danger";
+    } else if (activeProposalKind === "move") {
+      statusLabel = "Reviewing move";
+      statusColor = "text-accent";
     } else if (activeProposalKind === "create_folder") {
       statusLabel = "Reviewing new folder";
       statusColor = "text-accent";
@@ -73,6 +59,12 @@ export function StatusBar({
       statusLabel = "Save error";
       statusColor = "text-danger";
       statusTitle = saveError;
+    } else if (hasActiveProposal && activeProposalKind === "delete") {
+      statusLabel = "Reviewing delete";
+      statusColor = "text-danger";
+    } else if (hasActiveProposal && activeProposalKind === "move") {
+      statusLabel = "Reviewing move";
+      statusColor = "text-accent";
     } else if (hasActiveProposal && proposalViewMode === "diff") {
       statusLabel = "Reviewing diff";
       statusColor = "text-accent";
@@ -80,24 +72,7 @@ export function StatusBar({
   }
 
   return (
-    <footer className="relative flex h-7 shrink-0 items-center justify-between border-t border-border bg-surface px-4 text-xs/4 select-none">
-      {/* Left MCP status trigger */}
-      <div className="flex items-center">
-        <button
-          type="button"
-          onClick={onOpenConnectAgent}
-          aria-haspopup="dialog"
-          title="Connect an AI agent via MCP"
-          className="flex items-center gap-1.5 rounded-sm px-1.5 py-0.5 transition-colors duration-150 hover:bg-surface-sidebar"
-        >
-          <span className={`size-1.5 shrink-0 rounded-full ${statusDotClass}`} />
-          <span className="text-text-secondary">MCP</span>
-          <span className={mcpStatus.error && !mcpStatus.running ? "text-conflict" : "text-text-muted"}>
-            {connectedLabel}
-          </span>
-        </button>
-      </div>
-
+    <footer className="relative flex h-7 shrink-0 items-center justify-end border-t border-border bg-surface px-4 text-xs/4 select-none">
       {/* Right editor metadata */}
       <div className="flex items-center gap-3 sm:gap-4">
         {isViewingHistory || isReviewingCreation ? (

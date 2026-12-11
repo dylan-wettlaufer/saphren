@@ -115,6 +115,54 @@ const proposeCreateFolderOutputSchema = {
   status: z.literal("pending_review"),
 };
 
+const proposeMoveInputSchema = {
+  from: z
+    .string()
+    .min(1)
+    .describe("Relative path to an existing .md file or folder inside the workspace."),
+  to: z
+    .string()
+    .min(1)
+    .describe(
+      "Destination relative path inside the workspace (files must keep a .md extension; missing parent folders are created on approval).",
+    ),
+  reason: z
+    .string()
+    .min(1)
+    .describe("Brief explanation of why this file or folder should be renamed or moved."),
+};
+
+const proposeMoveOutputSchema = {
+  id: z.string(),
+  from: z.string(),
+  to: z.string(),
+  entryKind: z.enum(["file", "folder"]),
+  kind: z.literal("move"),
+  missingParents: z.array(z.string()),
+  status: z.literal("pending_review"),
+};
+
+const proposeDeleteInputSchema = {
+  path: z
+    .string()
+    .min(1)
+    .describe("Relative path to an existing .md file or folder inside the workspace."),
+  reason: z
+    .string()
+    .min(1)
+    .describe("Brief explanation of why this file or folder should be moved to OS Trash."),
+};
+
+const proposeDeleteOutputSchema = {
+  id: z.string(),
+  path: z.string(),
+  entryKind: z.enum(["file", "folder"]),
+  kind: z.literal("delete"),
+  fileCount: z.number().int().nonnegative().optional(),
+  folderCount: z.number().int().nonnegative().optional(),
+  status: z.literal("pending_review"),
+};
+
 function okResult<T extends Record<string, unknown>>(payload: T): CallToolResult {
   return {
     content: [{ type: "text", text: JSON.stringify(payload) }],
@@ -143,9 +191,11 @@ function formatWorkspaceError(err: WorkspaceError): string {
     case "NotAFile":
       return "NotAFile: Target path is not a regular file.";
     case "AlreadyExists":
-      return "AlreadyExists: A file, directory, or conflicting proposal already exists at that path. Use propose_edit to modify an existing file.";
+      return "AlreadyExists: A file, directory, or conflicting proposal already exists at that path.";
     case "InvalidFileName":
       return `InvalidFileName: ${err.reason ?? "Invalid file or folder name."}`;
+    case "InvalidMove":
+      return `InvalidMove: ${err.reason ?? "Cannot move target to that destination."}`;
     case "InvalidWorkspaceRoot":
       return "InvalidWorkspaceRoot: Active workspace root is invalid.";
     case "Io":
@@ -176,8 +226,8 @@ function runWithWorkspace(
 
 /**
  * Registers Saphren's workspace tools (`list_files`, `read_file`, `search_files`,
- * `propose_edit`, `propose_create_file`, and `propose_create_folder`) on the
- * provided `McpServer`.
+ * `propose_edit`, `propose_create_file`, `propose_create_folder`, `propose_move`,
+ * and `propose_delete`) on the provided `McpServer`.
  *
  * Tools never write directly to disk; all mutations are staged as proposals
  * awaiting explicit user approval.
@@ -351,6 +401,74 @@ export function registerSaphrenTools(
           id: proposal.id,
           path: proposal.path,
           kind: "create_folder",
+          status: "pending_review",
+        });
+      }),
+  );
+
+  server.registerTool(
+    "propose_move",
+    {
+      title: "Propose Move or Rename",
+      description:
+        "Stages a proposed rename or move for an existing .md file or folder without modifying disk. Files must retain a .md extension; missing destination parent folders are created automatically upon approval.",
+      inputSchema: proposeMoveInputSchema,
+      outputSchema: proposeMoveOutputSchema,
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: false,
+        openWorldHint: false,
+      },
+    },
+    ({ from, to, reason }) =>
+      runWithWorkspace(getWorkspaceState, (state) => {
+        const proposal = state.proposeMove(from, to, reason, origin);
+        onProposalCreated?.(proposal);
+
+        return okResult({
+          id: proposal.id,
+          from: proposal.path,
+          to: proposal.targetPath ?? to,
+          entryKind: proposal.entryKind ?? "file",
+          kind: "move",
+          missingParents: proposal.missingParents ? [...proposal.missingParents] : [],
+          status: "pending_review",
+        });
+      }),
+  );
+
+  server.registerTool(
+    "propose_delete",
+    {
+      title: "Propose Move to Trash",
+      description:
+        "Stages a proposed deletion of an existing .md file or folder without modifying disk. Accepting moves the target to the OS Trash (never permanent rm).",
+      inputSchema: proposeDeleteInputSchema,
+      outputSchema: proposeDeleteOutputSchema,
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: true,
+        idempotentHint: false,
+        openWorldHint: false,
+      },
+    },
+    ({ path, reason }) =>
+      runWithWorkspace(getWorkspaceState, (state) => {
+        const proposal = state.proposeDelete(path, reason, origin);
+        onProposalCreated?.(proposal);
+
+        return okResult({
+          id: proposal.id,
+          path: proposal.path,
+          entryKind: proposal.entryKind ?? "file",
+          kind: "delete",
+          ...(proposal.deleteSummary
+            ? {
+                fileCount: proposal.deleteSummary.fileCount,
+                folderCount: proposal.deleteSummary.folderCount,
+              }
+            : {}),
           status: "pending_review",
         });
       }),

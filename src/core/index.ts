@@ -34,6 +34,7 @@ export {
 } from "./workspace-registry";
 export {
   WorkspaceState,
+  type AcceptProposalWithRecordResult,
   type DeleteImpact,
   type OpenFileBuffer,
   type PendingChange,

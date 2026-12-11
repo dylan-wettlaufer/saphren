@@ -508,7 +508,7 @@ describe("AppController", () => {
     ]);
 
     // Accept the proposal and verify disk + pushed empty list.
-    const acceptResult = controller.acceptProposal(proposeRes.id);
+    const acceptResult = await controller.acceptProposal(proposeRes.id);
     expect(acceptResult.status).toBe("accepted");
     expect(fs.readFileSync(path.join(workspaceDir, "notes.md"), "utf8")).toBe(proposedText);
 
@@ -701,7 +701,7 @@ describe("AppController", () => {
     });
 
     // Accepting the migrated proposal writes to the renamed file on disk.
-    const acceptResult = controller.acceptProposal(proposeRes.id);
+    const acceptResult = await controller.acceptProposal(proposeRes.id);
     expect(acceptResult.status).toBe("accepted");
     expect(fs.readFileSync(path.join(workspaceDir, "project-plan.md"), "utf8")).toBe(
       "# Notes\nLine 1\nUnsaved edit\nAgent line\n",
@@ -1247,7 +1247,7 @@ describe("AppController", () => {
 
     // Accepting a single creation proposal immediately emits EVENT_TREE_UPDATED and EVENT_PROPOSALS_UPDATED.
     events.length = 0;
-    const acceptedFolder = controller.acceptProposal(folderRes.id);
+    const acceptedFolder = await controller.acceptProposal(folderRes.id);
     expect(acceptedFolder.status).toBe("accepted");
     expect(fs.statSync(path.join(dir, "Archive/2026")).isDirectory()).toBe(true);
 
@@ -1260,7 +1260,7 @@ describe("AppController", () => {
 
     // acceptAllProposals also emits EVENT_TREE_UPDATED immediately for remaining creation proposals.
     events.length = 0;
-    const batch = controller.acceptAllProposals();
+    const batch = await controller.acceptAllProposals();
     expect(batch.accepted.map((a) => a.id)).toEqual([fileRes.id]);
     expect(fs.readFileSync(path.join(dir, "Specs/design.md"), "utf8")).toBe("# Design\n");
 
@@ -1512,7 +1512,7 @@ describe("AppController", () => {
       const proposal = controller
         .getWorkspaceState()!
         .proposeEdit("b.md", "B proposed\n", "Accept proposal");
-      const accepted = controller.acceptProposal(proposal.id);
+      const accepted = await controller.acceptProposal(proposal.id);
       expect(accepted.status).toBe("accepted");
       events.length = 0;
       vi.advanceTimersByTime(2500);
@@ -1743,6 +1743,9 @@ describe("AppController", () => {
     const { controller, events } = createController({
       registry,
       proposalHistoryStore: historyStore,
+      trashItem: async (targetPath) => {
+        fs.rmSync(targetPath, { recursive: true, force: true });
+      },
     });
 
     const snapA = await controller.openFolderPath(folderA);
@@ -1763,7 +1766,7 @@ describe("AppController", () => {
     );
 
     events.length = 0;
-    const accepted = controller.acceptProposal(editProposal.id);
+    const accepted = await controller.acceptProposal(editProposal.id);
     expect(accepted.status).toBe("accepted");
 
     const historyEvent = events.find(
@@ -1814,7 +1817,7 @@ describe("AppController", () => {
       name: "propose_create_file",
       arguments: { path: "new.md", content: "# New\n", reason: "Create note" },
     });
-    const batchResult = controller.acceptAllProposals();
+    const batchResult = await controller.acceptAllProposals();
     expect(batchResult.accepted).toHaveLength(2);
     const afterBatch = controller.listProposalHistory();
     expect(afterBatch).toHaveLength(3);
@@ -1822,14 +1825,49 @@ describe("AppController", () => {
     expect(afterBatch[0]?.batchId).toBe(afterBatch[1]?.batchId);
     expect(controller.listProposalHistory({ path: "notes.md" })).toHaveLength(1);
 
-    // 4. Switching workspaces isolates history; switching back restores it.
+    // 4. Move and delete proposals also persist actor attribution, previousPath, and beforeContent.
+    const moveProposal = parseToolJson<{ id: string }>(
+      await conn.client.callTool({
+        name: "propose_move",
+        arguments: { from: "new.md", to: "archive/new.md", reason: "Archive note" },
+      }),
+    );
+    expect((await controller.acceptProposal(moveProposal.id)).status).toBe("accepted");
+    const afterMove = controller.listProposalHistory();
+    expect(afterMove[0]).toMatchObject({
+      kind: "move",
+      path: "archive/new.md",
+      previousPath: "new.md",
+      actor: { name: "claude-code", version: "1.4.0" },
+    });
+
+    const deleteProposal = parseToolJson<{ id: string }>(
+      await conn.client.callTool({
+        name: "propose_delete",
+        arguments: { path: "archive/new.md", reason: "Remove archived note" },
+      }),
+    );
+    expect((await controller.acceptProposal(deleteProposal.id)).status).toBe("accepted");
+    const afterDelete = controller.listProposalHistory();
+    expect(afterDelete[0]).toMatchObject({
+      kind: "delete",
+      path: "archive/new.md",
+      actor: { name: "claude-code", version: "1.4.0" },
+      removedLines: 1,
+    });
+    const fullDelete = controller.getProposalHistoryEntry(afterDelete[0]!.id);
+    expect(fullDelete?.beforeContent).toBe("# New\n");
+    expect(fullDelete?.afterContent).toBeNull();
+    expect(fullDelete?.diffLines).toEqual([{ type: "removed", value: "# New" }]);
+
+    // 5. Switching workspaces isolates history; switching back restores it.
     const snapB = await controller.openFolderPath(folderB);
     expect(controller.listProposalHistory()).toEqual([]);
 
     await controller.switchWorkspace(snapA.id!);
-    expect(controller.listProposalHistory()).toHaveLength(3);
+    expect(controller.listProposalHistory()).toHaveLength(5);
 
-    // 5. Clearing history empties store and broadcasts [].
+    // 6. Clearing history empties store and broadcasts [].
     events.length = 0;
     controller.clearProposalHistory();
     expect(controller.listProposalHistory()).toEqual([]);
@@ -1842,7 +1880,7 @@ describe("AppController", () => {
       ),
     ).toBe(true);
 
-    // 6. Removing a workspace deletes its history JSON file on disk.
+    // 7. Removing a workspace deletes its history JSON file on disk.
     await controller.switchWorkspace(snapB.id!);
     const editB = parseToolJson<{ id: string }>(
       await conn.client.callTool({
@@ -1850,7 +1888,7 @@ describe("AppController", () => {
         arguments: { path: "other.md", newContent: "hello world\n", reason: "Update B" },
       }),
     );
-    controller.acceptProposal(editB.id);
+    await controller.acceptProposal(editB.id);
     const historyFileB = historyStore.getHistoryFilePath(folderB);
     expect(fs.existsSync(historyFileB)).toBe(true);
 
@@ -1877,10 +1915,144 @@ describe("AppController", () => {
     const state = controller.getWorkspaceState()!;
     const prop = state.proposeEdit("notes.md", "v2\n", "Update to v2");
 
-    const result = controller.acceptProposal(prop.id);
+    const result = await controller.acceptProposal(prop.id);
     expect(result.status).toBe("accepted");
     expect(fs.readFileSync(path.join(workspaceDir, "notes.md"), "utf8")).toBe("v2\n");
     expect(historyErrors).toHaveLength(1);
     expect(historyErrors[0]?.message).toContain("Simulated disk full");
+  });
+
+  it("auto-flushes dirty buffers, moves files/folders with mkdir -p, updates lastOpenFile, and routes deletes to OS Trash", async () => {
+    const base = createWorkspaceDir({});
+    const registryFilePath = path.join(base, "workspaces.json");
+    const defaultWorkspacesDir = path.join(base, "Saphren");
+    const workspaceDir = createWorkspaceDir({
+      "drafts/note.md": "# Draft\n",
+      "scratch.md": "# Scratch\n",
+      "other.md": "# Other\n",
+    });
+
+    const trashedPaths: string[] = [];
+    const { controller, events } = createController({
+      registry: new WorkspaceRegistry({ registryFilePath, defaultWorkspacesDir }),
+      trashItem: async (targetPath) => {
+        trashedPaths.push(targetPath);
+        fs.rmSync(targetPath, { recursive: true, force: true });
+      },
+    });
+
+    const snap = await controller.openFolderPath(workspaceDir);
+    const wsId = snap.id!;
+
+    // 1. Accepting a move on a dirty active file auto-flushes edits first, creates missing parents,
+    // updates activeFile.path and persisted lastOpenFile, and emits tree-updated.
+    controller.openFile("drafts/note.md");
+    controller.updateBuffer("# Draft with unsaved edits\n");
+    const state = controller.getWorkspaceState()!;
+    const fileMove = state.proposeMove("drafts/note.md", "projects/q2/note.md", "Move to projects");
+
+    events.length = 0;
+    const moveRes = await controller.acceptProposal(fileMove.id);
+    expect(moveRes.status).toBe("accepted");
+    if (moveRes.status === "accepted") {
+      expect(moveRes.targetPath).toBe("projects/q2/note.md");
+      expect(moveRes.openFile?.path).toBe("projects/q2/note.md");
+      expect(moveRes.openFile?.isDirty).toBe(false);
+    }
+    expect(fs.existsSync(path.join(workspaceDir, "drafts/note.md"))).toBe(false);
+    expect(fs.readFileSync(path.join(workspaceDir, "projects/q2/note.md"), "utf8")).toBe(
+      "# Draft with unsaved edits\n",
+    );
+    expect(events.some((e) => e.channel === IPC_CHANNELS.EVENT_TREE_UPDATED)).toBe(true);
+
+    const readPersistedLastOpen = (): string | null | undefined => {
+      const persisted = JSON.parse(fs.readFileSync(registryFilePath, "utf8")) as {
+        workspaces: Array<{ id: string; lastOpenFile?: string | null }>;
+      };
+      return persisted.workspaces.find((w) => w.id === wsId)?.lastOpenFile;
+    };
+    expect(readPersistedLastOpen()).toBe("projects/q2/note.md");
+
+    // 2. Accepting a folder move remaps the open file inside it and updates lastOpenFile.
+    const folderMove = state.proposeMove("projects", "archive/projects", "Archive projects");
+    const folderMoveRes = await controller.acceptProposal(folderMove.id);
+    expect(folderMoveRes.status).toBe("accepted");
+    expect(state.activeFile?.path).toBe("archive/projects/q2/note.md");
+    expect(readPersistedLastOpen()).toBe("archive/projects/q2/note.md");
+
+    // 3. Batch acceptAllProposals accepts edits & moves while skipping deletes (never calls trashItem).
+    const pendingEdit = state.proposeEdit("other.md", "# Other updated\n", "Edit");
+    const pendingDel = state.proposeDelete("scratch.md", "Delete scratch");
+    const batch = await controller.acceptAllProposals();
+    expect(batch.accepted.map((a) => a.id)).toEqual([pendingEdit.id]);
+    expect(batch.skippedDeletes?.map((d) => d.id)).toEqual([pendingDel.id]);
+    expect(trashedPaths).toHaveLength(0);
+    expect(fs.existsSync(path.join(workspaceDir, "scratch.md"))).toBe(true);
+
+    // 4. Accepting a folder delete containing the active file sends to OS Trash, closes active file,
+    // clears lastOpenFile, and emits tree-updated.
+    const folderDel = state.proposeDelete("archive", "Trash archive");
+    expect(folderDel.deleteSummary).toEqual({ fileCount: 1, folderCount: 2 });
+    events.length = 0;
+    const delRes = await controller.acceptProposal(folderDel.id);
+    expect(delRes).toEqual({
+      status: "accepted",
+      id: folderDel.id,
+      kind: "delete",
+      path: "archive",
+      entryKind: "folder",
+      openFile: null,
+      closedActiveFile: true,
+    });
+    expect(trashedPaths).toHaveLength(1);
+    expect(trashedPaths[0]).toBe(path.join(state.root, "archive"));
+    expect(state.activeFile).toBeNull();
+    expect(readPersistedLastOpen()).toBeNull();
+    expect(events.some((e) => e.channel === IPC_CHANNELS.EVENT_TREE_UPDATED)).toBe(true);
+  });
+
+  it("cancels pending auto-save timer before trashing an active dirty file on acceptProposal(delete)", async () => {
+    vi.useFakeTimers();
+    try {
+      const workspaceDir = createWorkspaceDir({
+        "active.md": "# Original\n",
+      });
+
+      let resolveTrash: (() => void) | null = null;
+      const trashedPaths: string[] = [];
+      const { controller } = createController({
+        autoSaveDelayMs: 2000,
+        trashItem: async (targetPath) => {
+          trashedPaths.push(targetPath);
+          await new Promise<void>((resolve) => {
+            resolveTrash = resolve;
+          });
+          fs.rmSync(targetPath, { force: true });
+        },
+      });
+      await controller.openWorkspace(workspaceDir);
+
+      controller.openFile("active.md");
+      controller.updateBuffer("# Dirty text that must not recreate file\n");
+
+      const delProp = controller.getWorkspaceState()!.proposeDelete("active.md", "Trash note");
+      const acceptPromise = controller.acceptProposal(delProp.id);
+
+      // Advance past auto-save timer while OS trash is in flight: file must NOT be rewritten.
+      vi.advanceTimersByTime(2500);
+      expect(fs.readFileSync(path.join(workspaceDir, "active.md"), "utf8")).toBe("# Original\n");
+
+      resolveTrash!();
+      const accepted = await acceptPromise;
+      expect(accepted.status).toBe("accepted");
+      expect(trashedPaths).toHaveLength(1);
+
+      // Advance again after trash completes: file must NOT be recreated.
+      vi.advanceTimersByTime(2500);
+      expect(fs.existsSync(path.join(workspaceDir, "active.md"))).toBe(false);
+      expect(controller.getWorkspaceState()?.activeFile).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

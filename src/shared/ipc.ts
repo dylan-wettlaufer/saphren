@@ -1,8 +1,10 @@
 import type {
   AcceptAllProposalsResult,
+  AcceptedProposalResult,
   AcceptProposalOptions,
   AcceptProposalResult,
   CloseActiveFileOptions,
+  ConflictedProposalResult,
   DeleteEntryKind,
   DiffLine,
   ListProposalHistoryOptions,
@@ -32,9 +34,11 @@ import type {
 
 export type {
   AcceptAllProposalsResult,
+  AcceptedProposalResult,
   AcceptProposalOptions,
   AcceptProposalResult,
   CloseActiveFileOptions,
+  ConflictedProposalResult,
   DeleteEntryKind,
   DiffLine,
   ListProposalHistoryOptions,
