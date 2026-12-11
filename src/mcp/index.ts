@@ -28,6 +28,7 @@ import {
   type McpServerStatus,
   type SaphrenMcpServerOptions,
 } from "./server";
+import type { McpMutationExecutor } from "./tools";
 
 export {
   DEFAULT_BIND_ADDR,
@@ -46,6 +47,7 @@ export {
   isInstallableMcpAgentId,
   type InstallableMcpAgentId,
   type McpAgentEnvironmentOptions,
+  type McpMutationExecutor,
   type McpServerStatus,
   type SaphrenMcpServerOptions,
 };

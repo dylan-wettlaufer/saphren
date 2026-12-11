@@ -4,15 +4,19 @@ import type { AddressInfo } from "node:net";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { isInitializeRequest } from "@modelcontextprotocol/sdk/types.js";
-import { CORE_VERSION, getErrnoCode, type PendingChange } from "@core/index";
-import type { ProposalActor } from "@shared/workspace-types";
+import { CORE_VERSION, getErrnoCode, type ProposalHistoryRecord } from "@core/index";
+import type { AgentEditAppliedEvent, ProposalActor } from "@shared/workspace-types";
 import {
   DEFAULT_BIND_HOST,
   DEFAULT_BIND_PORT,
   generateMcpToken,
   MCP_PATH,
 } from "./config-store";
-import { registerSaphrenTools, type WorkspaceStateGetter } from "./tools";
+import {
+  registerSaphrenTools,
+  type McpMutationExecutor,
+  type WorkspaceStateGetter,
+} from "./tools";
 
 const MAX_REQUEST_BODY_BYTES = 4 * 1024 * 1024;
 const BEARER_PREFIX = "bearer ";
@@ -35,8 +39,12 @@ export class McpPortInUseError extends Error {
 export interface SaphrenMcpServerOptions {
   /** Dynamic workspace getter evaluated on each tool call. */
   getWorkspaceState: WorkspaceStateGetter;
-  /** Optional callback notified whenever an agent queues a new edit proposal. */
-  onProposalCreated?: (proposal: PendingChange) => void;
+  /** Optional OS Trash handler used by the built-in mutation executor for `delete_file`. */
+  trashItem?: (targetPath: string) => Promise<void>;
+  /** Optional callback notified whenever an agent mutation is applied directly to disk. */
+  onEditApplied?: (event: AgentEditAppliedEvent, record: ProposalHistoryRecord) => void;
+  /** Optional controller-provided mutation executor coordinating watcher, history, and IPC events. */
+  mutationExecutor?: McpMutationExecutor;
   /** Optional callback notified whenever the number of active MCP client sessions changes. */
   onClientsChanged?: (connectedClients: number) => void;
   /**
@@ -277,7 +285,12 @@ function waitWithAbort(ms: number, signal: AbortSignal): Promise<boolean> {
  */
 export class SaphrenMcpServer {
   private readonly getWorkspaceState: WorkspaceStateGetter;
-  private readonly onProposalCreated?: (proposal: PendingChange) => void;
+  private readonly trashItem?: (targetPath: string) => Promise<void>;
+  private readonly onEditApplied?: (
+    event: AgentEditAppliedEvent,
+    record: ProposalHistoryRecord,
+  ) => void;
+  private readonly mutationExecutor?: McpMutationExecutor;
   private readonly onClientsChanged?: (connectedClients: number) => void;
   private readonly configuredPort: number;
   private readonly token: string;
@@ -314,7 +327,9 @@ export class SaphrenMcpServer {
     }
 
     this.getWorkspaceState = options.getWorkspaceState;
-    this.onProposalCreated = options.onProposalCreated;
+    this.trashItem = options.trashItem;
+    this.onEditApplied = options.onEditApplied;
+    this.mutationExecutor = options.mutationExecutor;
     this.onClientsChanged = options.onClientsChanged;
     this.configuredPort = options.port ?? DEFAULT_BIND_PORT;
     this.token = options.token ?? generateMcpToken();
@@ -451,7 +466,9 @@ export class SaphrenMcpServer {
     });
     registerSaphrenTools(mcpServer, {
       getWorkspaceState: this.getWorkspaceState,
-      onProposalCreated: this.onProposalCreated,
+      trashItem: this.trashItem,
+      onEditApplied: this.onEditApplied,
+      mutationExecutor: this.mutationExecutor,
       actor,
     });
     return mcpServer;
