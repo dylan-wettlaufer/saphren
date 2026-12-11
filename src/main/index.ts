@@ -15,6 +15,7 @@ import {
   type ListProposalHistoryOptions,
   type McpInstallableAgentId,
   type OpenFileOptions,
+  type RevertProposalHistoryOptions,
   type SaveActiveFileOptions,
   type TreeContextMenuAction,
   type WorkspaceSearchOptions,
@@ -237,6 +238,11 @@ function registerIpcHandlers(appController: AppController): void {
   );
   ipcMain.handle(IPC_CHANNELS.HISTORY_GET, (_event, id: string) =>
     appController.getProposalHistoryEntry(id),
+  );
+  ipcMain.handle(
+    IPC_CHANNELS.HISTORY_REVERT,
+    (_event, id: string, options?: RevertProposalHistoryOptions) =>
+      appController.revertProposalHistory(id, options),
   );
   ipcMain.handle(IPC_CHANNELS.HISTORY_CLEAR, () => appController.clearProposalHistory());
 

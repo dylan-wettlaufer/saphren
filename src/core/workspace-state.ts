@@ -8,6 +8,7 @@ import type {
   AcceptProposalResult,
   CloseActiveFileOptions,
   ConflictedProposalResult,
+  ConflictedRevertHistoryResult,
   DeleteEntryKind,
   DiffLine,
   FolderContentSummary,
@@ -18,6 +19,9 @@ import type {
   ProposalKind,
   ProposalOrigin,
   ProposalSource,
+  RevertHistoryConflictReason,
+  RevertProposalHistoryOptions,
+  RevertProposalHistoryResult,
   SaveActiveFileOptions,
   SaveActiveFileResult,
   WorkspaceSearchMatch,
@@ -28,7 +32,10 @@ import { computeLineDiff, countLineDiffChanges } from "./diff";
 import { getErrnoCode } from "./errno";
 import { WorkspaceError } from "./error";
 import { hashContent } from "./hash";
-import type { ProposalHistoryRecord } from "./proposal-history-store";
+import {
+  toProposalHistorySummary,
+  type ProposalHistoryRecord,
+} from "./proposal-history-store";
 import * as sandbox from "./sandbox";
 import {
   DEFAULT_MAX_SEARCH_MATCHES,
@@ -206,6 +213,16 @@ export interface AcceptAllProposalsWithRecordsResult {
   /** Persisted history records for every accepted proposal in this batch. */
   readonly historyRecords: readonly ProposalHistoryRecord[];
 }
+
+type PrepareTrashRevertResult =
+  | {
+      readonly status: "ready";
+      readonly impact: DeleteImpact;
+    }
+  | {
+      readonly status: "conflict";
+      readonly conflict: ConflictedRevertHistoryResult;
+    };
 
 const DEFAULT_PROPOSAL_SOURCE: ProposalSource = "mcp";
 const DEFAULT_PROPOSAL_ACTOR: ProposalActor = { name: "unknown" };
@@ -1512,16 +1529,26 @@ export class WorkspaceState {
     return toProposalSnapshot(proposal);
   }
 
+  /** Returns true when the currently open file is targeted by or inside `relPath`. */
+  isActiveFileAffectedByPath(relPath: string, kind: DeleteEntryKind): boolean {
+    if (!this.activeBuffer) {
+      return false;
+    }
+    const normalized = toForwardSlashRelative(relPath);
+    if (kind === "folder") {
+      return this.activeBuffer.path.startsWith(`${normalized}/`);
+    }
+    const { resolved } = this.validatePathInSandbox(relPath);
+    return this.matchesActive(normalized, resolved);
+  }
+
   /** Returns true when the currently open file is targeted by or inside a pending `move` proposal. */
   isActiveFileAffectedByMove(id: string): boolean {
     const proposal = this.pendingProposals.get(id);
     if (!proposal || proposal.kind !== "move" || !this.activeBuffer) {
       return false;
     }
-    if (proposal.entryKind === "folder") {
-      return this.activeBuffer.path.startsWith(`${proposal.path}/`);
-    }
-    return this.matchesProposalActive(proposal);
+    return this.isActiveFileAffectedByPath(proposal.path, proposal.entryKind ?? "file");
   }
 
   /**
@@ -1667,6 +1694,7 @@ export class WorkspaceState {
       historyRecord: proposal
         ? this.buildHistoryRecord(proposal, {
             pathOverride: applied.deletedPath,
+            entryKind: applied.kind,
             baseHashOverride: beforeContent !== null ? hashContent(beforeContent) : null,
             beforeContent,
             afterContent: null,
@@ -1934,18 +1962,7 @@ export class WorkspaceState {
 
       this.workspace.saveFile(proposal.path, afterContent);
 
-      let openFile: OpenFileBuffer | null = null;
-      if (this.activeBuffer && isActive) {
-        this.activeBuffer.canonicalPath = sandbox.resolveExisting(
-          this.workspace.root,
-          this.activeBuffer.path,
-        );
-        this.activeBuffer.content = afterContent;
-        this.activeBuffer.contentHash = resultHash;
-        this.activeBuffer.diskHash = resultHash;
-        this.activeBuffer.hasExternalConflict = false;
-        openFile = toSnapshot(this.activeBuffer);
-      }
+      const openFile = isActive ? this.applySavedActiveBuffer(afterContent, resultHash) : null;
 
       this.removeProposal(proposal);
       return {
@@ -1995,18 +2012,7 @@ export class WorkspaceState {
 
     this.workspace.saveFile(proposal.path, afterContent);
 
-    let openFile: OpenFileBuffer | null = null;
-    if (this.activeBuffer && isActive) {
-      this.activeBuffer.canonicalPath = sandbox.resolveExisting(
-        this.workspace.root,
-        this.activeBuffer.path,
-      );
-      this.activeBuffer.content = afterContent;
-      this.activeBuffer.contentHash = resultHash;
-      this.activeBuffer.diskHash = resultHash;
-      this.activeBuffer.hasExternalConflict = false;
-      openFile = toSnapshot(this.activeBuffer);
-    }
+    const openFile = isActive ? this.applySavedActiveBuffer(afterContent, resultHash) : null;
 
     this.removeProposal(proposal);
 
@@ -2096,6 +2102,243 @@ export class WorkspaceState {
         ...(skippedDeletes.length > 0 ? { skippedDeletes } : {}),
       },
       historyRecords,
+    };
+  }
+
+  /**
+   * Validates a history record whose revert requires trashing a created file or folder
+   * (`create_folder`, or `create_file`/`edit` with `beforeContent === null`) against live
+   * disk and active-buffer state before sending the entry to the OS trash.
+   */
+  prepareTrashRevert(
+    record: ProposalHistoryRecord,
+    options?: RevertProposalHistoryOptions,
+  ): PrepareTrashRevertResult {
+    if (record.revertedAt !== undefined) {
+      return {
+        status: "conflict",
+        conflict: this.makeRevertConflict(record, "already_reverted", false),
+      };
+    }
+
+    const force = options?.force === true;
+    const expectedKind: DeleteEntryKind = record.kind === "create_folder" ? "folder" : "file";
+
+    let currentEntry;
+    try {
+      currentEntry = this.workspace.inspectExistingEntry(record.path);
+    } catch (err) {
+      if (err instanceof WorkspaceError && err.code === "NotFound") {
+        return {
+          status: "conflict",
+          conflict: this.makeRevertConflict(record, "source_missing", false),
+        };
+      }
+      if (
+        err instanceof WorkspaceError &&
+        (err.code === "NotAFile" ||
+          err.code === "NotADirectory" ||
+          err.code === "UnsupportedFileType")
+      ) {
+        return {
+          status: "conflict",
+          conflict: this.makeRevertConflict(record, "type_mismatch", false),
+        };
+      }
+      throw err;
+    }
+
+    if (currentEntry.kind !== expectedKind) {
+      return {
+        status: "conflict",
+        conflict: this.makeRevertConflict(record, "type_mismatch", false),
+      };
+    }
+
+    const impact = this.inspectDelete(record.path, expectedKind);
+    if (impact.affectsActiveFile && this.activeBuffer?.hasExternalConflict) {
+      return {
+        status: "conflict",
+        conflict: this.makeRevertConflict(record, "external_conflict", false, {
+          currentHash: this.activeBuffer.contentHash,
+        }),
+      };
+    }
+
+    if (expectedKind === "file") {
+      const liveContent =
+        impact.affectsActiveFile && this.activeBuffer
+          ? this.activeBuffer.content
+          : this.readDiskContentOrNull(record.path);
+      const currentHash = liveContent !== null ? hashContent(liveContent) : null;
+      if (!force && record.resultHash !== null && currentHash !== record.resultHash) {
+        return {
+          status: "conflict",
+          conflict: this.makeRevertConflict(record, "hash_mismatch", true, { currentHash }),
+        };
+      }
+      return { status: "ready", impact };
+    }
+
+    const folderSummary = this.workspace.countFolderContents(record.path);
+    if (!force && (folderSummary.fileCount > 0 || folderSummary.folderCount > 0)) {
+      return {
+        status: "conflict",
+        conflict: this.makeRevertConflict(record, "folder_not_empty", true, { folderSummary }),
+      };
+    }
+
+    return { status: "ready", impact };
+  }
+
+  /**
+   * Reverts an accepted proposal history record (`edit`, `create_file` with `beforeContent !== null`,
+   * `move`, or `delete` of a file), updating disk, active buffer, and any pending proposals.
+   *
+   * Trash-based reverts (`create_folder` and creations with `beforeContent === null`) must use
+   * `prepareTrashRevert` + `applyDeleted` in `AppController`.
+   */
+  revertHistoryRecord(
+    record: ProposalHistoryRecord,
+    options?: RevertProposalHistoryOptions,
+  ): RevertProposalHistoryResult {
+    if (record.revertedAt !== undefined) {
+      return this.makeRevertConflict(record, "already_reverted", false);
+    }
+
+    const force = options?.force === true;
+    const revertedAt = new Date().toISOString();
+
+    if (record.kind === "create_folder") {
+      throw WorkspaceError.invalidMove(
+        record.path,
+        "folder creation reverts must use the OS trash handler",
+      );
+    }
+
+    if (record.kind === "move") {
+      if (!record.previousPath) {
+        return this.makeRevertConflict(record, "unsupported", false);
+      }
+
+      let currentEntry;
+      try {
+        currentEntry = this.workspace.inspectExistingEntry(record.path);
+      } catch (err) {
+        if (err instanceof WorkspaceError && err.code === "NotFound") {
+          return this.makeRevertConflict(record, "source_missing", false);
+        }
+        if (
+          err instanceof WorkspaceError &&
+          (err.code === "NotAFile" ||
+            err.code === "NotADirectory" ||
+            err.code === "UnsupportedFileType")
+        ) {
+          return this.makeRevertConflict(record, "type_mismatch", false);
+        }
+        throw err;
+      }
+
+      if (record.entryKind !== undefined && currentEntry.kind !== record.entryKind) {
+        return this.makeRevertConflict(record, "type_mismatch", false);
+      }
+
+      const resolvedKind = record.entryKind ?? currentEntry.kind;
+      const activeAffected = this.isActiveFileAffectedByPath(record.path, resolvedKind);
+      if (activeAffected && this.activeBuffer?.hasExternalConflict) {
+        return this.makeRevertConflict(record, "external_conflict", false, {
+          currentHash: this.activeBuffer.contentHash,
+        });
+      }
+
+      const isCaseOnlyLeafRename = isCaseOnlyLeafRenamePath(record.path, record.previousPath);
+      const destInspection = this.workspace.inspectCreateTarget(record.previousPath);
+      if (destInspection.status === "ancestor_not_directory") {
+        return this.makeRevertConflict(record, "type_mismatch", false);
+      }
+      if (
+        (destInspection.status === "exists_file" || destInspection.status === "exists_directory") &&
+        !isCaseOnlyLeafRename
+      ) {
+        return this.makeRevertConflict(record, "already_exists", false);
+      }
+
+      const moved = this.workspace.moveEntry(record.path, record.previousPath, resolvedKind);
+      if (moved.changed) {
+        if (resolvedKind === "file") {
+          this.migrateFilePath(
+            moved.oldPath,
+            currentEntry.canonicalPath,
+            moved.newPath,
+            moved.canonicalPath,
+          );
+        } else {
+          this.migrateFolderPrefix(moved.oldPath, moved.newPath);
+        }
+      }
+
+      return {
+        status: "reverted",
+        id: record.id,
+        kind: "move",
+        path: record.path,
+        restoredPath: moved.newPath,
+        entryKind: resolvedKind,
+        openFile: activeAffected && this.activeBuffer ? toSnapshot(this.activeBuffer) : null,
+        revertedAt,
+      };
+    }
+
+    if (record.beforeContent === null) {
+      if (record.kind === "delete") {
+        return this.makeRevertConflict(record, "unsupported", false);
+      }
+      throw WorkspaceError.invalidMove(
+        record.path,
+        "trash-based reverts must use the OS trash handler",
+      );
+    }
+
+    const inspection = this.workspace.inspectCreateTarget(record.path);
+    if (
+      inspection.status === "exists_directory" ||
+      inspection.status === "ancestor_not_directory"
+    ) {
+      return this.makeRevertConflict(record, "type_mismatch", false);
+    }
+
+    const { normalized, resolved } = this.validatePathInSandbox(record.path);
+    const isActive = this.matchesActive(normalized, resolved);
+    if (isActive && this.activeBuffer?.hasExternalConflict) {
+      return this.makeRevertConflict(record, "external_conflict", false, {
+        currentHash: this.activeBuffer.contentHash,
+      });
+    }
+
+    const currentContent = isActive
+      ? this.activeBuffer!.content
+      : this.readDiskContentOrNull(record.path);
+    const currentHash = currentContent !== null ? hashContent(currentContent) : null;
+
+    if (record.kind === "delete") {
+      if ((inspection.status === "exists_file" || isActive) && !force) {
+        return this.makeRevertConflict(record, "already_exists", true, { currentHash });
+      }
+    } else if (!force && record.resultHash !== null && currentHash !== record.resultHash) {
+      return this.makeRevertConflict(record, "hash_mismatch", true, { currentHash });
+    }
+
+    this.workspace.saveFile(record.path, record.beforeContent);
+    const openFile = isActive ? this.applySavedActiveBuffer(record.beforeContent) : null;
+
+    return {
+      status: "reverted",
+      id: record.id,
+      kind: record.kind,
+      path: record.path,
+      entryKind: "file",
+      openFile,
+      revertedAt,
     };
   }
 
@@ -2225,10 +2468,48 @@ export class WorkspaceState {
     }
   }
 
+  private applySavedActiveBuffer(
+    content: string,
+    contentHash = hashContent(content),
+  ): OpenFileBuffer | null {
+    if (!this.activeBuffer) {
+      return null;
+    }
+    this.activeBuffer.canonicalPath = sandbox.resolveExisting(
+      this.workspace.root,
+      this.activeBuffer.path,
+    );
+    this.activeBuffer.content = content;
+    this.activeBuffer.contentHash = contentHash;
+    this.activeBuffer.diskHash = contentHash;
+    this.activeBuffer.hasExternalConflict = false;
+    return toSnapshot(this.activeBuffer);
+  }
+
+  private makeRevertConflict(
+    record: ProposalHistoryRecord,
+    conflictReason: RevertHistoryConflictReason,
+    canForceRevert: boolean,
+    extra?: {
+      readonly currentHash?: string | null;
+      readonly folderSummary?: FolderContentSummary;
+    },
+  ): ConflictedRevertHistoryResult {
+    return {
+      status: "conflict",
+      entry: toProposalHistorySummary(record),
+      currentHash: extra?.currentHash ?? null,
+      conflictReason,
+      canForceRevert,
+      ...(extra?.folderSummary !== undefined ? { folderSummary: extra.folderSummary } : {}),
+    };
+  }
+
   private buildHistoryRecord(
     proposal: InternalProposal,
     details: {
       readonly pathOverride?: string;
+      readonly entryKind?: DeleteEntryKind;
       readonly previousPath?: string;
       readonly baseHashOverride?: string | null;
       readonly beforeContent: string | null;
@@ -2239,11 +2520,13 @@ export class WorkspaceState {
       readonly forceOverwritten: boolean;
     },
   ): ProposalHistoryRecord {
+    const entryKind = details.entryKind ?? proposal.entryKind;
     return {
       id: randomUUID(),
       proposalId: proposal.id,
       kind: proposal.kind,
       path: details.pathOverride ?? proposal.path,
+      ...(entryKind !== undefined ? { entryKind } : {}),
       ...(details.previousPath !== undefined ? { previousPath: details.previousPath } : {}),
       source: proposal.source,
       actor: cloneActor(proposal.actor),

@@ -32,6 +32,8 @@ import {
   type RenameFileAtPathResult,
   type RenameFileResult,
   type RenameFolderResult,
+  type RevertProposalHistoryOptions,
+  type RevertProposalHistoryResult,
   type SaphrenApi,
   type SaveActiveFileOptions,
   type SaveActiveFileResult,
@@ -171,6 +173,12 @@ const api: SaphrenApi = {
       ipcRenderer.invoke(IPC_CHANNELS.HISTORY_LIST, options) as Promise<ProposalHistorySummary[]>,
     get: (id: string) =>
       ipcRenderer.invoke(IPC_CHANNELS.HISTORY_GET, id) as Promise<ProposalHistoryEntry | null>,
+    revert: (id: string, options?: RevertProposalHistoryOptions) =>
+      ipcRenderer.invoke(
+        IPC_CHANNELS.HISTORY_REVERT,
+        id,
+        options,
+      ) as Promise<RevertProposalHistoryResult>,
     clear: () => ipcRenderer.invoke(IPC_CHANNELS.HISTORY_CLEAR) as Promise<void>,
   },
 

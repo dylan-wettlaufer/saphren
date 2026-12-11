@@ -140,7 +140,9 @@ export interface ProposalHistorySummary {
   readonly kind: ProposalHistoryKind;
   /** Forward-slash path relative to the workspace root recorded at accept time. */
   readonly path: string;
-  /** Previous forward-slash path for future `"move"` proposals. */
+  /** Target entry kind (`file` or `folder`) when `kind` is `"move"` or `"delete"`. */
+  readonly entryKind?: DeleteEntryKind;
+  /** Previous forward-slash path for `"move"` proposals. */
   readonly previousPath?: string;
   /** Protocol source that created the proposal. */
   readonly source: ProposalSource;
@@ -152,6 +154,10 @@ export interface ProposalHistorySummary {
   readonly proposedAt: string;
   /** ISO-8601 timestamp when the proposal was accepted. */
   readonly acceptedAt: string;
+  /** ISO-8601 timestamp when this accepted change was reverted, if reverted. */
+  readonly revertedAt?: string;
+  /** Whether this history entry can currently be reverted from the UI. */
+  readonly canRevert: boolean;
   /** Whether the proposal was accepted by force-overwriting a conflict. */
   readonly forceOverwritten: boolean;
   /** Shared UUID tagging entries accepted together via `Accept all`. */
@@ -181,6 +187,60 @@ export interface ListProposalHistoryOptions {
   /** Optional exact forward-slash relative path to filter history entries by. */
   readonly path?: string;
 }
+
+/** Reason why reverting an accepted proposal history entry resulted in a conflict. */
+export type RevertHistoryConflictReason =
+  | "already_reverted"
+  | "unsupported"
+  | "hash_mismatch"
+  | "already_exists"
+  | "source_missing"
+  | "type_mismatch"
+  | "folder_not_empty"
+  | "external_conflict";
+
+/** Options controlling `history.revert`. */
+export interface RevertProposalHistoryOptions {
+  /** When `true`, overwrites modified files or trashes non-empty created folders when permitted. */
+  readonly force?: boolean;
+}
+
+/** Outcome when an accepted proposal history entry is cleanly (or force-) reverted. */
+interface RevertedProposalHistoryResult {
+  readonly status: "reverted";
+  readonly id: string;
+  readonly kind: ProposalHistoryKind;
+  readonly path: string;
+  /** Original path restored when reverting a `"move"` entry. */
+  readonly restoredPath?: string;
+  /** Target entry kind (`file` or `folder`) when applicable. */
+  readonly entryKind?: DeleteEntryKind;
+  /** Updated open file snapshot if the revert updated or remapped the active file, otherwise `null`. */
+  readonly openFile: OpenFileBuffer | null;
+  /** `true` when reverting a creation closed the currently open active file. */
+  readonly closedActiveFile?: boolean;
+  /** ISO-8601 timestamp when the revert was recorded. */
+  readonly revertedAt: string;
+}
+
+/** Outcome when reverting a history entry is blocked because workspace state diverged. */
+export interface ConflictedRevertHistoryResult {
+  readonly status: "conflict";
+  readonly entry: ProposalHistorySummary;
+  /** Current SHA-256 hex digest of the file (live buffer if open, else disk), or `null` if absent/non-file. */
+  readonly currentHash: string | null;
+  /** Structured cause of the revert conflict. */
+  readonly conflictReason: RevertHistoryConflictReason;
+  /** Whether the user can force-revert (`force: true`) to resolve this conflict. */
+  readonly canForceRevert: boolean;
+  /** Nested visible item counts when `conflictReason === "folder_not_empty"`. */
+  readonly folderSummary?: FolderContentSummary;
+}
+
+/** Discriminated outcome returned by `history.revert`. */
+export type RevertProposalHistoryResult =
+  | RevertedProposalHistoryResult
+  | ConflictedRevertHistoryResult;
 
 /** Options controlling `acceptProposal`. */
 export interface AcceptProposalOptions {

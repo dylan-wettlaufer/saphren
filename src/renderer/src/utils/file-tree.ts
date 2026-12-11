@@ -3,6 +3,7 @@ import type {
   PendingChange,
   ProposalActor,
   ProposalHistoryKind,
+  ProposalHistorySummary,
   ProposalSource,
 } from "@shared/ipc";
 import type { FileTreeNode } from "../types";
@@ -238,6 +239,41 @@ export function formatProposalOrigin(
     ? `Proposed via ${sourceLabel} by ${actorLabel}${versionSuffix}`
     : `Proposed via ${sourceLabel}`;
   return { badge, actorLabel, tooltip };
+}
+
+/** Formats an ISO-8601 timestamp into a localized human-readable date/time string. */
+export function formatExactTimestamp(isoTimestamp: string): string {
+  const parsed = Date.parse(isoTimestamp);
+  if (Number.isNaN(parsed)) {
+    return isoTimestamp;
+  }
+  return new Date(parsed).toLocaleString();
+}
+
+/** Returns a concise tooltip describing what reverting a proposal history entry will do. */
+export function formatHistoryRevertTooltip(
+  entry: Pick<ProposalHistorySummary, "kind" | "canRevert" | "previousPath" | "revertedAt">,
+): string {
+  if (entry.revertedAt) {
+    return "Already reverted";
+  }
+  if (!entry.canRevert) {
+    return entry.kind === "delete"
+      ? "Deleted folders must be restored from your system Trash"
+      : "This change cannot be reverted automatically";
+  }
+  switch (entry.kind) {
+    case "edit":
+      return "Revert edit";
+    case "create_file":
+      return "Revert created file (move to Trash)";
+    case "create_folder":
+      return "Revert created folder (move to Trash)";
+    case "move":
+      return entry.previousPath ? `Move back to ${entry.previousPath}` : "Revert move";
+    case "delete":
+      return "Restore deleted file";
+  }
 }
 
 /** Returns human-readable labels for accepted proposal history kinds. */

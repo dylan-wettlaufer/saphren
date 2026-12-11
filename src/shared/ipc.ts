@@ -5,6 +5,7 @@ import type {
   AcceptProposalResult,
   CloseActiveFileOptions,
   ConflictedProposalResult,
+  ConflictedRevertHistoryResult,
   DeleteEntryKind,
   DiffLine,
   ListProposalHistoryOptions,
@@ -21,6 +22,8 @@ import type {
   ProposalHistorySummary,
   ProposalKind,
   ProposalSource,
+  RevertProposalHistoryOptions,
+  RevertProposalHistoryResult,
   SaveActiveFileOptions,
   SaveActiveFileResult,
   WorkspaceKind,
@@ -39,6 +42,7 @@ export type {
   AcceptProposalResult,
   CloseActiveFileOptions,
   ConflictedProposalResult,
+  ConflictedRevertHistoryResult,
   DeleteEntryKind,
   DiffLine,
   ListProposalHistoryOptions,
@@ -55,6 +59,8 @@ export type {
   ProposalHistorySummary,
   ProposalKind,
   ProposalSource,
+  RevertProposalHistoryOptions,
+  RevertProposalHistoryResult,
   SaveActiveFileOptions,
   SaveActiveFileResult,
   WorkspaceListItem,
@@ -102,6 +108,7 @@ export const IPC_CHANNELS = {
 
   HISTORY_LIST: "proposal-history:list",
   HISTORY_GET: "proposal-history:get",
+  HISTORY_REVERT: "proposal-history:revert",
   HISTORY_CLEAR: "proposal-history:clear",
 
   MCP_START: "mcp:start",
@@ -380,6 +387,10 @@ export interface SaphrenApi {
   history: {
     list: (options?: ListProposalHistoryOptions) => Promise<ProposalHistorySummary[]>;
     get: (id: string) => Promise<ProposalHistoryEntry | null>;
+    revert: (
+      id: string,
+      options?: RevertProposalHistoryOptions,
+    ) => Promise<RevertProposalHistoryResult>;
     clear: () => Promise<void>;
   };
   mcp: {

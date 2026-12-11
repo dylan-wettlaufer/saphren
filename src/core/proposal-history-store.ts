@@ -1,6 +1,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import type {
+  DeleteEntryKind,
   ListProposalHistoryOptions,
   ProposalActor,
   ProposalHistoryEntry,
@@ -33,8 +34,8 @@ const VALID_HISTORY_KINDS: ReadonlySet<string> = new Set<ProposalHistoryKind>([
 
 const VALID_SOURCES: ReadonlySet<string> = new Set<ProposalSource>(["mcp", "acp"]);
 
-/** Persisted accepted proposal record stored on disk (diffLines computed on read). */
-export interface ProposalHistoryRecord extends ProposalHistorySummary {
+/** Persisted accepted proposal record stored on disk (diffLines and canRevert computed on read). */
+export interface ProposalHistoryRecord extends Omit<ProposalHistorySummary, "canRevert"> {
   /** Actual file content before accepting (`null` for newly created files/folders). */
   readonly beforeContent: string | null;
   /** File content written on accept (`null` for folder creations or deletes). */
@@ -105,12 +106,14 @@ function parseHistoryRecord(raw: unknown): ProposalHistoryRecord | null {
   const proposalId = obj["proposalId"];
   const kind = obj["kind"];
   const entryPath = obj["path"];
+  const entryKind = obj["entryKind"];
   const previousPath = obj["previousPath"];
   const source = obj["source"];
   const actor = parseActor(obj["actor"]);
   const reason = obj["reason"];
   const proposedAt = obj["proposedAt"];
   const acceptedAt = obj["acceptedAt"];
+  const revertedAt = obj["revertedAt"];
   const forceOverwritten = obj["forceOverwritten"];
   const batchId = obj["batchId"];
   const baseHash = obj["baseHash"];
@@ -126,6 +129,7 @@ function parseHistoryRecord(raw: unknown): ProposalHistoryRecord | null {
     typeof kind !== "string" ||
     !VALID_HISTORY_KINDS.has(kind) ||
     !isNonEmptyString(entryPath) ||
+    (entryKind !== undefined && entryKind !== "file" && entryKind !== "folder") ||
     (previousPath !== undefined && !isNonEmptyString(previousPath)) ||
     typeof source !== "string" ||
     !VALID_SOURCES.has(source) ||
@@ -133,6 +137,7 @@ function parseHistoryRecord(raw: unknown): ProposalHistoryRecord | null {
     typeof reason !== "string" ||
     !isNonEmptyString(proposedAt) ||
     !isNonEmptyString(acceptedAt) ||
+    (revertedAt !== undefined && !isNonEmptyString(revertedAt)) ||
     typeof forceOverwritten !== "boolean" ||
     (batchId !== undefined && !isNonEmptyString(batchId)) ||
     !isNullableString(baseHash) ||
@@ -150,12 +155,14 @@ function parseHistoryRecord(raw: unknown): ProposalHistoryRecord | null {
     proposalId,
     kind: kind as ProposalHistoryKind,
     path: entryPath,
+    ...(entryKind !== undefined ? { entryKind: entryKind as DeleteEntryKind } : {}),
     ...(previousPath !== undefined ? { previousPath } : {}),
     source: source as ProposalSource,
     actor,
     reason,
     proposedAt,
     acceptedAt,
+    ...(revertedAt !== undefined ? { revertedAt } : {}),
     forceOverwritten,
     ...(batchId !== undefined ? { batchId } : {}),
     baseHash,
@@ -194,12 +201,30 @@ function parseHistoryFile(raw: string): ProposalHistoryRecord[] {
   return records;
 }
 
-function toSummary(record: ProposalHistoryRecord): ProposalHistorySummary {
+function canRevertHistoryRecord(record: ProposalHistoryRecord): boolean {
+  if (record.revertedAt !== undefined) {
+    return false;
+  }
+  switch (record.kind) {
+    case "edit":
+    case "create_file":
+    case "create_folder":
+      return true;
+    case "move":
+      return typeof record.previousPath === "string" && record.previousPath.length > 0;
+    case "delete":
+      return record.beforeContent !== null;
+  }
+}
+
+/** Projects a persisted history record to its lightweight summary including derived `canRevert`. */
+export function toProposalHistorySummary(record: ProposalHistoryRecord): ProposalHistorySummary {
   return {
     id: record.id,
     proposalId: record.proposalId,
     kind: record.kind,
     path: record.path,
+    ...(record.entryKind !== undefined ? { entryKind: record.entryKind } : {}),
     ...(record.previousPath !== undefined ? { previousPath: record.previousPath } : {}),
     source: record.source,
     actor: record.actor.version !== undefined
@@ -208,6 +233,8 @@ function toSummary(record: ProposalHistoryRecord): ProposalHistorySummary {
     reason: record.reason,
     proposedAt: record.proposedAt,
     acceptedAt: record.acceptedAt,
+    ...(record.revertedAt !== undefined ? { revertedAt: record.revertedAt } : {}),
+    canRevert: canRevertHistoryRecord(record),
     forceOverwritten: record.forceOverwritten,
     ...(record.batchId !== undefined ? { batchId: record.batchId } : {}),
     baseHash: record.baseHash,
@@ -226,7 +253,7 @@ function toEntry(record: ProposalHistoryRecord): ProposalHistoryEntry {
     : [];
 
   return {
-    ...toSummary(record),
+    ...toProposalHistorySummary(record),
     beforeContent: record.beforeContent,
     afterContent: record.afterContent,
     diffLines,
@@ -267,7 +294,7 @@ export class ProposalHistoryStore {
   ): ProposalHistorySummary[] {
     const existing = this.readRecords(workspaceRoot);
     if (records.length === 0) {
-      return existing.map(toSummary);
+      return existing.map(toProposalHistorySummary);
     }
 
     const seen = new Set<string>();
@@ -284,7 +311,7 @@ export class ProposalHistoryStore {
     }
 
     this.writeRecords(workspaceRoot, combined);
-    return combined.map(toSummary);
+    return combined.map(toProposalHistorySummary);
   }
 
   /** Lists accepted proposal summaries for `workspaceRoot`, newest first. */
@@ -295,17 +322,50 @@ export class ProposalHistoryStore {
       filterPath !== undefined && filterPath.length > 0
         ? records.filter((record) => record.path === filterPath)
         : records;
-    return filtered.map(toSummary);
+    return filtered.map(toProposalHistorySummary);
   }
 
-  /** Loads a full history entry (including computed `diffLines`) by ID, or `null` if absent. */
-  get(workspaceRoot: string, id: string): ProposalHistoryEntry | null {
+  /** Loads a raw persisted history record (without computing `diffLines`), or `null` if absent. */
+  getRecord(workspaceRoot: string, id: string): ProposalHistoryRecord | null {
     if (!id) {
       return null;
     }
     const records = this.readRecords(workspaceRoot);
-    const match = records.find((record) => record.id === id);
+    return records.find((record) => record.id === id) ?? null;
+  }
+
+  /** Loads a full history entry (including computed `diffLines`) by ID, or `null` if absent. */
+  get(workspaceRoot: string, id: string): ProposalHistoryEntry | null {
+    const match = this.getRecord(workspaceRoot, id);
     return match ? toEntry(match) : null;
+  }
+
+  /**
+   * Marks the history entry matching `id` as reverted at `revertedAt`, persists atomically,
+   * and returns the updated summary list (or `null` if no entry matched `id`).
+   */
+  markReverted(
+    workspaceRoot: string,
+    id: string,
+    revertedAt = new Date().toISOString(),
+  ): ProposalHistorySummary[] | null {
+    if (!id) {
+      return null;
+    }
+    const records = this.readRecords(workspaceRoot);
+    let found = false;
+    const updated = records.map((record) => {
+      if (record.id !== id) {
+        return record;
+      }
+      found = true;
+      return { ...record, revertedAt };
+    });
+    if (!found) {
+      return null;
+    }
+    this.writeRecords(workspaceRoot, updated);
+    return updated.map(toProposalHistorySummary);
   }
 
   /** Deletes the persisted history file for `workspaceRoot` (idempotent when absent). */

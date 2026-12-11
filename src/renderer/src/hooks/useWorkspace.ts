@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type {
+  ConflictedRevertHistoryResult,
   DeleteEntryKind,
   DeleteEntryResult,
   McpAgentsSnapshot,
@@ -182,6 +183,8 @@ export interface UseWorkspaceResult {
   selectedHistoryId: string | null;
   selectedHistoryEntry: ProposalHistoryEntry | null;
   historyLoading: boolean;
+  revertingHistoryId: string | null;
+  revertConflictGuard: ConflictedRevertHistoryResult | null;
   lastAcceptedFolder: { readonly path: string; readonly seq: number } | null;
   proposalViewMode: ProposalViewMode;
   setProposalViewMode: (mode: ProposalViewMode) => void;
@@ -219,6 +222,9 @@ export interface UseWorkspaceResult {
   selectProposalOrFileByPath: (relPath: string) => Promise<void>;
   selectHistoryEntry: (id: string) => Promise<void>;
   closeHistoryEntry: () => void;
+  revertHistoryEntry: (id: string, force?: boolean) => Promise<void>;
+  cancelRevertConflict: () => void;
+  confirmForceRevert: () => Promise<void>;
   clearProposalHistory: () => Promise<void>;
   openFileAtMatch: (
     relPath: string,
@@ -277,6 +283,9 @@ export function useWorkspace(): UseWorkspaceResult {
     null,
   );
   const [historyLoading, setHistoryLoading] = useState(false);
+  const [revertingHistoryId, setRevertingHistoryId] = useState<string | null>(null);
+  const [revertConflictGuard, setRevertConflictGuard] =
+    useState<ConflictedRevertHistoryResult | null>(null);
   const [lastAcceptedFolder, setLastAcceptedFolder] = useState<{
     readonly path: string;
     readonly seq: number;
@@ -314,8 +323,17 @@ export function useWorkspace(): UseWorkspaceResult {
   const filesRef = useRef<readonly string[]>([]);
   filesRef.current = files;
 
+  const foldersRef = useRef<readonly string[]>([]);
+  foldersRef.current = folders;
+
   const proposalsRef = useRef<readonly PendingChange[]>([]);
   proposalsRef.current = proposals;
+
+  const proposalHistoryRef = useRef<readonly ProposalHistorySummary[]>([]);
+  proposalHistoryRef.current = proposalHistory;
+
+  const revertingHistoryIdRef = useRef<string | null>(null);
+  revertingHistoryIdRef.current = revertingHistoryId;
 
   const selectedProposalIdRef = useRef<string | null>(null);
   selectedProposalIdRef.current = selectedProposalId;
@@ -428,6 +446,9 @@ export function useWorkspace(): UseWorkspaceResult {
       setSelectedProposalId(null);
       selectedProposalPathRef.current = null;
       clearSelectedHistory();
+      setRevertConflictGuard(null);
+      setRevertingHistoryId(null);
+      revertingHistoryIdRef.current = null;
       setLastAcceptedFolder(null);
       setProposalViewMode("diff");
       if (!snapshot) {
@@ -643,9 +664,23 @@ export function useWorkspace(): UseWorkspaceResult {
     const unsubProposalHistory = api.onProposalHistoryUpdated((nextEntries) => {
       setProposalHistory(nextEntries);
       const currentSelectedId = selectedHistoryIdRef.current;
-      if (currentSelectedId && !nextEntries.some((entry) => entry.id === currentSelectedId)) {
-        clearSelectedHistory();
+      if (!currentSelectedId) {
+        return;
       }
+      const matchingSummary = nextEntries.find((entry) => entry.id === currentSelectedId);
+      if (!matchingSummary) {
+        clearSelectedHistory();
+        return;
+      }
+      setSelectedHistoryEntry((prev) =>
+        prev && prev.id === currentSelectedId
+          ? {
+              ...prev,
+              revertedAt: matchingSummary.revertedAt,
+              canRevert: matchingSummary.canRevert,
+            }
+          : prev,
+      );
     });
 
     const unsubMcp = api.onMcpStatusChanged((status) => {
@@ -1970,6 +2005,159 @@ export function useWorkspace(): UseWorkspaceResult {
     }
   }, [clearSelectedHistory]);
 
+  const revertHistoryEntry = useCallback(async (id: string, force = false) => {
+    if (revertingHistoryIdRef.current !== null) {
+      return;
+    }
+
+    const summary = proposalHistoryRef.current.find((entry) => entry.id === id) ?? null;
+    let setFileRenameGuard = false;
+    let setFolderRenameGuard = false;
+    let setDeleteGuard = false;
+
+    if (summary?.kind === "move") {
+      const isFolderMove =
+        summary.entryKind === "folder" ||
+        (summary.entryKind === undefined && foldersRef.current.includes(summary.path));
+      if (isFolderMove) {
+        inFlightFolderRenameFromRef.current = summary.path;
+        setFolderRenameGuard = true;
+      } else {
+        inFlightRenameFromRef.current = summary.path;
+        setFileRenameGuard = true;
+      }
+    } else if (summary?.kind === "create_file" || summary?.kind === "create_folder") {
+      inFlightDeleteRef.current = {
+        path: summary.path,
+        kind: summary.kind === "create_folder" ? "folder" : "file",
+      };
+      setDeleteGuard = true;
+    }
+
+    revertingHistoryIdRef.current = id;
+    setRevertingHistoryId(id);
+    setErrorMessage(null);
+
+    try {
+      if (pendingBufferSyncRef.current) {
+        await pendingBufferSyncRef.current;
+      }
+      const result = await window.saphren.history.revert(id, force ? { force: true } : undefined);
+      if (result.status === "conflict") {
+        setRevertConflictGuard(result);
+        return;
+      }
+
+      setRevertConflictGuard(null);
+
+      if (result.kind === "move" && result.restoredPath) {
+        const movedFrom = result.path;
+        const movedTo = result.restoredPath;
+        const isFolder = result.entryKind === "folder";
+        const matchesMoved = (target: string): boolean =>
+          isFolder ? target.startsWith(`${movedFrom}/`) : target === movedFrom;
+        const remapMoved = (target: string): string =>
+          isFolder && target.startsWith(`${movedFrom}/`)
+            ? `${movedTo}${target.slice(movedFrom.length)}`
+            : target === movedFrom
+              ? movedTo
+              : target;
+
+        setRecentFiles((prev) => {
+          const next = isFolder
+            ? remapRecentFilesOnFolderRename(prev, movedFrom, movedTo)
+            : remapRecentFilesOnFileRename(prev, movedFrom, movedTo);
+          saveRecentFiles(workspaceRootRef.current, next);
+          return next;
+        });
+        setExternalConflict((prev) =>
+          prev && matchesMoved(prev.path) ? { ...prev, path: remapMoved(prev.path) } : prev,
+        );
+        setSaveError((prev) =>
+          prev && matchesMoved(prev.path) ? { ...prev, path: remapMoved(prev.path) } : prev,
+        );
+        setStaleConflicts((prev) => {
+          let changed = false;
+          const next = new Map<string, StaleProposalConflict>();
+          for (const [conflictId, conflict] of prev) {
+            if (matchesMoved(conflict.path)) {
+              next.set(conflictId, { ...conflict, path: remapMoved(conflict.path) });
+              changed = true;
+            } else {
+              next.set(conflictId, conflict);
+            }
+          }
+          return changed ? next : prev;
+        });
+        setAcceptAllNotice((prev) => {
+          if (!prev || !prev.conflictedPaths.some(matchesMoved)) {
+            return prev;
+          }
+          return {
+            ...prev,
+            conflictedPaths: prev.conflictedPaths.map(remapMoved),
+          };
+        });
+      }
+
+      if (result.closedActiveFile) {
+        const deleteKind = result.entryKind ?? "file";
+        setRecentFiles((prev) => {
+          const next = prev.filter(
+            (entry) => !matchesDeletedPath(entry, result.path, deleteKind),
+          );
+          if (next.length !== prev.length) {
+            saveRecentFiles(workspaceRootRef.current, next);
+          }
+          return next;
+        });
+        bufferSyncSeqRef.current += 1;
+        openFileRef.current = null;
+        setOpenFile(null);
+        setExternalConflict(null);
+        setSaveError(null);
+        setAutoFocusTitle(false);
+        setSearchRevealTarget(null);
+      } else if (result.openFile) {
+        bufferSyncSeqRef.current += 1;
+        openFileRef.current = result.openFile;
+        setOpenFile(result.openFile);
+        setReloadVersion((v) => v + 1);
+        setExternalConflict(null);
+        setSaveError(null);
+      }
+    } catch (err) {
+      setErrorMessage(getErrorMessage(err));
+    } finally {
+      if (setFileRenameGuard && inFlightRenameFromRef.current === summary?.path) {
+        inFlightRenameFromRef.current = null;
+      }
+      if (setFolderRenameGuard && inFlightFolderRenameFromRef.current === summary?.path) {
+        inFlightFolderRenameFromRef.current = null;
+      }
+      if (setDeleteGuard && inFlightDeleteRef.current?.path === summary?.path) {
+        inFlightDeleteRef.current = null;
+      }
+      revertingHistoryIdRef.current = null;
+      setRevertingHistoryId(null);
+    }
+  }, []);
+
+  const cancelRevertConflict = useCallback(() => {
+    if (revertingHistoryIdRef.current !== null) {
+      return;
+    }
+    setRevertConflictGuard(null);
+  }, []);
+
+  const confirmForceRevert = useCallback(async () => {
+    const guard = revertConflictGuard;
+    if (!guard || !guard.canForceRevert || revertingHistoryIdRef.current !== null) {
+      return;
+    }
+    await revertHistoryEntry(guard.entry.id, true);
+  }, [revertConflictGuard, revertHistoryEntry]);
+
   const selectProposalOrFileByPath = useCallback(
     async (relPath: string) => {
       const pending = proposalsRef.current.find((p) => p.path === relPath);
@@ -2480,6 +2668,8 @@ export function useWorkspace(): UseWorkspaceResult {
     selectedHistoryId,
     selectedHistoryEntry,
     historyLoading,
+    revertingHistoryId,
+    revertConflictGuard,
     lastAcceptedFolder,
     proposalViewMode,
     setProposalViewMode,
@@ -2517,6 +2707,9 @@ export function useWorkspace(): UseWorkspaceResult {
     selectProposalOrFileByPath,
     selectHistoryEntry,
     closeHistoryEntry: clearSelectedHistory,
+    revertHistoryEntry,
+    cancelRevertConflict,
+    confirmForceRevert,
     clearProposalHistory,
     openFileAtMatch,
     createFile,

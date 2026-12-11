@@ -46,6 +46,7 @@ interface SidebarProps {
   proposals: readonly PendingChange[];
   proposalHistory: readonly ProposalHistorySummary[];
   selectedHistoryId: string | null;
+  revertingHistoryId: string | null;
   activePath: string | null;
   selectedProposalId: string | null;
   activeContentHash: string | null;
@@ -60,6 +61,7 @@ interface SidebarProps {
   onSelectFile: (relPath: string) => void;
   onSelectProposal: (proposalId: string) => void;
   onSelectHistoryEntry: (id: string) => void;
+  onRevertHistoryEntry: (id: string) => void;
   onClearProposalHistory: () => Promise<void>;
   onSelectSearchMatch: (relPath: string, line: number, range?: WorkspaceSearchMatchRange) => void;
   onSelectFolder: (folderPath: string | null) => void;
@@ -152,6 +154,7 @@ export function Sidebar({
   proposals,
   proposalHistory,
   selectedHistoryId,
+  revertingHistoryId,
   activePath,
   selectedProposalId,
   activeContentHash,
@@ -166,6 +169,7 @@ export function Sidebar({
   onSelectFile,
   onSelectProposal,
   onSelectHistoryEntry,
+  onRevertHistoryEntry,
   onClearProposalHistory,
   onSelectSearchMatch,
   onSelectFolder,
@@ -1251,7 +1255,9 @@ export function Sidebar({
           entries={proposalHistory}
           activePath={activePath}
           selectedHistoryId={selectedHistoryId}
+          revertingHistoryId={revertingHistoryId}
           onSelectEntry={onSelectHistoryEntry}
+          onRevertEntry={onRevertHistoryEntry}
           onClearHistory={onClearProposalHistory}
         />
       ) : (
