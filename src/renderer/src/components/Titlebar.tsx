@@ -1,12 +1,14 @@
-import { Fragment } from "react";
-import Clock01Icon from "@hugeicons/core-free-icons/Clock01Icon";
-import Folder02Icon from "@hugeicons/core-free-icons/Folder02Icon";
-import Search01Icon from "@hugeicons/core-free-icons/Search01Icon";
-import { HugeiconsIcon } from "@hugeicons/react";
+import { Fragment, useEffect, useRef, useState } from "react";
 import type { OpenFileBuffer } from "@shared/ipc";
-import type { SidebarResizeState } from "../hooks/useSidebarWidth";
-import type { SidebarMode } from "../types";
-import { formatWorkspaceRoot, isMacPlatform } from "../utils/file-tree";
+import type { EditorMode, UtilityPanelMode } from "../types";
+import { formatWorkspaceRoot, isMacPlatform, stripMdExtension } from "../utils/file-tree";
+import {
+  HistoryClockSvg,
+  MoreHorizontalSvg,
+  PlusSvg,
+  SearchSvg,
+  SidebarToggleSvg,
+} from "./Icons";
 
 interface TitlebarProps {
   workspaceRoot: string | null;
@@ -15,10 +17,13 @@ interface TitlebarProps {
   historyPreviewPath?: string | null;
   saveError: string | null;
   sidebarOpen: boolean;
-  sidebarMode: SidebarMode;
-  sidebarResize: SidebarResizeState;
-  onSidebarModeChange: (mode: SidebarMode) => void;
+  editorMode: EditorMode;
+  activeUtilityPanel: UtilityPanelMode;
   onToggleSidebar: () => void;
+  onCreateFile: () => void;
+  onToggleUtilityPanel: (panel: Exclude<UtilityPanelMode, null>) => void;
+  onToggleEditorMode: () => void;
+  onOpenQuickSwitcher: () => void;
 }
 
 export function Titlebar({
@@ -28,187 +33,285 @@ export function Titlebar({
   historyPreviewPath = null,
   saveError,
   sidebarOpen,
-  sidebarMode,
-  sidebarResize,
-  onSidebarModeChange,
+  editorMode,
+  activeUtilityPanel,
   onToggleSidebar,
+  onCreateFile,
+  onToggleUtilityPanel,
+  onToggleEditorMode,
+  onOpenQuickSwitcher,
 }: TitlebarProps) {
+  const [menuOpen, setMenuOpen] = useState(false);
+  const menuContainerRef = useRef<HTMLDivElement | null>(null);
+
   const isMac = isMacPlatform();
   const workspaceName =
     explicitWorkspaceName ?? (workspaceRoot ? formatWorkspaceRoot(workspaceRoot).name : null);
   const displayPath = historyPreviewPath ?? openFile?.path ?? null;
   const pathSegments = displayPath ? displayPath.split("/").filter(Boolean) : [];
-
   const hasWorkspace = workspaceRoot !== null;
+  const needsMacTrafficLightPadding = isMac && (!hasWorkspace || !sidebarOpen);
+
+  useEffect(() => {
+    if (!menuOpen) {
+      return;
+    }
+
+    const handlePointerDown = (event: MouseEvent) => {
+      if (menuContainerRef.current && !menuContainerRef.current.contains(event.target as Node)) {
+        setMenuOpen(false);
+      }
+    };
+
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        setMenuOpen(false);
+      }
+    };
+
+    document.addEventListener("mousedown", handlePointerDown);
+    window.addEventListener("keydown", handleKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", handlePointerDown);
+      window.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [menuOpen]);
 
   return (
-    <header className="titlebar-drag flex h-10 shrink-0 items-center border-b border-border bg-surface select-none">
-      {/* Left titlebar zone aligned with resizable sidebar when a workspace is open */}
-      {hasWorkspace ? (
-        <div
-          className={
-            sidebarOpen
-              ? `relative flex h-full w-(--sidebar-width) shrink-0 items-center justify-between gap-1 border-r border-border bg-surface-sidebar pr-2.5 ${
-                  isMac ? "pl-[92px]" : "pl-2.5"
-                } max-sm:w-auto`
-              : `flex h-full shrink-0 items-center bg-surface pr-2 ${isMac ? "pl-20" : "pl-3"}`
-          }
-        >
-          {sidebarOpen && (
-            <div
-              role="tablist"
-              aria-label="Sidebar view"
-              className="titlebar-no-drag flex items-center gap-1"
-            >
-              <button
-                type="button"
-                role="tab"
-                aria-selected={sidebarMode === "files"}
-                onClick={() => onSidebarModeChange("files")}
-                title="Files"
-                aria-label="Files"
-                className={
-                  sidebarMode === "files"
-                    ? "flex size-[26px] items-center justify-center rounded-[5px] bg-surface-selected text-text-primary transition-colors duration-150"
-                    : "flex size-[26px] items-center justify-center rounded-[5px] text-text-secondary transition-colors duration-150 hover:bg-surface-sidebar-hover hover:text-text-primary"
-                }
-              >
-                <HugeiconsIcon icon={Folder02Icon} size={16} strokeWidth={1.6} />
-              </button>
-              <button
-                type="button"
-                role="tab"
-                aria-selected={sidebarMode === "search"}
-                onClick={() => onSidebarModeChange("search")}
-                title={`Search in files (${isMac ? "⌘⇧F" : "Ctrl+Shift+F"})`}
-                aria-label="Search in files"
-                className={
-                  sidebarMode === "search"
-                    ? "flex size-[26px] items-center justify-center rounded-[5px] bg-surface-selected text-text-primary transition-colors duration-150"
-                    : "flex size-[26px] items-center justify-center rounded-[5px] text-text-secondary transition-colors duration-150 hover:bg-surface-sidebar-hover hover:text-text-primary"
-                }
-              >
-                <HugeiconsIcon icon={Search01Icon} size={15} strokeWidth={1.6} />
-              </button>
-              <button
-                type="button"
-                role="tab"
-                aria-selected={sidebarMode === "history"}
-                onClick={() => onSidebarModeChange("history")}
-                title={`Edit history (${isMac ? "⌘⇧H" : "Ctrl+Shift+H"})`}
-                aria-label="Edit history"
-                className={
-                  sidebarMode === "history"
-                    ? "flex size-[26px] items-center justify-center rounded-[5px] bg-surface-selected text-text-primary transition-colors duration-150"
-                    : "flex size-[26px] items-center justify-center rounded-[5px] text-text-secondary transition-colors duration-150 hover:bg-surface-sidebar-hover hover:text-text-primary"
-                }
-              >
-                <HugeiconsIcon icon={Clock01Icon} size={15} strokeWidth={1.6} />
-              </button>
-            </div>
-          )}
-
+    <header
+      className={`titlebar-drag flex h-[44px] shrink-0 items-center justify-between gap-3 bg-surface pr-[18px] select-none ${
+        needsMacTrafficLightPadding ? "pl-[80px]" : "pl-[18px]"
+      }`}
+    >
+      {/* Left: optional sidebar reopen button + borderless breadcrumbs */}
+      <div className="titlebar-no-drag flex min-w-0 items-center gap-2 overflow-hidden">
+        {hasWorkspace && !sidebarOpen && (
           <button
             type="button"
             onClick={onToggleSidebar}
-            title={sidebarOpen ? "Collapse sidebar" : "Expand sidebar"}
-            aria-label={sidebarOpen ? "Collapse sidebar" : "Expand sidebar"}
-            className="titlebar-no-drag flex size-6 shrink-0 items-center justify-center rounded-sm text-text-secondary transition-colors duration-150 hover:bg-surface-selected hover:text-text-primary"
+            title="Expand sidebar"
+            aria-label="Expand sidebar"
+            className="flex size-7 shrink-0 items-center justify-center rounded-[6px] text-text-secondary transition-colors duration-150 hover:bg-surface-hover hover:text-text-primary"
           >
-            <svg
-              width="14"
-              height="14"
-              viewBox="0 0 16 16"
-              fill="none"
-              xmlns="http://www.w3.org/2000/svg"
-              aria-hidden="true"
-            >
-              <rect
-                x="2"
-                y="3"
-                width="12"
-                height="10"
-                rx="1.5"
-                stroke="currentColor"
-                strokeWidth="1.3"
-              />
-              <path d="M6 3v10" stroke="currentColor" strokeWidth="1.3" />
-            </svg>
+            <SidebarToggleSvg size={16} strokeWidth={1.6} />
           </button>
+        )}
 
-          {sidebarOpen && (
-            <div
-              aria-hidden="true"
-              onPointerDown={sidebarResize.onResizePointerDown}
-              onDoubleClick={sidebarResize.onResizeDoubleClick}
-              onPointerEnter={() => sidebarResize.onHandleHoverChange(true)}
-              onPointerLeave={() => sidebarResize.onHandleHoverChange(false)}
-              className="titlebar-no-drag absolute top-0 -right-1 -bottom-px z-10 w-2 cursor-col-resize max-sm:hidden"
-            >
-              <span
-                className={
-                  sidebarResize.isResizing
-                    ? "pointer-events-none absolute inset-y-0 right-[3px] w-[2px] bg-accent/80"
-                    : sidebarResize.isHandleHovered
-                      ? "pointer-events-none absolute inset-y-0 right-[3px] w-[2px] bg-border-control-hover transition-colors duration-150"
-                      : "pointer-events-none absolute inset-y-0 right-[3px] w-[2px] bg-transparent transition-colors duration-150"
-                }
-              />
-            </div>
+        <div className="flex min-w-0 items-center gap-1.5 overflow-hidden text-[13px]/[18px]">
+          {workspaceName && displayPath && (
+            <>
+              <span className="hidden shrink-0 text-text-muted sm:inline">{workspaceName}</span>
+              {pathSegments.map((segment, index) => {
+                const isLast = index === pathSegments.length - 1;
+                const label = isLast ? stripMdExtension(segment) : segment;
+                return (
+                  <Fragment key={`${segment}-${index}`}>
+                    <span
+                      className={
+                        index === 0
+                          ? "hidden shrink-0 text-text-faint sm:inline"
+                          : "shrink-0 text-text-faint"
+                      }
+                    >
+                      /
+                    </span>
+                    <span
+                      className={
+                        isLast
+                          ? "truncate font-medium text-text-primary"
+                          : "shrink-0 text-text-muted"
+                      }
+                    >
+                      {label}
+                    </span>
+                  </Fragment>
+                );
+              })}
+              {historyPreviewPath ? (
+                <span className="ml-1 shrink-0 rounded bg-surface-selected px-1.5 py-0.5 text-[10px]/3 font-medium text-text-secondary">
+                  History
+                </span>
+              ) : openFile?.hasExternalConflict ? (
+                <span
+                  title="External conflict"
+                  className="ml-1 size-1.5 shrink-0 rounded-full bg-conflict"
+                />
+              ) : saveError ? (
+                <span
+                  title={saveError}
+                  className="ml-1 size-1.5 shrink-0 rounded-full bg-danger"
+                />
+              ) : null}
+            </>
           )}
         </div>
-      ) : (
-        <div className={isMac ? "h-full w-20 shrink-0" : "h-full w-3 shrink-0"} />
-      )}
-
-      {/* Center breadcrumb (shown when a file is open or a history entry is being inspected) */}
-      <div className="flex min-w-0 grow items-center gap-1.5 overflow-hidden px-4 text-[13px]/4 sm:px-5">
-        {workspaceName && displayPath && (
-          <>
-            <span className="hidden shrink-0 text-text-muted sm:inline">{workspaceName}</span>
-            {pathSegments.map((segment, index) => {
-              const isLast = index === pathSegments.length - 1;
-              return (
-                <Fragment key={`${segment}-${index}`}>
-                  <span
-                    className={
-                      index === 0
-                        ? "hidden shrink-0 text-text-faint sm:inline"
-                        : "shrink-0 text-text-faint"
-                    }
-                  >
-                    /
-                  </span>
-                  <span
-                    className={
-                      isLast
-                        ? "truncate font-medium text-text-primary"
-                        : "shrink-0 text-text-muted"
-                    }
-                  >
-                    {segment}
-                  </span>
-                </Fragment>
-              );
-            })}
-            {historyPreviewPath ? (
-              <span className="ml-1 shrink-0 rounded bg-surface-selected px-1.5 py-0.5 text-[10px]/3 font-medium text-text-secondary">
-                History
-              </span>
-            ) : openFile?.hasExternalConflict ? (
-              <span
-                title="External conflict"
-                className="ml-1 size-1.5 shrink-0 rounded-full bg-conflict"
-              />
-            ) : saveError ? (
-              <span
-                title={saveError}
-                className="ml-1 size-1.5 shrink-0 rounded-full bg-danger"
-              />
-            ) : null}
-          </>
-        )}
       </div>
+
+      {/* Right: New Note (+), Search, History, Overflow (...) */}
+      {hasWorkspace && (
+        <div className="titlebar-no-drag flex shrink-0 items-center gap-1">
+          <button
+            type="button"
+            onClick={onCreateFile}
+            title={`New note (${isMac ? "⌘N" : "Ctrl+N"})`}
+            aria-label="New note"
+            className="flex size-7 items-center justify-center rounded-[6px] text-text-secondary transition-colors duration-150 hover:bg-surface-hover hover:text-text-primary"
+          >
+            <PlusSvg size={16} strokeWidth={1.7} />
+          </button>
+
+          <button
+            type="button"
+            onClick={() => onToggleUtilityPanel("search")}
+            aria-pressed={activeUtilityPanel === "search"}
+            title={`Search in notes (${isMac ? "⌘⇧F" : "Ctrl+Shift+F"})`}
+            aria-label="Search in notes"
+            className={
+              activeUtilityPanel === "search"
+                ? "flex size-7 items-center justify-center rounded-[6px] bg-surface-selected text-text-primary transition-colors duration-150"
+                : "flex size-7 items-center justify-center rounded-[6px] text-text-secondary transition-colors duration-150 hover:bg-surface-hover hover:text-text-primary"
+            }
+          >
+            <SearchSvg size={15} strokeWidth={1.7} />
+          </button>
+
+          <button
+            type="button"
+            onClick={() => onToggleUtilityPanel("history")}
+            aria-pressed={activeUtilityPanel === "history"}
+            title={`Edit history (${isMac ? "⌘⇧H" : "Ctrl+Shift+H"})`}
+            aria-label="Edit history"
+            className={
+              activeUtilityPanel === "history"
+                ? "flex size-7 items-center justify-center rounded-[6px] bg-surface-selected text-text-primary transition-colors duration-150"
+                : "flex size-7 items-center justify-center rounded-[6px] text-text-secondary transition-colors duration-150 hover:bg-surface-hover hover:text-text-primary"
+            }
+          >
+            <HistoryClockSvg size={15} strokeWidth={1.7} />
+          </button>
+
+          <div ref={menuContainerRef} className="relative">
+            <button
+              type="button"
+              onClick={() => setMenuOpen((prev) => !prev)}
+              aria-expanded={menuOpen}
+              aria-haspopup="menu"
+              title="More options"
+              aria-label="More options"
+              className={
+                menuOpen
+                  ? "flex size-7 items-center justify-center rounded-[6px] bg-surface-selected text-text-primary transition-colors duration-150"
+                  : "flex size-7 items-center justify-center rounded-[6px] text-text-secondary transition-colors duration-150 hover:bg-surface-hover hover:text-text-primary"
+              }
+            >
+              <MoreHorizontalSvg size={16} strokeWidth={1.8} />
+            </button>
+
+            {menuOpen && (
+              <div
+                role="menu"
+                aria-label="Editor options"
+                className="absolute top-full right-0 z-30 mt-1.5 flex w-56 flex-col gap-0.5 rounded-lg border border-border-control bg-surface-elevated p-1 shadow-xl"
+              >
+                <button
+                  type="button"
+                  role="menuitemradio"
+                  aria-checked={editorMode === "live-preview"}
+                  disabled={!openFile}
+                  onClick={() => {
+                    if (editorMode !== "live-preview") {
+                      onToggleEditorMode();
+                    }
+                    setMenuOpen(false);
+                  }}
+                  className="flex h-8 items-center gap-2 rounded-[6px] px-2 text-left text-[13px]/[18px] text-text-primary transition-colors duration-150 hover:bg-surface-hover disabled:cursor-not-allowed disabled:opacity-45"
+                >
+                  <span className="flex size-3.5 shrink-0 items-center justify-center">
+                    {editorMode === "live-preview" && (
+                      <svg
+                        width="12"
+                        height="12"
+                        viewBox="0 0 16 16"
+                        fill="none"
+                        aria-hidden="true"
+                      >
+                        <path
+                          d="M3.5 8.5L6.5 11.5L12.5 4.5"
+                          stroke="currentColor"
+                          strokeWidth="1.8"
+                          strokeLinecap="round"
+                          strokeLinejoin="round"
+                        />
+                      </svg>
+                    )}
+                  </span>
+                  <span className="grow">Live Preview</span>
+                  <kbd className="font-mono text-[11px] text-text-muted">
+                    {isMac ? "⌘E" : "Ctrl+E"}
+                  </kbd>
+                </button>
+
+                <button
+                  type="button"
+                  role="menuitemradio"
+                  aria-checked={editorMode === "source"}
+                  disabled={!openFile}
+                  onClick={() => {
+                    if (editorMode !== "source") {
+                      onToggleEditorMode();
+                    }
+                    setMenuOpen(false);
+                  }}
+                  className="flex h-8 items-center gap-2 rounded-[6px] px-2 text-left text-[13px]/[18px] text-text-primary transition-colors duration-150 hover:bg-surface-hover disabled:cursor-not-allowed disabled:opacity-45"
+                >
+                  <span className="flex size-3.5 shrink-0 items-center justify-center">
+                    {editorMode === "source" && (
+                      <svg
+                        width="12"
+                        height="12"
+                        viewBox="0 0 16 16"
+                        fill="none"
+                        aria-hidden="true"
+                      >
+                        <path
+                          d="M3.5 8.5L6.5 11.5L12.5 4.5"
+                          stroke="currentColor"
+                          strokeWidth="1.8"
+                          strokeLinecap="round"
+                          strokeLinejoin="round"
+                        />
+                      </svg>
+                    )}
+                  </span>
+                  <span className="grow">Source mode</span>
+                  <kbd className="font-mono text-[11px] text-text-muted">
+                    {isMac ? "⌘E" : "Ctrl+E"}
+                  </kbd>
+                </button>
+
+                <div className="mx-1.5 my-1 border-t border-border-subtle" />
+
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setMenuOpen(false);
+                    onOpenQuickSwitcher();
+                  }}
+                  className="flex h-8 items-center gap-2 rounded-[6px] px-2 text-left text-[13px]/[18px] text-text-primary transition-colors duration-150 hover:bg-surface-hover"
+                >
+                  <span className="size-3.5 shrink-0" aria-hidden="true" />
+                  <span className="grow">Quick switcher…</span>
+                  <kbd className="font-mono text-[11px] text-text-muted">
+                    {isMac ? "⌘K" : "Ctrl+K"}
+                  </kbd>
+                </button>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
     </header>
   );
 }

@@ -7,16 +7,18 @@ import { EmptyWorkspace } from "./components/EmptyWorkspace";
 import { MarkdownEditor } from "./components/MarkdownEditor";
 import { NewWorkspaceModal } from "./components/NewWorkspaceModal";
 import { ProposalHistoryBanner } from "./components/ProposalHistoryBanner";
+import { ProposalHistoryPanel } from "./components/ProposalHistoryPanel";
 import { QuickSwitcherModal } from "./components/QuickSwitcherModal";
 import { RevertConflictDialog } from "./components/RevertConflictDialog";
 import { SettingsModal } from "./components/SettingsModal";
 import { Sidebar } from "./components/Sidebar";
-import { StatusBar } from "./components/StatusBar";
 import { Titlebar } from "./components/Titlebar";
 import { UnsavedChangesDialog } from "./components/UnsavedChangesDialog";
+import { WorkspaceSearchPanel } from "./components/WorkspaceSearchPanel";
 import { useSidebarWidth } from "./hooks/useSidebarWidth";
+import { useTheme } from "./hooks/useTheme";
 import { useWorkspace } from "./hooks/useWorkspace";
-import type { CursorPosition, EditorMode, SidebarMode } from "./types";
+import type { EditorMode, UtilityPanelMode } from "./types";
 import { isMacPlatform } from "./utils/file-tree";
 
 const EDITOR_MODE_STORAGE_KEY = "saphren:editor-mode";
@@ -34,11 +36,13 @@ function loadInitialEditorMode(): EditorMode {
 }
 
 export default function App() {
+  const theme = useTheme();
   const workspace = useWorkspace();
   const appContainerRef = useRef<HTMLDivElement | null>(null);
-  const [cursor, setCursor] = useState<CursorPosition>({ line: 1, column: 1 });
   const [sidebarOpen, setSidebarOpen] = useState(true);
-  const [sidebarMode, setSidebarMode] = useState<SidebarMode>("files");
+  const [utilityPanel, setUtilityPanel] = useState<UtilityPanelMode>(null);
+  const [searchQuery, setSearchQuery] = useState("");
+  const [searchCaseSensitive, setSearchCaseSensitive] = useState(false);
   const [searchFocusRequestId, setSearchFocusRequestId] = useState(0);
   const [selectedFolderPath, setSelectedFolderPath] = useState<string | null>(null);
   const [newWorkspaceModalOpen, setNewWorkspaceModalOpen] = useState(false);
@@ -54,7 +58,8 @@ export default function App() {
   useEffect(() => {
     setSelectedFolderPath(null);
     setQuickSwitcherOpen(false);
-    setSidebarMode("files");
+    setUtilityPanel(null);
+    setSearchQuery("");
   }, [workspace.workspaceRoot]);
 
   const toggleEditorMode = useCallback(() => {
@@ -64,6 +69,16 @@ export default function App() {
         window.localStorage.setItem(EDITOR_MODE_STORAGE_KEY, next);
       } catch {
         // Ignore storage write errors.
+      }
+      return next;
+    });
+  }, []);
+
+  const toggleUtilityPanel = useCallback((panel: Exclude<UtilityPanelMode, null>) => {
+    setUtilityPanel((prev) => {
+      const next = prev === panel ? null : panel;
+      if (next === "search") {
+        setSearchFocusRequestId((id) => id + 1);
       }
       return next;
     });
@@ -87,6 +102,17 @@ export default function App() {
   } = workspace;
   const isViewingHistory = selectedHistoryEntry !== null;
 
+  const handleCreateNewNote = useCallback(() => {
+    if (!workspaceRoot) {
+      return;
+    }
+    void createFile(selectedFolderPath ?? undefined).then((createdPath) => {
+      if (createdPath) {
+        setSelectedFolderPath(null);
+      }
+    });
+  }, [workspaceRoot, selectedFolderPath, createFile]);
+
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
       if (unsavedSwitchGuard || deleteConfirmGuard || revertConflictGuard || newWorkspaceModalOpen) {
@@ -100,12 +126,18 @@ export default function App() {
         !event.metaKey &&
         !event.ctrlKey &&
         !event.altKey &&
-        !event.shiftKey &&
-        isViewingHistory
+        !event.shiftKey
       ) {
-        event.preventDefault();
-        closeHistoryEntry();
-        return;
+        if (isViewingHistory) {
+          event.preventDefault();
+          closeHistoryEntry();
+          return;
+        }
+        if (utilityPanel !== null) {
+          event.preventDefault();
+          setUtilityPanel(null);
+          return;
+        }
       }
 
       const mod = event.metaKey || event.ctrlKey;
@@ -129,7 +161,7 @@ export default function App() {
         return;
       }
 
-      if (key === "p" && isPrimaryMod && !event.shiftKey) {
+      if ((key === "p" || key === "k") && isPrimaryMod && !event.shiftKey) {
         event.preventDefault();
         if (workspaceRoot) {
           setQuickSwitcherOpen((prev) => !prev);
@@ -141,8 +173,7 @@ export default function App() {
         event.preventDefault();
         if (workspaceRoot) {
           setQuickSwitcherOpen(false);
-          setSidebarOpen(true);
-          setSidebarMode("search");
+          setUtilityPanel("search");
           setSearchFocusRequestId((id) => id + 1);
         }
         return;
@@ -152,8 +183,7 @@ export default function App() {
         event.preventDefault();
         if (workspaceRoot) {
           setQuickSwitcherOpen(false);
-          setSidebarOpen(true);
-          setSidebarMode("history");
+          setUtilityPanel((prev) => (prev === "history" ? null : "history"));
         }
         return;
       }
@@ -169,11 +199,7 @@ export default function App() {
 
       if (key === "n" && !event.shiftKey && workspaceRoot) {
         event.preventDefault();
-        void createFile(selectedFolderPath ?? undefined).then((createdPath) => {
-          if (createdPath) {
-            setSelectedFolderPath(null);
-          }
-        });
+        handleCreateNewNote();
         return;
       }
 
@@ -199,9 +225,9 @@ export default function App() {
     };
   }, [
     workspaceRoot,
-    selectedFolderPath,
     openFile,
     isViewingHistory,
+    utilityPanel,
     unsavedSwitchGuard,
     deleteConfirmGuard,
     revertConflictGuard,
@@ -209,7 +235,7 @@ export default function App() {
     quickSwitcherOpen,
     settingsModalOpen,
     openFolder,
-    createFile,
+    handleCreateNewNote,
     saveFile,
     closeHistoryEntry,
     toggleEditorMode,
@@ -225,72 +251,59 @@ export default function App() {
     <div
       ref={appContainerRef}
       style={{ "--sidebar-width": `${sidebarResize.width}px` } as CSSProperties}
-      className="relative flex h-screen w-screen flex-col overflow-hidden bg-surface text-text-primary"
+      className="relative flex h-screen w-screen flex-row overflow-hidden bg-surface text-text-primary"
     >
-      <Titlebar
-        workspaceRoot={workspace.workspaceRoot}
-        workspaceName={workspace.activeWorkspaceName}
-        openFile={workspace.openFile}
-        historyPreviewPath={selectedHistoryEntry?.path ?? null}
-        saveError={workspace.activeSaveError}
-        sidebarOpen={sidebarOpen}
-        sidebarMode={sidebarMode}
-        sidebarResize={sidebarResize}
-        onSidebarModeChange={(mode) => {
-          setSidebarMode(mode);
-          if (mode === "search") {
-            setSearchFocusRequestId((id) => id + 1);
-          }
-        }}
-        onToggleSidebar={() => setSidebarOpen((prev) => !prev)}
-      />
+      {workspace.workspaceRoot && sidebarOpen && (
+        <Sidebar
+          key={workspace.workspaceRoot}
+          workspaceRoot={workspace.workspaceRoot}
+          activeWorkspaceId={workspace.activeWorkspaceId}
+          activeWorkspaceName={workspace.activeWorkspaceName}
+          workspaces={workspace.workspaces}
+          files={workspace.files}
+          folders={workspace.folders}
+          activePath={workspace.openFile?.path ?? null}
+          selectedFolderPath={selectedFolderPath}
+          sidebarResize={sidebarResize}
+          onToggleSidebar={() => setSidebarOpen((prev) => !prev)}
+          onOpenSettings={() => setSettingsModalOpen(true)}
+          onSelectFile={(path) => void workspace.selectFile(path)}
+          onSelectFolder={setSelectedFolderPath}
+          onCreateFile={(parentDir) => workspace.createFile(parentDir)}
+          onCreateFolder={(parentDir) => workspace.createFolder(parentDir)}
+          onRenameFileAtPath={workspace.renameFileAtPath}
+          onRenameFolder={workspace.renameFolder}
+          onMoveFile={workspace.moveFile}
+          onMoveFolder={workspace.moveFolder}
+          onDeleteEntry={workspace.requestDeleteEntry}
+          onRefreshWorkspaces={() => void workspace.refreshWorkspaces()}
+          onSwitchWorkspace={(id) => void workspace.switchWorkspace(id)}
+          onNewWorkspace={() => setNewWorkspaceModalOpen(true)}
+          onOpenFolder={() => void workspace.openFolder()}
+          onRevealWorkspace={(id) => void workspace.revealWorkspace(id)}
+          onRemoveWorkspace={(id) => void workspace.removeWorkspace(id)}
+          onError={workspace.reportError}
+        />
+      )}
 
-      <div className="flex min-h-0 grow">
-        {workspace.workspaceRoot && sidebarOpen && (
-          <Sidebar
-            key={workspace.workspaceRoot}
-            workspaceRoot={workspace.workspaceRoot}
-            activeWorkspaceId={workspace.activeWorkspaceId}
-            activeWorkspaceName={workspace.activeWorkspaceName}
-            workspaces={workspace.workspaces}
-            files={workspace.files}
-            folders={workspace.folders}
-            proposalHistory={workspace.proposalHistory}
-            selectedHistoryId={workspace.selectedHistoryId}
-            revertingHistoryId={workspace.revertingHistoryId}
-            activePath={workspace.openFile?.path ?? null}
-            activeContentHash={workspace.openFile?.contentHash ?? null}
-            selectedFolderPath={selectedFolderPath}
-            sidebarMode={sidebarMode}
-            searchFocusRequestId={searchFocusRequestId}
-            sidebarResize={sidebarResize}
-            onOpenSettings={() => setSettingsModalOpen(true)}
-            onSelectFile={(path) => void workspace.selectFile(path)}
-            onSelectHistoryEntry={(id) => void workspace.selectHistoryEntry(id)}
-            onRevertHistoryEntry={(id) => void workspace.revertHistoryEntry(id)}
-            onClearProposalHistory={workspace.clearProposalHistory}
-            onSelectSearchMatch={(relPath, line, range) =>
-              void workspace.openFileAtMatch(relPath, line, range)
-            }
-            onSelectFolder={setSelectedFolderPath}
-            onCreateFile={(parentDir) => workspace.createFile(parentDir)}
-            onCreateFolder={(parentDir) => workspace.createFolder(parentDir)}
-            onRenameFileAtPath={workspace.renameFileAtPath}
-            onRenameFolder={workspace.renameFolder}
-            onMoveFile={workspace.moveFile}
-            onMoveFolder={workspace.moveFolder}
-            onDeleteEntry={workspace.requestDeleteEntry}
-            onRefreshWorkspaces={() => void workspace.refreshWorkspaces()}
-            onSwitchWorkspace={(id) => void workspace.switchWorkspace(id)}
-            onNewWorkspace={() => setNewWorkspaceModalOpen(true)}
-            onOpenFolder={() => void workspace.openFolder()}
-            onRevealWorkspace={(id) => void workspace.revealWorkspace(id)}
-            onRemoveWorkspace={(id) => void workspace.removeWorkspace(id)}
-            onError={workspace.reportError}
-          />
-        )}
+      <div className="flex min-h-0 min-w-0 grow flex-col bg-surface">
+        <Titlebar
+          workspaceRoot={workspace.workspaceRoot}
+          workspaceName={workspace.activeWorkspaceName}
+          openFile={workspace.openFile}
+          historyPreviewPath={selectedHistoryEntry?.path ?? null}
+          saveError={workspace.activeSaveError}
+          sidebarOpen={sidebarOpen}
+          editorMode={editorMode}
+          activeUtilityPanel={utilityPanel}
+          onToggleSidebar={() => setSidebarOpen((prev) => !prev)}
+          onCreateFile={handleCreateNewNote}
+          onToggleUtilityPanel={toggleUtilityPanel}
+          onToggleEditorMode={toggleEditorMode}
+          onOpenQuickSwitcher={() => setQuickSwitcherOpen(true)}
+        />
 
-        <div className="flex min-h-0 min-w-0 grow flex-col bg-surface">
+        <div className="flex min-h-0 min-w-0 grow flex-row bg-surface">
           <main className="flex min-h-0 min-w-0 grow flex-col bg-surface">
             {workspace.mcpStatus.error && workspace.mcpStatus.error !== dismissedMcpError && (
               <div
@@ -453,7 +466,9 @@ export default function App() {
                         ×
                       </span>
                       <div className="min-w-0">
-                        <div className="text-xs/4 font-medium text-text-muted">Moved to OS Trash</div>
+                        <div className="text-xs/4 font-medium text-text-muted">
+                          Moved to OS Trash
+                        </div>
                         <div className="truncate font-mono text-sm/5 font-medium text-text-primary line-through decoration-danger/70">
                           {selectedHistoryEntry.path}
                         </div>
@@ -480,13 +495,13 @@ export default function App() {
                 content={workspace.openFile.content}
                 reloadVersion={workspace.reloadVersion}
                 mode={editorMode}
+                resolvedTheme={theme.resolvedTheme}
                 revealTarget={workspace.searchRevealTarget}
                 autoFocusTitle={workspace.autoFocusTitle}
                 renameDisabled={activeExternalConflict?.deletedOnDisk === true}
                 onChange={workspace.updateContent}
                 onSave={() => void workspace.saveFile()}
                 onRename={workspace.renameFile}
-                onCursorChange={setCursor}
                 onOpenExternalLink={handleOpenExternalLink}
               />
             ) : workspace.bootstrapping ? (
@@ -502,20 +517,68 @@ export default function App() {
             ) : (
               <div className="flex min-h-0 grow flex-col items-center justify-center px-8 text-center">
                 <p className="text-sm text-text-secondary">
-                  Select a file from the sidebar to start editing.
+                  Select a note from the sidebar to start writing.
                 </p>
               </div>
             )}
           </main>
 
-          <StatusBar
-            openFile={workspace.openFile}
-            saveError={workspace.activeSaveError}
-            isViewingHistory={isViewingHistory}
-            editorMode={editorMode}
-            cursor={cursor}
-            onToggleEditorMode={toggleEditorMode}
-          />
+          {/* Slide-over utility panel for Search & History */}
+          {workspace.workspaceRoot && utilityPanel !== null && (
+            <aside
+              aria-label={utilityPanel === "search" ? "Search in notes" : "Edit history"}
+              className="flex h-full w-[300px] shrink-0 flex-col border-l border-border-subtle bg-surface-sidebar select-none max-md:absolute max-md:top-[44px] max-md:right-0 max-md:bottom-0 max-md:z-20 max-md:shadow-xl"
+            >
+              <div className="flex h-10 shrink-0 items-center justify-between gap-2 border-b border-border-subtle px-3">
+                <span className="text-xs/4 font-semibold tracking-[-0.01em] text-text-primary">
+                  {utilityPanel === "search" ? "Search" : "History"}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setUtilityPanel(null)}
+                  aria-label="Close panel"
+                  title="Close panel (Esc)"
+                  className="flex size-6 items-center justify-center rounded-[5px] text-text-muted transition-colors duration-150 hover:bg-surface-sidebar-hover hover:text-text-primary"
+                >
+                  <svg width="11" height="11" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                    <path
+                      d="M4 4l8 8M12 4l-8 8"
+                      stroke="currentColor"
+                      strokeWidth="1.6"
+                      strokeLinecap="round"
+                    />
+                  </svg>
+                </button>
+              </div>
+
+              {utilityPanel === "search" ? (
+                <WorkspaceSearchPanel
+                  query={searchQuery}
+                  caseSensitive={searchCaseSensitive}
+                  focusRequestId={searchFocusRequestId}
+                  files={workspace.files}
+                  activePath={workspace.openFile?.path ?? null}
+                  activeContentHash={workspace.openFile?.contentHash ?? null}
+                  onQueryChange={setSearchQuery}
+                  onCaseSensitiveChange={setSearchCaseSensitive}
+                  onSelectMatch={(relPath, line, range) =>
+                    void workspace.openFileAtMatch(relPath, line, range)
+                  }
+                  onError={workspace.reportError}
+                />
+              ) : (
+                <ProposalHistoryPanel
+                  entries={workspace.proposalHistory}
+                  activePath={workspace.openFile?.path ?? null}
+                  selectedHistoryId={workspace.selectedHistoryId}
+                  revertingHistoryId={workspace.revertingHistoryId}
+                  onSelectEntry={(id) => void workspace.selectHistoryEntry(id)}
+                  onRevertEntry={(id) => void workspace.revertHistoryEntry(id)}
+                  onClearHistory={workspace.clearProposalHistory}
+                />
+              )}
+            </aside>
+          )}
         </div>
       </div>
 
@@ -541,6 +604,9 @@ export default function App() {
 
       {settingsModalOpen && (
         <SettingsModal
+          themePreference={theme.preference}
+          systemTheme={theme.systemTheme}
+          onChangeTheme={theme.setPreference}
           mcpStatus={workspace.mcpStatus}
           mcpBusy={workspace.mcpBusy}
           mcpAgents={workspace.mcpAgents}
