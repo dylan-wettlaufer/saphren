@@ -1,7 +1,7 @@
 /**
  * Headless domain module for Saphren.
  *
- * Contains workspace sandboxing, file I/O, watching, diffing, and proposal state.
+ * Contains workspace sandboxing, file I/O, watching, diffing, and agent edit history.
  * Zero Electron or React dependencies.
  */
 
@@ -35,10 +35,13 @@ export {
 } from "./workspace-registry";
 export {
   WorkspaceState,
-  type AcceptProposalWithRecordResult,
+  type AppliedAgentCreateFileResult,
+  type AppliedAgentCreateFolderResult,
+  type AppliedAgentDeleteResult,
+  type AppliedAgentEditResult,
+  type AppliedAgentMoveResult,
   type DeleteImpact,
   type OpenFileBuffer,
-  type PendingChange,
 } from "./workspace-state";
 
 /** Version of the Saphren core domain module. */

@@ -11,7 +11,7 @@ export type WorkspaceErrorCode =
   | "NoOpenFile"
   | "ActiveFileMismatch"
   | "UnsavedChanges"
-  | "ProposalNotFound"
+  | "StaleBaseHash"
   | "InvalidFileName"
   | "InvalidMove"
   | "AlreadyExists"
@@ -114,11 +114,15 @@ export class WorkspaceError extends Error {
     );
   }
 
-  static proposalNotFound(proposalId: string): WorkspaceError {
+  static staleBaseHash(
+    targetPath: string,
+    expectedBaseHash: string,
+    currentHash: string,
+  ): WorkspaceError {
     return new WorkspaceError(
-      "ProposalNotFound",
-      proposalId,
-      `proposal not found: ${proposalId}`,
+      "StaleBaseHash",
+      targetPath,
+      `File '${targetPath}' has changed since it was read (expected ${expectedBaseHash}, current ${currentHash}). Re-read the file with read_file before retrying.`,
     );
   }
 

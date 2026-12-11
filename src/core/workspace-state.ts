@@ -2,21 +2,14 @@ import { randomUUID } from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import type {
-  AcceptAllProposalsResult,
-  AcceptedProposalResult,
-  AcceptProposalOptions,
-  AcceptProposalResult,
   CloseActiveFileOptions,
-  ConflictedProposalResult,
   ConflictedRevertHistoryResult,
   DeleteEntryKind,
-  DiffLine,
   FolderContentSummary,
   OpenFileBuffer,
   OpenFileOptions,
-  PendingChange,
   ProposalActor,
-  ProposalKind,
+  ProposalHistoryKind,
   ProposalOrigin,
   ProposalSource,
   RevertHistoryConflictReason,
@@ -47,7 +40,7 @@ import {
   type WorkspaceTree,
 } from "./workspace";
 
-export type { OpenFileBuffer, PendingChange };
+export type { OpenFileBuffer };
 
 const utf8Decoder = new TextDecoder("utf-8", { fatal: true });
 
@@ -84,8 +77,6 @@ export interface RenameActiveFileResult {
   readonly newPath: string;
   /** Updated active file buffer snapshot with dirty/conflict state preserved. */
   readonly buffer: OpenFileBuffer;
-  /** Pending proposal re-keyed to `newPath`, or `null` if the file had no pending proposal. */
-  readonly migratedProposal: PendingChange | null;
   /** Whether a rename was performed on disk (`false` for identical-name no-ops). */
   readonly changed: boolean;
 }
@@ -98,8 +89,6 @@ export interface RenameFileStateResult {
   readonly newPath: string;
   /** Current active file buffer snapshot (updated if the renamed file is open), or `null`. */
   readonly activeFile: OpenFileBuffer | null;
-  /** Pending proposal re-keyed to `newPath`, or `null` if the file had no pending proposal. */
-  readonly migratedProposal: PendingChange | null;
   /** Whether a rename was performed on disk (`false` for identical-name no-ops). */
   readonly changed: boolean;
 }
@@ -120,8 +109,6 @@ export interface RenameFolderResult {
   readonly newPath: string;
   /** Current active file buffer snapshot (updated if inside the renamed folder), or `null`. */
   readonly activeFile: OpenFileBuffer | null;
-  /** Pending proposals inside the renamed folder whose paths were migrated. */
-  readonly migratedProposals: readonly PendingChange[];
   /** Whether a rename was performed on disk (`false` for identical-name no-ops). */
   readonly changed: boolean;
 }
@@ -134,8 +121,6 @@ export interface MoveFileResult {
   readonly newPath: string;
   /** Current active file buffer snapshot (updated if the moved file is open), or `null`. */
   readonly activeFile: OpenFileBuffer | null;
-  /** Pending proposal re-keyed to `newPath`, or `null` if the moved file had none. */
-  readonly migratedProposal: PendingChange | null;
   /** Whether a move was performed on disk (`false` for same-parent no-ops). */
   readonly changed: boolean;
 }
@@ -148,8 +133,6 @@ export interface MoveFolderResult {
   readonly newPath: string;
   /** Current active file buffer snapshot (updated if inside the moved folder), or `null`. */
   readonly activeFile: OpenFileBuffer | null;
-  /** Pending proposals inside the moved folder whose paths were migrated. */
-  readonly migratedProposals: readonly PendingChange[];
   /** Whether a move was performed on disk (`false` for same-parent no-ops). */
   readonly changed: boolean;
 }
@@ -170,23 +153,7 @@ export interface DeleteImpact {
   readonly activeFilePath: string | null;
   /** Whether the affected active file currently has unsaved in-memory edits or conflict state. */
   readonly hasUnsavedChanges: boolean;
-  /** Pending proposals targeting this file or files inside this folder. */
-  readonly affectedProposals: readonly PendingChange[];
 }
-
-/** Outcome returned by `WorkspaceState.prepareDeleteProposal`. */
-export type PrepareDeleteProposalResult =
-  | {
-      readonly status: "ready";
-      readonly proposal: PendingChange;
-      readonly impact: DeleteImpact;
-      /** Live file content right before trashing (`null` for folder deletes). */
-      readonly beforeContent: string | null;
-    }
-  | {
-      readonly status: "conflict";
-      readonly conflict: ConflictedProposalResult;
-    };
 
 /** State cleanup summary returned by `WorkspaceState.applyDeleted`. */
 export interface AppliedDeleteResult {
@@ -196,22 +163,54 @@ export interface AppliedDeleteResult {
   readonly kind: DeleteEntryKind;
   /** Whether the active editor buffer was closed because it was trashed. */
   readonly closedActiveFile: boolean;
-  /** IDs of pending proposals dropped because their target paths were trashed. */
-  readonly droppedProposalIds: readonly string[];
 }
 
-/** Outcome returned by `WorkspaceState.acceptProposalWithRecord`. */
-export interface AcceptProposalWithRecordResult {
-  readonly result: AcceptProposalResult;
-  /** Persisted history record when `result.status === "accepted"`, otherwise `null`. */
-  readonly historyRecord: ProposalHistoryRecord | null;
+/** Outcome returned by `WorkspaceState.applyAgentEdit`. */
+export interface AppliedAgentEditResult {
+  readonly path: string;
+  readonly baseHash: string;
+  readonly resultHash: string;
+  readonly openFile: OpenFileBuffer | null;
+  readonly historyRecord: ProposalHistoryRecord;
 }
 
-/** Outcome returned by `WorkspaceState.acceptAllProposalsWithRecords`. */
-export interface AcceptAllProposalsWithRecordsResult {
-  readonly result: AcceptAllProposalsResult;
-  /** Persisted history records for every accepted proposal in this batch. */
-  readonly historyRecords: readonly ProposalHistoryRecord[];
+/** Outcome returned by `WorkspaceState.applyAgentCreateFile`. */
+export interface AppliedAgentCreateFileResult {
+  readonly path: string;
+  readonly resultHash: string;
+  readonly historyRecord: ProposalHistoryRecord;
+}
+
+/** Outcome returned by `WorkspaceState.applyAgentCreateFolder`. */
+export interface AppliedAgentCreateFolderResult {
+  readonly path: string;
+  readonly historyRecord: ProposalHistoryRecord;
+}
+
+/** Outcome returned by `WorkspaceState.applyAgentMove`. */
+export interface AppliedAgentMoveResult {
+  readonly from: string;
+  readonly to: string;
+  readonly entryKind: DeleteEntryKind;
+  readonly openFile: OpenFileBuffer | null;
+  readonly historyRecord: ProposalHistoryRecord;
+}
+
+/** Validated pre-trash snapshot returned by `WorkspaceState.prepareAgentDelete`. */
+export interface PreparedAgentDelete {
+  readonly impact: DeleteImpact;
+  readonly beforeContent: string | null;
+  readonly baseHash: string | null;
+  readonly deleteSummary?: FolderContentSummary;
+}
+
+/** Outcome returned by `WorkspaceState.completeAgentDelete`. */
+export interface AppliedAgentDeleteResult {
+  readonly path: string;
+  readonly entryKind: DeleteEntryKind;
+  readonly closedActiveFile: boolean;
+  readonly deleteSummary?: FolderContentSummary;
+  readonly historyRecord: ProposalHistoryRecord;
 }
 
 type PrepareTrashRevertResult =
@@ -249,25 +248,6 @@ interface InternalBuffer {
   hasExternalConflict: boolean;
 }
 
-interface InternalProposal {
-  readonly id: string;
-  readonly kind: ProposalKind;
-  readonly path: string;
-  readonly canonicalPath: string;
-  readonly source: ProposalSource;
-  readonly actor: ProposalActor;
-  readonly baseHash: string | null;
-  readonly proposedContent: string;
-  readonly reason: string;
-  readonly diffLines: readonly DiffLine[];
-  readonly createdAt: string;
-  readonly entryKind?: DeleteEntryKind;
-  readonly targetPath?: string;
-  readonly missingParents?: readonly string[];
-  readonly deleteSummary?: FolderContentSummary;
-  readonly deletePreviewContent?: string;
-}
-
 function toForwardSlashRelative(relPath: string): string {
   return sandbox.normalizeRelative(relPath).split(path.sep).join("/");
 }
@@ -293,32 +273,6 @@ function cloneActor(actor: ProposalActor): ProposalActor {
     : { name: actor.name };
 }
 
-function toProposalSnapshot(proposal: InternalProposal): PendingChange {
-  return {
-    id: proposal.id,
-    kind: proposal.kind,
-    path: proposal.path,
-    source: proposal.source,
-    actor: cloneActor(proposal.actor),
-    baseHash: proposal.baseHash,
-    proposedContent: proposal.proposedContent,
-    reason: proposal.reason,
-    diffLines: proposal.diffLines.map((line) => ({ ...line })),
-    createdAt: proposal.createdAt,
-    ...(proposal.entryKind !== undefined ? { entryKind: proposal.entryKind } : {}),
-    ...(proposal.targetPath !== undefined ? { targetPath: proposal.targetPath } : {}),
-    ...(proposal.missingParents !== undefined
-      ? { missingParents: [...proposal.missingParents] }
-      : {}),
-    ...(proposal.deleteSummary !== undefined
-      ? { deleteSummary: { ...proposal.deleteSummary } }
-      : {}),
-    ...(proposal.deletePreviewContent !== undefined
-      ? { deletePreviewContent: proposal.deletePreviewContent }
-      : {}),
-  };
-}
-
 function isCaseOnlyLeafRenamePath(fromPath: string, toPath: string): boolean {
   const fromSlash = fromPath.lastIndexOf("/");
   const fromParent = fromSlash === -1 ? "" : fromPath.slice(0, fromSlash);
@@ -337,13 +291,11 @@ function isCaseOnlyLeafRenamePath(fromPath: string, toPath: string): boolean {
 
 /**
  * Stateful workspace controller owning the active in-memory file buffer and
- * pending edit proposal queue on top of a sandboxed `Workspace`.
+ * direct agent write/revert operations on top of a sandboxed `Workspace`.
  */
 export class WorkspaceState {
   readonly workspace: Workspace;
   private activeBuffer: InternalBuffer | null = null;
-  private readonly pendingProposals = new Map<string, InternalProposal>();
-  private readonly proposalIdByCanonicalPath = new Map<string, string>();
 
   constructor(workspace: Workspace) {
     this.workspace = workspace;
@@ -362,44 +314,6 @@ export class WorkspaceState {
   /** Read-only snapshot of the currently open file buffer, or `null` if none is open. */
   get activeFile(): OpenFileBuffer | null {
     return this.activeBuffer ? toSnapshot(this.activeBuffer) : null;
-  }
-
-  /** Read-only snapshot of all pending proposals keyed by proposal UUID. */
-  get proposals(): ReadonlyMap<string, PendingChange> {
-    const snapshot = new Map<string, PendingChange>();
-    for (const [id, proposal] of this.pendingProposals) {
-      snapshot.set(id, toProposalSnapshot(proposal));
-    }
-    return snapshot;
-  }
-
-  /** Returns all pending proposals in insertion order. */
-  listProposals(): PendingChange[] {
-    return Array.from(this.pendingProposals.values(), toProposalSnapshot);
-  }
-
-  /** Returns a snapshot of the pending proposal with the given `id`, or `null` if absent. */
-  getProposal(id: string): PendingChange | null {
-    const proposal = this.pendingProposals.get(id);
-    return proposal ? toProposalSnapshot(proposal) : null;
-  }
-
-  /** Returns the pending proposal targeting `relPath`, or `null` if none exists. */
-  getProposalForPath(relPath: string): PendingChange | null {
-    const { normalized, resolved } = this.validatePathInSandbox(relPath);
-    const id = this.proposalIdByCanonicalPath.get(resolved);
-    if (id !== undefined) {
-      const proposal = this.pendingProposals.get(id);
-      if (proposal) {
-        return toProposalSnapshot(proposal);
-      }
-    }
-    for (const proposal of this.pendingProposals.values()) {
-      if (proposal.path === normalized) {
-        return toProposalSnapshot(proposal);
-      }
-    }
-    return null;
   }
 
   /**
@@ -540,8 +454,7 @@ export class WorkspaceState {
    * Renames the currently active `.md` file in place within its directory.
    *
    * Preserves unsaved in-memory buffer edits, hashes, and external-conflict flags
-   * without writing unsaved content to disk, and migrates any pending edit proposal
-   * for the active file to its new path.
+   * without writing unsaved content to disk.
    */
   renameActiveFile(newFileName: string): RenameActiveFileResult {
     if (!this.activeBuffer) {
@@ -557,30 +470,23 @@ export class WorkspaceState {
         oldPath,
         newPath: oldPath,
         buffer: toSnapshot(this.activeBuffer),
-        migratedProposal: null,
         changed: false,
       };
     }
 
-    const migratedProposal = this.migrateFilePath(
-      oldPath,
-      oldCanonicalPath,
-      renamed.newPath,
-      renamed.canonicalPath,
-    );
+    this.migrateFilePath(oldPath, oldCanonicalPath, renamed.newPath, renamed.canonicalPath);
 
     return {
       oldPath,
       newPath: renamed.newPath,
       buffer: toSnapshot(this.activeBuffer),
-      migratedProposal,
       changed: true,
     };
   }
 
   /**
    * Renames any existing `.md` file in place within its directory, preserving any
-   * dirty active buffer if that file is open and migrating any pending proposal.
+   * dirty active buffer if that file is open.
    */
   renameFile(oldRelPath: string, newFileName: string): RenameFileStateResult {
     const oldCanonicalPath = sandbox.resolveExisting(this.workspace.root, oldRelPath);
@@ -591,12 +497,11 @@ export class WorkspaceState {
         oldPath: renamed.oldPath,
         newPath: renamed.newPath,
         activeFile: this.activeBuffer ? toSnapshot(this.activeBuffer) : null,
-        migratedProposal: null,
         changed: false,
       };
     }
 
-    const migratedProposal = this.migrateFilePath(
+    this.migrateFilePath(
       renamed.oldPath,
       oldCanonicalPath,
       renamed.newPath,
@@ -607,14 +512,13 @@ export class WorkspaceState {
       oldPath: renamed.oldPath,
       newPath: renamed.newPath,
       activeFile: this.activeBuffer ? toSnapshot(this.activeBuffer) : null,
-      migratedProposal,
       changed: true,
     };
   }
 
   /**
    * Moves an existing `.md` file into `destParentDir` (`""` or `"."` for workspace root),
-   * preserving any dirty active buffer and migrating any pending proposal to the new path.
+   * preserving any dirty active buffer.
    */
   moveFile(oldRelPath: string, destParentDir = ""): MoveFileResult {
     const oldCanonicalPath = sandbox.resolveExisting(this.workspace.root, oldRelPath);
@@ -625,23 +529,16 @@ export class WorkspaceState {
         oldPath: moved.oldPath,
         newPath: moved.newPath,
         activeFile: this.activeBuffer ? toSnapshot(this.activeBuffer) : null,
-        migratedProposal: null,
         changed: false,
       };
     }
 
-    const migratedProposal = this.migrateFilePath(
-      moved.oldPath,
-      oldCanonicalPath,
-      moved.newPath,
-      moved.canonicalPath,
-    );
+    this.migrateFilePath(moved.oldPath, oldCanonicalPath, moved.newPath, moved.canonicalPath);
 
     return {
       oldPath: moved.oldPath,
       newPath: moved.newPath,
       activeFile: this.activeBuffer ? toSnapshot(this.activeBuffer) : null,
-      migratedProposal,
       changed: true,
     };
   }
@@ -685,7 +582,7 @@ export class WorkspaceState {
 
   /**
    * Renames a folder in place inside the workspace sandbox, updating the active
-   * buffer and migrating any pending proposals located under the renamed folder.
+   * buffer if located under the renamed folder.
    */
   renameFolder(oldRelDir: string, newFolderName: string): RenameFolderResult {
     const renamed = this.workspace.renameFolder(oldRelDir, newFolderName);
@@ -695,25 +592,23 @@ export class WorkspaceState {
         oldPath: renamed.oldPath,
         newPath: renamed.newPath,
         activeFile: this.activeBuffer ? toSnapshot(this.activeBuffer) : null,
-        migratedProposals: [],
         changed: false,
       };
     }
 
-    const migratedProposals = this.migrateFolderPrefix(renamed.oldPath, renamed.newPath);
+    this.migrateFolderPrefix(renamed.oldPath, renamed.newPath);
 
     return {
       oldPath: renamed.oldPath,
       newPath: renamed.newPath,
       activeFile: this.activeBuffer ? toSnapshot(this.activeBuffer) : null,
-      migratedProposals,
       changed: true,
     };
   }
 
   /**
    * Moves an existing folder into `destParentDir` (`""` or `"."` for workspace root),
-   * remapping any active open buffer and every pending proposal under `<oldFolder>/`.
+   * remapping any active open buffer under `<oldFolder>/`.
    */
   moveFolder(oldRelDir: string, destParentDir = ""): MoveFolderResult {
     const moved = this.workspace.moveFolder(oldRelDir, destParentDir);
@@ -723,25 +618,23 @@ export class WorkspaceState {
         oldPath: moved.oldPath,
         newPath: moved.newPath,
         activeFile: this.activeBuffer ? toSnapshot(this.activeBuffer) : null,
-        migratedProposals: [],
         changed: false,
       };
     }
 
-    const migratedProposals = this.migrateFolderPrefix(moved.oldPath, moved.newPath);
+    this.migrateFolderPrefix(moved.oldPath, moved.newPath);
 
     return {
       oldPath: moved.oldPath,
       newPath: moved.newPath,
       activeFile: this.activeBuffer ? toSnapshot(this.activeBuffer) : null,
-      migratedProposals,
       changed: true,
     };
   }
 
   /**
    * Validates a delete target in the workspace sandbox and reports whether trashing it
-   * would affect an open/dirty editor buffer or any pending edit proposals.
+   * would affect an open/dirty editor buffer.
    */
   inspectDelete(relPath: string, kind: DeleteEntryKind): DeleteImpact {
     const resolved = this.workspace.resolveDeleteTarget(relPath, kind);
@@ -759,21 +652,6 @@ export class WorkspaceState {
     const hasUnsavedChanges =
       affectsActiveFile && this.activeBuffer !== null && computeIsDirty(this.activeBuffer);
 
-    const affectedProposals: PendingChange[] = [];
-    for (const proposal of this.pendingProposals.values()) {
-      if (
-        this.matchesDeleteScope(
-          proposal.path,
-          proposal.canonicalPath,
-          resolved.normalizedPath,
-          resolved.canonicalPath,
-          kind,
-        )
-      ) {
-        affectedProposals.push(toProposalSnapshot(proposal));
-      }
-    }
-
     return {
       path: resolved.normalizedPath,
       kind,
@@ -782,13 +660,12 @@ export class WorkspaceState {
       affectsActiveFile,
       activeFilePath: affectsActiveFile && this.activeBuffer ? this.activeBuffer.path : null,
       hasUnsavedChanges,
-      affectedProposals,
     };
   }
 
   /**
    * Reconciles in-memory state after a file or folder has been moved to the OS trash,
-   * closing the active buffer if affected and dropping proposals tied to deleted paths.
+   * closing the active buffer if affected.
    */
   applyDeleted(
     relPath: string,
@@ -815,27 +692,10 @@ export class WorkspaceState {
       closedActiveFile = true;
     }
 
-    const droppedProposalIds: string[] = [];
-    for (const proposal of Array.from(this.pendingProposals.values())) {
-      if (
-        this.matchesDeleteScope(
-          proposal.path,
-          proposal.canonicalPath,
-          normalizedPath,
-          canonicalPath,
-          kind,
-        )
-      ) {
-        this.removeProposal(proposal);
-        droppedProposalIds.push(proposal.id);
-      }
-    }
-
     return {
       deletedPath: normalizedPath,
       kind,
       closedActiveFile,
-      droppedProposalIds,
     };
   }
 
@@ -1133,67 +993,78 @@ export class WorkspaceState {
   }
 
   /**
-   * Stages a proposed edit to a `.md` file without writing to disk.
+   * Applies a full-file agent edit directly to disk, syncing the active buffer if open
+   * and returning a `ProposalHistoryRecord` for immediate persistence and undo.
    *
-   * Reads the current file content via `readFile(relPath)` (live unsaved buffer
-   * if open, else disk) to compute `baseHash` and `diffLines`, and enforces at
-   * most one active proposal per canonical file path by replacing any prior one.
+   * When `options.expectedBaseHash` is provided and does not match the current content
+   * (live buffer if open, else disk), throws `WorkspaceError("StaleBaseHash")` without
+   * modifying disk.
    */
-  proposeEdit(
+  applyAgentEdit(
     relPath: string,
     newContent: string,
     reason: string,
-    origin?: Partial<ProposalOrigin>,
-  ): PendingChange {
+    options?: {
+      readonly expectedBaseHash?: string;
+      readonly origin?: Partial<ProposalOrigin>;
+    },
+  ): AppliedAgentEditResult {
     const { normalized, resolved } = this.validatePathInSandbox(relPath);
     sandbox.ensureMarkdownPath(relPath, relPath);
     sandbox.ensureMarkdownPath(resolved, relPath);
 
     const current = this.readFile(relPath);
-    const canonicalPath =
-      this.activeBuffer && this.matchesActive(normalized, resolved)
-        ? this.activeBuffer.canonicalPath
-        : sandbox.resolveExisting(this.workspace.root, relPath);
-
-    const existingId = this.proposalIdByCanonicalPath.get(canonicalPath);
-    if (existingId !== undefined) {
-      this.pendingProposals.delete(existingId);
+    if (
+      options?.expectedBaseHash !== undefined &&
+      current.contentHash !== options.expectedBaseHash
+    ) {
+      throw WorkspaceError.staleBaseHash(
+        current.path,
+        options.expectedBaseHash,
+        current.contentHash,
+      );
     }
 
-    const { source, actor } = normalizeProposalOrigin(origin);
-    const proposal: InternalProposal = {
-      id: randomUUID(),
+    const isActive = this.matchesActive(normalized, resolved);
+    const resultHash = hashContent(newContent);
+    const counts = countLineDiffChanges(computeLineDiff(current.content, newContent));
+
+    this.workspace.saveFile(current.path, newContent);
+    const openFile = isActive ? this.applySavedActiveBuffer(newContent, resultHash) : null;
+
+    const historyRecord = this.buildHistoryRecord({
       kind: "edit",
       path: current.path,
-      canonicalPath,
-      source,
-      actor,
-      baseHash: current.contentHash,
-      proposedContent: newContent,
+      entryKind: "file",
+      origin: options?.origin,
       reason,
-      diffLines: computeLineDiff(current.content, newContent),
-      createdAt: new Date().toISOString(),
+      baseHash: current.contentHash,
+      resultHash,
+      beforeContent: current.content,
+      afterContent: newContent,
+      addedLines: counts.added,
+      removedLines: counts.removed,
+    });
+
+    return {
+      path: current.path,
+      baseHash: current.contentHash,
+      resultHash,
+      openFile,
+      historyRecord,
     };
-
-    this.pendingProposals.set(proposal.id, proposal);
-    this.proposalIdByCanonicalPath.set(canonicalPath, proposal.id);
-
-    return toProposalSnapshot(proposal);
   }
 
   /**
-   * Stages a proposed new `.md` file without writing to disk.
-   *
-   * Validates path segments and sandbox boundaries, rejects existing disk entries,
-   * ancestor-file blocks (on disk or in pending proposals), and incompatible pending
-   * proposals. Replaces any prior pending `create_file` proposal for the same path.
+   * Creates a new `.md` file directly on disk (creating missing parent folders automatically)
+   * and returns a `ProposalHistoryRecord` for immediate persistence and undo.
    */
-  proposeCreateFile(
+  applyAgentCreateFile(
     relPath: string,
     content: string,
     reason: string,
-    origin?: Partial<ProposalOrigin>,
-  ): PendingChange {
+    options?: { readonly origin?: Partial<ProposalOrigin> },
+  ): AppliedAgentCreateFileResult {
     const normalized = sandbox.validateNewFilePath(relPath);
     const inspection = this.workspace.inspectCreateTarget(normalized);
     if (inspection.status === "ancestor_not_directory") {
@@ -1206,86 +1077,41 @@ export class WorkspaceState {
       throw WorkspaceError.alreadyExists(normalized);
     }
 
-    const normalizedLower = normalized.toLowerCase();
-    let replacedProposal: InternalProposal | null = null;
-    for (const existing of this.pendingProposals.values()) {
-      const existingLower = existing.path.toLowerCase();
-      const existingTargetLower = existing.targetPath?.toLowerCase();
-      const samePath =
-        existing.canonicalPath === inspection.resolvedPath || existingLower === normalizedLower;
-      if (samePath) {
-        if (existing.kind === "create_file") {
-          replacedProposal = existing;
-          continue;
-        }
-        throw WorkspaceError.alreadyExists(normalized);
-      }
-      if (existingTargetLower !== undefined && existingTargetLower === normalizedLower) {
-        throw WorkspaceError.alreadyExists(normalized);
-      }
+    const resultHash = hashContent(content);
+    const counts = countLineDiffChanges(computeLineDiff("", content));
 
-      // Block creating under a pending file path (e.g. `foo.md/bar.md` when `foo.md` is pending).
-      if (
-        (existing.kind === "create_file" || existing.kind === "edit") &&
-        normalizedLower.startsWith(`${existingLower}/`)
-      ) {
-        throw WorkspaceError.notADirectory(normalized);
-      }
-      if (
-        existing.kind === "move" &&
-        existing.entryKind === "file" &&
-        existingTargetLower !== undefined &&
-        normalizedLower.startsWith(`${existingTargetLower}/`)
-      ) {
-        throw WorkspaceError.notADirectory(normalized);
-      }
+    this.workspace.saveFile(normalized, content);
 
-      // Block creating a file where a pending descendant already assumes a folder.
-      if (
-        existingLower.startsWith(`${normalizedLower}/`) ||
-        (existingTargetLower !== undefined && existingTargetLower.startsWith(`${normalizedLower}/`))
-      ) {
-        throw WorkspaceError.alreadyExists(normalized);
-      }
-    }
-
-    if (replacedProposal) {
-      this.removeProposal(replacedProposal);
-    }
-
-    const { source, actor } = normalizeProposalOrigin(origin);
-    const proposal: InternalProposal = {
-      id: randomUUID(),
+    const historyRecord = this.buildHistoryRecord({
       kind: "create_file",
       path: normalized,
-      canonicalPath: inspection.resolvedPath,
-      source,
-      actor,
-      baseHash: null,
-      proposedContent: content,
+      entryKind: "file",
+      origin: options?.origin,
       reason,
-      diffLines: computeLineDiff("", content),
-      createdAt: new Date().toISOString(),
+      baseHash: null,
+      resultHash,
+      beforeContent: null,
+      afterContent: content,
+      addedLines: counts.added,
+      removedLines: counts.removed,
+    });
+
+    return {
+      path: normalized,
+      resultHash,
+      historyRecord,
     };
-
-    this.pendingProposals.set(proposal.id, proposal);
-    this.proposalIdByCanonicalPath.set(proposal.canonicalPath, proposal.id);
-
-    return toProposalSnapshot(proposal);
   }
 
   /**
-   * Stages a proposed new directory without writing to disk.
-   *
-   * Validates path segments and sandbox boundaries, rejects existing disk entries,
-   * ancestor-file blocks (on disk or in pending proposals), and incompatible pending
-   * proposals. Replaces any prior pending `create_folder` proposal for the same path.
+   * Creates a new directory directly on disk (creating missing parent folders automatically)
+   * and returns a `ProposalHistoryRecord` for immediate persistence and undo.
    */
-  proposeCreateFolder(
+  applyAgentCreateFolder(
     relPath: string,
     reason: string,
-    origin?: Partial<ProposalOrigin>,
-  ): PendingChange {
+    options?: { readonly origin?: Partial<ProposalOrigin> },
+  ): AppliedAgentCreateFolderResult {
     const normalized = sandbox.validateNewFolderPath(relPath);
     const inspection = this.workspace.inspectCreateTarget(normalized);
     if (inspection.status === "ancestor_not_directory") {
@@ -1295,80 +1121,41 @@ export class WorkspaceState {
       throw WorkspaceError.alreadyExists(normalized);
     }
 
-    const normalizedLower = normalized.toLowerCase();
-    let replacedProposal: InternalProposal | null = null;
-    for (const existing of this.pendingProposals.values()) {
-      const existingLower = existing.path.toLowerCase();
-      const existingTargetLower = existing.targetPath?.toLowerCase();
-      const samePath =
-        existing.canonicalPath === inspection.resolvedPath || existingLower === normalizedLower;
-      if (samePath) {
-        if (existing.kind === "create_folder") {
-          replacedProposal = existing;
-          continue;
-        }
-        throw WorkspaceError.alreadyExists(normalized);
-      }
-      if (existingTargetLower !== undefined && existingTargetLower === normalizedLower) {
-        throw WorkspaceError.alreadyExists(normalized);
-      }
+    this.workspace.createFolder(normalized);
 
-      // Block creating a folder under a pending file path (e.g. `foo.md/sub`).
-      if (
-        (existing.kind === "create_file" || existing.kind === "edit") &&
-        normalizedLower.startsWith(`${existingLower}/`)
-      ) {
-        throw WorkspaceError.notADirectory(normalized);
-      }
-      if (
-        existing.kind === "move" &&
-        existing.entryKind === "file" &&
-        existingTargetLower !== undefined &&
-        normalizedLower.startsWith(`${existingTargetLower}/`)
-      ) {
-        throw WorkspaceError.notADirectory(normalized);
-      }
-    }
-
-    if (replacedProposal) {
-      this.removeProposal(replacedProposal);
-    }
-
-    const { source, actor } = normalizeProposalOrigin(origin);
-    const proposal: InternalProposal = {
-      id: randomUUID(),
+    const historyRecord = this.buildHistoryRecord({
       kind: "create_folder",
       path: normalized,
-      canonicalPath: inspection.resolvedPath,
-      source,
-      actor,
-      baseHash: null,
-      proposedContent: "",
+      entryKind: "folder",
+      origin: options?.origin,
       reason,
-      diffLines: [],
-      createdAt: new Date().toISOString(),
+      baseHash: null,
+      resultHash: null,
+      beforeContent: null,
+      afterContent: null,
+      addedLines: 0,
+      removedLines: 0,
+    });
+
+    return {
+      path: normalized,
+      historyRecord,
     };
-
-    this.pendingProposals.set(proposal.id, proposal);
-    this.proposalIdByCanonicalPath.set(proposal.canonicalPath, proposal.id);
-
-    return toProposalSnapshot(proposal);
   }
 
   /**
-   * Stages a proposed move or rename of an existing `.md` file or folder without
-   * mutating disk.
-   *
-   * Enforces `.md` on file moves, blocks moving folders into themselves/subfolders,
-   * validates sandbox boundaries and destination availability, computes missing
-   * parent folders for `mkdir -p`, and replaces any prior proposal on `fromRelPath`.
+   * Renames or moves an existing `.md` file or folder directly on disk, remapping the active
+   * buffer if affected and returning a `ProposalHistoryRecord` for immediate persistence and undo.
    */
-  proposeMove(
+  applyAgentMove(
     fromRelPath: string,
     toRelPath: string,
     reason: string,
-    origin?: Partial<ProposalOrigin>,
-  ): PendingChange {
+    options?: {
+      readonly expectedBaseHash?: string;
+      readonly origin?: Partial<ProposalOrigin>;
+    },
+  ): AppliedAgentMoveResult {
     const entry = this.workspace.inspectExistingEntry(fromRelPath);
     const normalizedTo =
       entry.kind === "file"
@@ -1388,13 +1175,32 @@ export class WorkspaceState {
       );
     }
 
+    if (entry.kind === "file" && options?.expectedBaseHash !== undefined) {
+      const current = this.readFile(entry.normalizedPath);
+      if (current.contentHash !== options.expectedBaseHash) {
+        throw WorkspaceError.staleBaseHash(
+          current.path,
+          options.expectedBaseHash,
+          current.contentHash,
+        );
+      }
+    }
+
+    const activeAffected = this.isActiveFileAffectedByPath(entry.normalizedPath, entry.kind);
+    if (activeAffected && this.activeBuffer?.hasExternalConflict) {
+      throw WorkspaceError.invalidMove(
+        entry.normalizedPath,
+        "active file has an unresolved external conflict",
+      );
+    }
+
     const isCaseOnlyLeafRename = isCaseOnlyLeafRenamePath(entry.normalizedPath, normalizedTo);
-    const inspection = this.workspace.inspectCreateTarget(normalizedTo);
-    if (inspection.status === "ancestor_not_directory") {
+    const destInspection = this.workspace.inspectCreateTarget(normalizedTo);
+    if (destInspection.status === "ancestor_not_directory") {
       throw WorkspaceError.notADirectory(toRelPath);
     }
     if (
-      (inspection.status === "exists_file" || inspection.status === "exists_directory") &&
+      (destInspection.status === "exists_file" || destInspection.status === "exists_directory") &&
       !isCaseOnlyLeafRename
     ) {
       throw WorkspaceError.alreadyExists(normalizedTo);
@@ -1402,131 +1208,138 @@ export class WorkspaceState {
     if (
       !isCaseOnlyLeafRename &&
       this.activeBuffer &&
-      this.matchesActive(normalizedTo, inspection.resolvedPath)
+      this.matchesActive(normalizedTo, destInspection.resolvedPath)
     ) {
       throw WorkspaceError.alreadyExists(normalizedTo);
     }
 
-    let replacedProposal: InternalProposal | null = null;
-    for (const existing of this.pendingProposals.values()) {
-      const existingLower = existing.path.toLowerCase();
-      const sameSource =
-        existing.canonicalPath === entry.canonicalPath || existingLower === fromLower;
-      if (sameSource) {
-        replacedProposal = existing;
-        continue;
-      }
-
-      const existingTargetLower = existing.targetPath?.toLowerCase();
-      if (existingLower === toLower || existingTargetLower === toLower) {
-        throw WorkspaceError.alreadyExists(normalizedTo);
-      }
-
-      if (
-        (existing.kind === "create_file" || existing.kind === "edit") &&
-        toLower.startsWith(`${existingLower}/`)
-      ) {
-        throw WorkspaceError.notADirectory(normalizedTo);
-      }
-      if (
-        existing.kind === "move" &&
-        existing.entryKind === "file" &&
-        existingTargetLower !== undefined &&
-        toLower.startsWith(`${existingTargetLower}/`)
-      ) {
-        throw WorkspaceError.notADirectory(normalizedTo);
-      }
-
-      if (
-        entry.kind === "file" &&
-        (existingLower.startsWith(`${toLower}/`) ||
-          (existingTargetLower !== undefined && existingTargetLower.startsWith(`${toLower}/`)))
-      ) {
-        throw WorkspaceError.alreadyExists(normalizedTo);
+    const moved = this.workspace.moveEntry(entry.normalizedPath, normalizedTo, entry.kind);
+    if (moved.changed) {
+      if (entry.kind === "file") {
+        this.migrateFilePath(
+          moved.oldPath,
+          entry.canonicalPath,
+          moved.newPath,
+          moved.canonicalPath,
+        );
+      } else {
+        this.migrateFolderPrefix(moved.oldPath, moved.newPath);
       }
     }
 
-    if (replacedProposal) {
-      this.removeProposal(replacedProposal);
-    }
-
-    const { source, actor } = normalizeProposalOrigin(origin);
-    const missingParents = this.workspace.listMissingParentFolders(normalizedTo);
-    const proposal: InternalProposal = {
-      id: randomUUID(),
+    const historyRecord = this.buildHistoryRecord({
       kind: "move",
-      path: entry.normalizedPath,
-      canonicalPath: entry.canonicalPath,
-      source,
-      actor,
-      baseHash: null,
-      proposedContent: "",
-      reason,
-      diffLines: [],
-      createdAt: new Date().toISOString(),
+      path: moved.newPath,
+      previousPath: moved.oldPath,
       entryKind: entry.kind,
-      targetPath: normalizedTo,
-      missingParents,
+      origin: options?.origin,
+      reason,
+      baseHash: null,
+      resultHash: null,
+      beforeContent: null,
+      afterContent: null,
+      addedLines: 0,
+      removedLines: 0,
+    });
+
+    return {
+      from: moved.oldPath,
+      to: moved.newPath,
+      entryKind: entry.kind,
+      openFile: activeAffected && this.activeBuffer ? toSnapshot(this.activeBuffer) : null,
+      historyRecord,
     };
-
-    this.pendingProposals.set(proposal.id, proposal);
-    this.proposalIdByCanonicalPath.set(proposal.canonicalPath, proposal.id);
-
-    return toProposalSnapshot(proposal);
   }
 
   /**
-   * Stages a proposed deletion (via OS Trash on approval) of an existing `.md` file
-   * or folder without mutating disk.
-   *
-   * Captures a live content preview for files or exact nested file/subfolder counts
-   * for folders so the user can review destructive impact before confirming.
+   * Validates an agent delete target against sandbox rules, external-conflict state, and
+   * optional `expectedBaseHash`, capturing pre-trash content/summary before OS Trash execution.
    */
-  proposeDelete(
+  prepareAgentDelete(
     relPath: string,
-    reason: string,
-    origin?: Partial<ProposalOrigin>,
-  ): PendingChange {
+    options?: { readonly expectedBaseHash?: string },
+  ): PreparedAgentDelete {
     const entry = this.workspace.inspectExistingEntry(relPath);
+    const impact = this.inspectDelete(entry.normalizedPath, entry.kind);
+    if (impact.affectsActiveFile && this.activeBuffer?.hasExternalConflict) {
+      throw WorkspaceError.invalidMove(
+        entry.normalizedPath,
+        "active file has an unresolved external conflict",
+      );
+    }
 
-    let deletePreviewContent: string | undefined;
-    let deleteSummary: FolderContentSummary | undefined;
     if (entry.kind === "file") {
-      deletePreviewContent = this.readFile(entry.normalizedPath).content;
-    } else {
-      deleteSummary = this.workspace.countFolderContents(entry.normalizedPath);
-    }
-
-    const existingId = this.proposalIdByCanonicalPath.get(entry.canonicalPath);
-    if (existingId !== undefined) {
-      const existing = this.pendingProposals.get(existingId);
-      if (existing) {
-        this.removeProposal(existing);
+      const beforeContent =
+        impact.affectsActiveFile && this.activeBuffer
+          ? this.activeBuffer.content
+          : this.workspace.readFile(entry.normalizedPath);
+      const currentHash = hashContent(beforeContent);
+      if (
+        options?.expectedBaseHash !== undefined &&
+        currentHash !== options.expectedBaseHash
+      ) {
+        throw WorkspaceError.staleBaseHash(
+          entry.normalizedPath,
+          options.expectedBaseHash,
+          currentHash,
+        );
       }
+      return {
+        impact,
+        beforeContent,
+        baseHash: currentHash,
+      };
     }
 
-    const { source, actor } = normalizeProposalOrigin(origin);
-    const proposal: InternalProposal = {
-      id: randomUUID(),
-      kind: "delete",
-      path: entry.normalizedPath,
-      canonicalPath: entry.canonicalPath,
-      source,
-      actor,
+    const deleteSummary = this.workspace.countFolderContents(entry.normalizedPath);
+    return {
+      impact,
+      beforeContent: null,
       baseHash: null,
-      proposedContent: "",
-      reason,
-      diffLines: [],
-      createdAt: new Date().toISOString(),
-      entryKind: entry.kind,
-      ...(deleteSummary !== undefined ? { deleteSummary } : {}),
-      ...(deletePreviewContent !== undefined ? { deletePreviewContent } : {}),
+      deleteSummary,
     };
+  }
 
-    this.pendingProposals.set(proposal.id, proposal);
-    this.proposalIdByCanonicalPath.set(proposal.canonicalPath, proposal.id);
+  /**
+   * Finalizes in-memory workspace state after an agent-initiated OS Trash delete and
+   * returns a `ProposalHistoryRecord` capturing the deleted content for instant undo.
+   */
+  completeAgentDelete(
+    prepared: PreparedAgentDelete,
+    reason: string,
+    options?: { readonly origin?: Partial<ProposalOrigin> },
+  ): AppliedAgentDeleteResult {
+    const applied = this.applyDeleted(
+      prepared.impact.path,
+      prepared.impact.kind,
+      prepared.impact.canonicalPath,
+    );
+    const counts =
+      prepared.beforeContent !== null
+        ? countLineDiffChanges(computeLineDiff(prepared.beforeContent, ""))
+        : { added: 0, removed: 0 };
 
-    return toProposalSnapshot(proposal);
+    const historyRecord = this.buildHistoryRecord({
+      kind: "delete",
+      path: applied.deletedPath,
+      entryKind: applied.kind,
+      origin: options?.origin,
+      reason,
+      baseHash: prepared.baseHash,
+      resultHash: null,
+      beforeContent: prepared.beforeContent,
+      afterContent: null,
+      addedLines: 0,
+      removedLines: counts.removed,
+    });
+
+    return {
+      path: applied.deletedPath,
+      entryKind: applied.kind,
+      closedActiveFile: applied.closedActiveFile,
+      ...(prepared.deleteSummary !== undefined ? { deleteSummary: prepared.deleteSummary } : {}),
+      historyRecord,
+    };
   }
 
   /** Returns true when the currently open file is targeted by or inside `relPath`. */
@@ -1540,569 +1353,6 @@ export class WorkspaceState {
     }
     const { resolved } = this.validatePathInSandbox(relPath);
     return this.matchesActive(normalized, resolved);
-  }
-
-  /** Returns true when the currently open file is targeted by or inside a pending `move` proposal. */
-  isActiveFileAffectedByMove(id: string): boolean {
-    const proposal = this.pendingProposals.get(id);
-    if (!proposal || proposal.kind !== "move" || !this.activeBuffer) {
-      return false;
-    }
-    return this.isActiveFileAffectedByPath(proposal.path, proposal.entryKind ?? "file");
-  }
-
-  /**
-   * Validates a pending `delete` proposal against live disk and active-buffer state
-   * before sending the target to the OS trash.
-   */
-  prepareDeleteProposal(id: string): PrepareDeleteProposalResult {
-    const proposal = this.pendingProposals.get(id);
-    if (!proposal) {
-      throw WorkspaceError.proposalNotFound(id);
-    }
-    if (proposal.kind !== "delete" || !proposal.entryKind) {
-      throw WorkspaceError.proposalNotFound(id);
-    }
-
-    let currentEntry;
-    try {
-      currentEntry = this.workspace.inspectExistingEntry(proposal.path);
-    } catch (err) {
-      if (err instanceof WorkspaceError && err.code === "NotFound") {
-        return {
-          status: "conflict",
-          conflict: {
-            status: "conflict",
-            proposal: toProposalSnapshot(proposal),
-            currentHash: null,
-            conflictReason: "source_missing",
-            canForceOverwrite: false,
-          },
-        };
-      }
-      if (
-        err instanceof WorkspaceError &&
-        (err.code === "NotAFile" ||
-          err.code === "NotADirectory" ||
-          err.code === "UnsupportedFileType")
-      ) {
-        return {
-          status: "conflict",
-          conflict: {
-            status: "conflict",
-            proposal: toProposalSnapshot(proposal),
-            currentHash: null,
-            conflictReason: "type_mismatch",
-            canForceOverwrite: false,
-          },
-        };
-      }
-      throw err;
-    }
-
-    if (currentEntry.kind !== proposal.entryKind) {
-      return {
-        status: "conflict",
-        conflict: {
-          status: "conflict",
-          proposal: toProposalSnapshot(proposal),
-          currentHash: null,
-          conflictReason: "type_mismatch",
-          canForceOverwrite: false,
-        },
-      };
-    }
-
-    const impact = this.inspectDelete(proposal.path, proposal.entryKind);
-    if (impact.affectsActiveFile && this.activeBuffer?.hasExternalConflict) {
-      return {
-        status: "conflict",
-        conflict: {
-          status: "conflict",
-          proposal: toProposalSnapshot(proposal),
-          currentHash: this.activeBuffer.contentHash,
-          conflictReason: "external_conflict",
-          canForceOverwrite: false,
-        },
-      };
-    }
-
-    const beforeContent =
-      proposal.entryKind === "file"
-        ? impact.affectsActiveFile && this.activeBuffer
-          ? this.activeBuffer.content
-          : this.readDiskContentOrNull(proposal.path)
-        : null;
-
-    return {
-      status: "ready",
-      proposal: toProposalSnapshot(proposal),
-      impact,
-      beforeContent,
-    };
-  }
-
-  /**
-   * Finalizes in-memory workspace state after a `delete` proposal's target has been
-   * moved to the OS trash, closing any affected active file and dropping obsolete proposals.
-   */
-  completeDeleteProposal(id: string, impact: DeleteImpact): AcceptedProposalResult {
-    return this.completeDeleteProposalWithRecord(id, impact).result;
-  }
-
-  /**
-   * Finalizes in-memory workspace state after a `delete` proposal's target has been
-   * moved to the OS trash and returns a `ProposalHistoryRecord` capturing the deleted content.
-   */
-  completeDeleteProposalWithRecord(
-    id: string,
-    impact: DeleteImpact,
-    beforeContentOverride?: string | null,
-  ): {
-    readonly result: AcceptedProposalResult;
-    readonly historyRecord: ProposalHistoryRecord | null;
-  } {
-    const proposal = this.pendingProposals.get(id);
-    const beforeContent =
-      beforeContentOverride !== undefined
-        ? beforeContentOverride
-        : impact.kind === "file"
-          ? impact.affectsActiveFile && this.activeBuffer
-            ? this.activeBuffer.content
-            : (proposal?.deletePreviewContent ?? null)
-          : null;
-    const applied = this.applyDeleted(impact.path, impact.kind, impact.canonicalPath);
-    if (proposal && this.pendingProposals.has(id)) {
-      this.removeProposal(proposal);
-    }
-
-    const counts =
-      beforeContent !== null
-        ? countLineDiffChanges(computeLineDiff(beforeContent, ""))
-        : { added: 0, removed: 0 };
-
-    return {
-      result: {
-        status: "accepted",
-        id,
-        kind: "delete",
-        path: applied.deletedPath,
-        entryKind: applied.kind,
-        openFile: null,
-        closedActiveFile: applied.closedActiveFile,
-      },
-      historyRecord: proposal
-        ? this.buildHistoryRecord(proposal, {
-            pathOverride: applied.deletedPath,
-            entryKind: applied.kind,
-            baseHashOverride: beforeContent !== null ? hashContent(beforeContent) : null,
-            beforeContent,
-            afterContent: null,
-            resultHash: null,
-            addedLines: 0,
-            removedLines: counts.removed,
-            forceOverwritten: false,
-          })
-        : null,
-    };
-  }
-
-  /**
-   * Accepts a pending proposal by `id`, applying edits, creations, or moves to disk
-   * and updating the active open buffer if affected.
-   *
-   * Note: `delete` proposals require OS Trash handling in `AppController` via
-   * `prepareDeleteProposal` + `completeDeleteProposal`.
-   */
-  acceptProposal(id: string, options?: AcceptProposalOptions): AcceptProposalResult {
-    return this.acceptProposalWithRecord(id, options).result;
-  }
-
-  /**
-   * Accepts a pending proposal by `id` and returns both the public `AcceptProposalResult`
-   * and a `ProposalHistoryRecord` capturing exact pre/post snapshots when accepted.
-   */
-  acceptProposalWithRecord(
-    id: string,
-    options?: AcceptProposalOptions,
-  ): AcceptProposalWithRecordResult {
-    const proposal = this.pendingProposals.get(id);
-    if (!proposal) {
-      throw WorkspaceError.proposalNotFound(id);
-    }
-
-    const force = options?.force === true;
-
-    if (proposal.kind === "delete") {
-      throw WorkspaceError.invalidMove(
-        proposal.path,
-        "delete proposals must be accepted via the OS trash handler",
-      );
-    }
-
-    if (proposal.kind === "move") {
-      const entryKind = proposal.entryKind ?? "file";
-      const targetPath = proposal.targetPath ?? "";
-
-      let currentEntry;
-      try {
-        currentEntry = this.workspace.inspectExistingEntry(proposal.path);
-      } catch (err) {
-        if (err instanceof WorkspaceError && err.code === "NotFound") {
-          return {
-            result: {
-              status: "conflict",
-              proposal: toProposalSnapshot(proposal),
-              currentHash: null,
-              conflictReason: "source_missing",
-              canForceOverwrite: false,
-            },
-            historyRecord: null,
-          };
-        }
-        if (
-          err instanceof WorkspaceError &&
-          (err.code === "NotAFile" ||
-            err.code === "NotADirectory" ||
-            err.code === "UnsupportedFileType")
-        ) {
-          return {
-            result: {
-              status: "conflict",
-              proposal: toProposalSnapshot(proposal),
-              currentHash: null,
-              conflictReason: "type_mismatch",
-              canForceOverwrite: false,
-            },
-            historyRecord: null,
-          };
-        }
-        throw err;
-      }
-
-      if (currentEntry.kind !== entryKind) {
-        return {
-          result: {
-            status: "conflict",
-            proposal: toProposalSnapshot(proposal),
-            currentHash: null,
-            conflictReason: "type_mismatch",
-            canForceOverwrite: false,
-          },
-          historyRecord: null,
-        };
-      }
-
-      const activeAffected = this.isActiveFileAffectedByMove(proposal.id);
-      if (activeAffected && this.activeBuffer?.hasExternalConflict) {
-        return {
-          result: {
-            status: "conflict",
-            proposal: toProposalSnapshot(proposal),
-            currentHash: this.activeBuffer.contentHash,
-            conflictReason: "external_conflict",
-            canForceOverwrite: false,
-          },
-          historyRecord: null,
-        };
-      }
-
-      const isCaseOnlyLeafRename = isCaseOnlyLeafRenamePath(proposal.path, targetPath);
-      const destInspection = this.workspace.inspectCreateTarget(targetPath);
-      if (destInspection.status === "ancestor_not_directory") {
-        return {
-          result: {
-            status: "conflict",
-            proposal: toProposalSnapshot(proposal),
-            currentHash: null,
-            conflictReason: "type_mismatch",
-            canForceOverwrite: false,
-          },
-          historyRecord: null,
-        };
-      }
-      if (
-        (destInspection.status === "exists_file" || destInspection.status === "exists_directory") &&
-        !isCaseOnlyLeafRename
-      ) {
-        return {
-          result: {
-            status: "conflict",
-            proposal: toProposalSnapshot(proposal),
-            currentHash: null,
-            conflictReason: "already_exists",
-            canForceOverwrite: false,
-          },
-          historyRecord: null,
-        };
-      }
-
-      const moved = this.workspace.moveEntry(proposal.path, targetPath, entryKind);
-      this.removeProposal(proposal);
-
-      if (moved.changed) {
-        if (entryKind === "file") {
-          this.migrateFilePath(
-            moved.oldPath,
-            currentEntry.canonicalPath,
-            moved.newPath,
-            moved.canonicalPath,
-          );
-        } else {
-          this.migrateFolderPrefix(moved.oldPath, moved.newPath);
-        }
-      }
-
-      return {
-        result: {
-          status: "accepted",
-          id: proposal.id,
-          kind: "move",
-          path: moved.oldPath,
-          targetPath: moved.newPath,
-          entryKind,
-          openFile: activeAffected && this.activeBuffer ? toSnapshot(this.activeBuffer) : null,
-        },
-        historyRecord: this.buildHistoryRecord(proposal, {
-          pathOverride: moved.newPath,
-          previousPath: moved.oldPath,
-          beforeContent: null,
-          afterContent: null,
-          resultHash: null,
-          addedLines: 0,
-          removedLines: 0,
-          forceOverwritten: false,
-        }),
-      };
-    }
-
-    if (proposal.kind === "create_folder") {
-      const inspection = this.workspace.inspectCreateTarget(proposal.path);
-      if (inspection.status === "exists_file" || inspection.status === "ancestor_not_directory") {
-        return {
-          result: {
-            status: "conflict",
-            proposal: toProposalSnapshot(proposal),
-            currentHash: null,
-            conflictReason: "type_mismatch",
-            canForceOverwrite: false,
-          },
-          historyRecord: null,
-        };
-      }
-      if (inspection.status === "available") {
-        this.workspace.createFolder(proposal.path);
-      }
-      // If `exists_directory`, treat as an idempotent accept.
-      this.removeProposal(proposal);
-      return {
-        result: {
-          status: "accepted",
-          id: proposal.id,
-          kind: proposal.kind,
-          path: proposal.path,
-          openFile: null,
-        },
-        historyRecord: this.buildHistoryRecord(proposal, {
-          beforeContent: null,
-          afterContent: null,
-          resultHash: null,
-          addedLines: 0,
-          removedLines: 0,
-          forceOverwritten: false,
-        }),
-      };
-    }
-
-    if (proposal.kind === "create_file") {
-      const inspection = this.workspace.inspectCreateTarget(proposal.path);
-      if (
-        inspection.status === "exists_directory" ||
-        inspection.status === "ancestor_not_directory"
-      ) {
-        return {
-          result: {
-            status: "conflict",
-            proposal: toProposalSnapshot(proposal),
-            currentHash: null,
-            conflictReason: "type_mismatch",
-            canForceOverwrite: false,
-          },
-          historyRecord: null,
-        };
-      }
-
-      const isActive = this.matchesProposalActive(proposal);
-      const existsOnDisk = inspection.status === "exists_file";
-      const beforeContent = isActive
-        ? this.activeBuffer!.content
-        : existsOnDisk
-          ? this.readDiskContentOrNull(proposal.path)
-          : null;
-      if ((existsOnDisk || isActive) && !force) {
-        const currentHash = beforeContent !== null ? hashContent(beforeContent) : null;
-        return {
-          result: {
-            status: "conflict",
-            proposal: toProposalSnapshot(proposal),
-            currentHash,
-            conflictReason: "already_exists",
-            canForceOverwrite: true,
-          },
-          historyRecord: null,
-        };
-      }
-
-      const forceOverwritten = force && (existsOnDisk || isActive);
-      const afterContent = proposal.proposedContent;
-      const resultHash = hashContent(afterContent);
-      const counts = countLineDiffChanges(
-        forceOverwritten ? computeLineDiff(beforeContent ?? "", afterContent) : proposal.diffLines,
-      );
-
-      this.workspace.saveFile(proposal.path, afterContent);
-
-      const openFile = isActive ? this.applySavedActiveBuffer(afterContent, resultHash) : null;
-
-      this.removeProposal(proposal);
-      return {
-        result: {
-          status: "accepted",
-          id: proposal.id,
-          kind: proposal.kind,
-          path: proposal.path,
-          openFile,
-        },
-        historyRecord: this.buildHistoryRecord(proposal, {
-          beforeContent,
-          afterContent,
-          resultHash,
-          addedLines: counts.added,
-          removedLines: counts.removed,
-          forceOverwritten,
-        }),
-      };
-    }
-
-    const isActive = this.matchesProposalActive(proposal);
-    const beforeContent = isActive
-      ? this.activeBuffer!.content
-      : this.readDiskContentOrNull(proposal.path);
-    const currentHash = beforeContent !== null ? hashContent(beforeContent) : null;
-
-    if (!force && currentHash !== proposal.baseHash) {
-      return {
-        result: {
-          status: "conflict",
-          proposal: toProposalSnapshot(proposal),
-          currentHash,
-          conflictReason: "hash_mismatch",
-          canForceOverwrite: true,
-        },
-        historyRecord: null,
-      };
-    }
-
-    const forceOverwritten = force && currentHash !== proposal.baseHash;
-    const afterContent = proposal.proposedContent;
-    const resultHash = hashContent(afterContent);
-    const counts = countLineDiffChanges(
-      forceOverwritten ? computeLineDiff(beforeContent ?? "", afterContent) : proposal.diffLines,
-    );
-
-    this.workspace.saveFile(proposal.path, afterContent);
-
-    const openFile = isActive ? this.applySavedActiveBuffer(afterContent, resultHash) : null;
-
-    this.removeProposal(proposal);
-
-    return {
-      result: {
-        status: "accepted",
-        id: proposal.id,
-        kind: proposal.kind,
-        path: proposal.path,
-        openFile,
-      },
-      historyRecord: this.buildHistoryRecord(proposal, {
-        beforeContent,
-        afterContent,
-        resultHash,
-        addedLines: counts.added,
-        removedLines: counts.removed,
-        forceOverwritten,
-      }),
-    };
-  }
-
-  /**
-   * Rejects and removes a pending proposal by `id` without touching disk or
-   * the active open file buffer.
-   */
-  rejectProposal(id: string): PendingChange {
-    const proposal = this.pendingProposals.get(id);
-    if (!proposal) {
-      throw WorkspaceError.proposalNotFound(id);
-    }
-
-    this.removeProposal(proposal);
-    return toProposalSnapshot(proposal);
-  }
-
-  /**
-   * Attempts to accept every non-destructive pending proposal with `force: false`,
-   * applying clean proposals, leaving conflicted ones intact, and skipping `delete`
-   * proposals so destructive actions always require explicit individual confirmation.
-   */
-  acceptAllProposals(): AcceptAllProposalsResult {
-    return this.acceptAllProposalsWithRecords().result;
-  }
-
-  /**
-   * Attempts to accept every pending proposal with `force: false`, returning both
-   * the public `AcceptAllProposalsResult` and `ProposalHistoryRecord` entries tagged
-   * with a shared `batchId` when multiple proposals are accepted together.
-   */
-  acceptAllProposalsWithRecords(): AcceptAllProposalsWithRecordsResult {
-    const accepted: AcceptedProposalResult[] = [];
-    const conflicted: ConflictedProposalResult[] = [];
-    const skippedDeletes: PendingChange[] = [];
-    const records: ProposalHistoryRecord[] = [];
-
-    for (const id of Array.from(this.pendingProposals.keys())) {
-      const proposal = this.pendingProposals.get(id);
-      if (!proposal) {
-        continue;
-      }
-      if (proposal.kind === "delete") {
-        skippedDeletes.push(toProposalSnapshot(proposal));
-        continue;
-      }
-      const { result, historyRecord } = this.acceptProposalWithRecord(id, { force: false });
-      if (result.status === "accepted") {
-        accepted.push(result);
-        if (historyRecord) {
-          records.push(historyRecord);
-        }
-      } else {
-        conflicted.push(result);
-      }
-    }
-
-    let historyRecords: ProposalHistoryRecord[] = records;
-    if (records.length > 1) {
-      const batchId = randomUUID();
-      historyRecords = records.map((record) => ({ ...record, batchId }));
-    }
-
-    return {
-      result: {
-        accepted,
-        conflicted,
-        ...(skippedDeletes.length > 0 ? { skippedDeletes } : {}),
-      },
-      historyRecords,
-    };
   }
 
   /**
@@ -2347,7 +1597,7 @@ export class WorkspaceState {
     oldCanonicalPath: string,
     newPath: string,
     newCanonicalPath: string,
-  ): PendingChange | null {
+  ): void {
     if (
       this.activeBuffer &&
       (this.activeBuffer.path === oldPath || this.activeBuffer.canonicalPath === oldCanonicalPath)
@@ -2355,32 +1605,9 @@ export class WorkspaceState {
       this.activeBuffer.path = newPath;
       this.activeBuffer.canonicalPath = newCanonicalPath;
     }
-
-    const existingId = this.proposalIdByCanonicalPath.get(oldCanonicalPath);
-    const existingProposal =
-      (existingId !== undefined ? this.pendingProposals.get(existingId) : undefined) ??
-      Array.from(this.pendingProposals.values()).find((p) => p.path === oldPath);
-
-    if (!existingProposal) {
-      return null;
-    }
-
-    if (
-      this.proposalIdByCanonicalPath.get(existingProposal.canonicalPath) === existingProposal.id
-    ) {
-      this.proposalIdByCanonicalPath.delete(existingProposal.canonicalPath);
-    }
-    const updatedProposal: InternalProposal = {
-      ...existingProposal,
-      path: newPath,
-      canonicalPath: newCanonicalPath,
-    };
-    this.pendingProposals.set(updatedProposal.id, updatedProposal);
-    this.proposalIdByCanonicalPath.set(newCanonicalPath, updatedProposal.id);
-    return toProposalSnapshot(updatedProposal);
   }
 
-  private migrateFolderPrefix(oldPath: string, newPath: string): PendingChange[] {
+  private migrateFolderPrefix(oldPath: string, newPath: string): void {
     const oldPrefix = `${oldPath}/`;
 
     if (this.activeBuffer && this.activeBuffer.path.startsWith(oldPrefix)) {
@@ -2391,31 +1618,6 @@ export class WorkspaceState {
         nextActivePath,
       );
     }
-
-    const migratedProposals: PendingChange[] = [];
-    for (const proposal of Array.from(this.pendingProposals.values())) {
-      if (proposal.path !== oldPath && !proposal.path.startsWith(oldPrefix)) {
-        continue;
-      }
-      if (this.proposalIdByCanonicalPath.get(proposal.canonicalPath) === proposal.id) {
-        this.proposalIdByCanonicalPath.delete(proposal.canonicalPath);
-      }
-      const nextPath =
-        proposal.path === oldPath
-          ? newPath
-          : `${newPath}${proposal.path.slice(oldPath.length)}`;
-      const nextCanonicalPath = sandbox.resolveForWrite(this.workspace.root, nextPath);
-      const updatedProposal: InternalProposal = {
-        ...proposal,
-        path: nextPath,
-        canonicalPath: nextCanonicalPath,
-      };
-      this.pendingProposals.set(updatedProposal.id, updatedProposal);
-      this.proposalIdByCanonicalPath.set(nextCanonicalPath, updatedProposal.id);
-      migratedProposals.push(toProposalSnapshot(updatedProposal));
-    }
-
-    return migratedProposals;
   }
 
   private matchesDeleteScope(
@@ -2449,23 +1651,6 @@ export class WorkspaceState {
       return false;
     }
     return normalized === this.activeBuffer.path || resolved === this.activeBuffer.canonicalPath;
-  }
-
-  private matchesProposalActive(proposal: InternalProposal): boolean {
-    if (!this.activeBuffer) {
-      return false;
-    }
-    return (
-      proposal.path === this.activeBuffer.path ||
-      proposal.canonicalPath === this.activeBuffer.canonicalPath
-    );
-  }
-
-  private removeProposal(proposal: InternalProposal): void {
-    this.pendingProposals.delete(proposal.id);
-    if (this.proposalIdByCanonicalPath.get(proposal.canonicalPath) === proposal.id) {
-      this.proposalIdByCanonicalPath.delete(proposal.canonicalPath);
-    }
   }
 
   private applySavedActiveBuffer(
@@ -2505,37 +1690,37 @@ export class WorkspaceState {
     };
   }
 
-  private buildHistoryRecord(
-    proposal: InternalProposal,
-    details: {
-      readonly pathOverride?: string;
-      readonly entryKind?: DeleteEntryKind;
-      readonly previousPath?: string;
-      readonly baseHashOverride?: string | null;
-      readonly beforeContent: string | null;
-      readonly afterContent: string | null;
-      readonly resultHash: string | null;
-      readonly addedLines: number;
-      readonly removedLines: number;
-      readonly forceOverwritten: boolean;
-    },
-  ): ProposalHistoryRecord {
-    const entryKind = details.entryKind ?? proposal.entryKind;
+  private buildHistoryRecord(details: {
+    readonly kind: ProposalHistoryKind;
+    readonly path: string;
+    readonly entryKind?: DeleteEntryKind;
+    readonly previousPath?: string;
+    readonly origin?: Partial<ProposalOrigin>;
+    readonly reason: string;
+    readonly baseHash: string | null;
+    readonly resultHash: string | null;
+    readonly beforeContent: string | null;
+    readonly afterContent: string | null;
+    readonly addedLines: number;
+    readonly removedLines: number;
+  }): ProposalHistoryRecord {
+    const id = randomUUID();
+    const now = new Date().toISOString();
+    const { source, actor } = normalizeProposalOrigin(details.origin);
     return {
-      id: randomUUID(),
-      proposalId: proposal.id,
-      kind: proposal.kind,
-      path: details.pathOverride ?? proposal.path,
-      ...(entryKind !== undefined ? { entryKind } : {}),
+      id,
+      proposalId: id,
+      kind: details.kind,
+      path: details.path,
+      ...(details.entryKind !== undefined ? { entryKind: details.entryKind } : {}),
       ...(details.previousPath !== undefined ? { previousPath: details.previousPath } : {}),
-      source: proposal.source,
-      actor: cloneActor(proposal.actor),
-      reason: proposal.reason,
-      proposedAt: proposal.createdAt,
-      acceptedAt: new Date().toISOString(),
-      forceOverwritten: details.forceOverwritten,
-      baseHash:
-        details.baseHashOverride !== undefined ? details.baseHashOverride : proposal.baseHash,
+      source,
+      actor: cloneActor(actor),
+      reason: details.reason,
+      proposedAt: now,
+      acceptedAt: now,
+      forceOverwritten: false,
+      baseHash: details.baseHash,
       resultHash: details.resultHash,
       addedLines: details.addedLines,
       removedLines: details.removedLines,
