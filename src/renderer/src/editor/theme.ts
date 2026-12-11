@@ -19,14 +19,14 @@ const sharedBaseStyles = {
     caretColor: "var(--color-accent)",
     minHeight: "360px",
   },
-  ".cm-cursor, .cm-dropCursor": {
-    borderLeftColor: "var(--color-accent)",
-    borderLeftWidth: "2px",
+  ".cm-content ::selection, .cm-content *::selection": {
+    backgroundColor: "var(--color-accent)",
+    color: "var(--color-accent-ink)",
   },
-  "&.cm-focused > .cm-scroller > .cm-selectionLayer .cm-selectionBackground, .cm-selectionBackground, .cm-content ::selection":
-    {
-      backgroundColor: "var(--color-accent-selection)",
-    },
+  "&:not(.cm-focused) .cm-content ::selection, &:not(.cm-focused) .cm-content *::selection": {
+    backgroundColor: "var(--color-accent-selection)",
+    color: "inherit",
+  },
   ".cm-activeLine, .cm-activeLineGutter": {
     backgroundColor: "transparent",
   },
@@ -156,6 +156,10 @@ const livePreviewThemeSpec = {
     border: "1px solid var(--color-border-subtle)",
     borderRadius: "5px",
     padding: "2px 6px",
+  },
+  ".cm-lp-inline-code::selection, .cm-lp-inline-code *::selection": {
+    backgroundColor: "var(--color-accent)",
+    color: "var(--color-accent-ink)",
   },
   ".cm-lp-link": {
     color: "var(--color-accent)",

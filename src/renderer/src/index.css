@@ -241,6 +241,11 @@
     -moz-osx-font-smoothing: grayscale;
   }
 
+  ::selection {
+    background-color: var(--accent);
+    color: var(--accent-ink);
+  }
+
   * {
     scrollbar-width: thin;
     scrollbar-color: var(--border-control) transparent;
