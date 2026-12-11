@@ -19,14 +19,14 @@ const sharedBaseStyles = {
     caretColor: "var(--color-accent)",
     minHeight: "360px",
   },
-  ".cm-cursor, .cm-dropCursor": {
-    borderLeftColor: "var(--color-accent)",
-    borderLeftWidth: "2px",
+  ".cm-content ::selection, .cm-content *::selection": {
+    backgroundColor: "var(--color-accent)",
+    color: "var(--color-accent-ink)",
   },
-  "&.cm-focused > .cm-scroller > .cm-selectionLayer .cm-selectionBackground, .cm-selectionBackground, .cm-content ::selection":
-    {
-      backgroundColor: "var(--color-accent-selection)",
-    },
+  "&:not(.cm-focused) .cm-content ::selection, &:not(.cm-focused) .cm-content *::selection": {
+    backgroundColor: "var(--color-accent-selection)",
+    color: "inherit",
+  },
   ".cm-activeLine, .cm-activeLineGutter": {
     backgroundColor: "transparent",
   },
@@ -88,25 +88,28 @@ const livePreviewThemeSpec = {
     letterSpacing: "-0.015em",
   },
   ".cm-lp-h1": {
-    fontSize: "34px",
-    fontWeight: "700",
-    lineHeight: "41px",
-    letterSpacing: "-0.025em",
-    paddingTop: "4px",
-    paddingBottom: "8px",
+    fontSize: "1.65rem",
+    fontWeight: "650",
+    lineHeight: "1.3",
+    letterSpacing: "-0.02em",
+    paddingTop: "16px",
+    paddingBottom: "6px",
+  },
+  ".cm-lp-h1:first-child": {
+    paddingTop: "2px",
   },
   ".cm-lp-h2": {
-    fontSize: "22px",
+    fontSize: "1.3rem",
     fontWeight: "600",
-    lineHeight: "29px",
+    lineHeight: "1.35",
     letterSpacing: "-0.015em",
     paddingTop: "14px",
     paddingBottom: "4px",
   },
   ".cm-lp-h3": {
-    fontSize: "18px",
+    fontSize: "1.1rem",
     fontWeight: "600",
-    lineHeight: "25px",
+    lineHeight: "1.4",
     letterSpacing: "-0.01em",
     paddingTop: "10px",
     paddingBottom: "2px",
@@ -153,6 +156,10 @@ const livePreviewThemeSpec = {
     border: "1px solid var(--color-border-subtle)",
     borderRadius: "5px",
     padding: "2px 6px",
+  },
+  ".cm-lp-inline-code::selection, .cm-lp-inline-code *::selection": {
+    backgroundColor: "var(--color-accent)",
+    color: "var(--color-accent-ink)",
   },
   ".cm-lp-link": {
     color: "var(--color-accent)",
@@ -341,7 +348,8 @@ export function getLivePreviewEditorTheme(isDark: boolean): Extension {
 
 export const saphrenHighlightStyle = HighlightStyle.define([
   /* Markdown tokens */
-  { tag: tags.heading, color: "var(--color-text-primary)", fontWeight: "700" },
+  { tag: tags.heading1, color: "var(--color-text-primary)", fontWeight: "650" },
+  { tag: tags.heading, color: "var(--color-text-primary)", fontWeight: "600" },
   { tag: tags.strong, color: "var(--color-text-primary)", fontWeight: "600" },
   { tag: tags.emphasis, fontStyle: "italic" },
   { tag: tags.strikethrough, textDecoration: "line-through", color: "var(--color-text-muted)" },

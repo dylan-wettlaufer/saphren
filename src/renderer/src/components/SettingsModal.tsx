@@ -125,13 +125,14 @@ export function SettingsModal({
               type="button"
               onClick={onClose}
               aria-label="Close settings modal"
-              className="flex size-7 shrink-0 items-center justify-center rounded-md text-text-muted transition-colors duration-150 hover:bg-surface-sidebar-hover hover:text-text-primary sm:hidden"
+              title="Close (Esc)"
+              className="flex size-8 shrink-0 items-center justify-center rounded-md text-text-muted transition-colors duration-150 hover:bg-surface-sidebar-hover hover:text-text-primary sm:hidden"
             >
-              <svg width="12" height="12" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+              <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
                 <path
-                  d="M4 4l8 8M12 4l-8 8"
+                  d="M3.5 3.5l9 9M12.5 3.5l-9 9"
                   stroke="currentColor"
-                  strokeWidth="1.5"
+                  strokeWidth="1.7"
                   strokeLinecap="round"
                 />
               </svg>
@@ -185,18 +186,19 @@ export function SettingsModal({
 
         {/* Right main Settings panel */}
         <div className="flex min-h-0 min-w-0 flex-1 flex-col bg-surface-elevated">
-          <div className="hidden shrink-0 justify-end px-4 pt-3 pb-0 sm:flex">
+          <div className="hidden shrink-0 justify-end px-3.5 pt-3 pb-0 sm:flex">
             <button
               type="button"
               onClick={onClose}
               aria-label="Close settings modal"
-              className="flex size-7 shrink-0 items-center justify-center rounded-md text-text-muted transition-colors duration-150 hover:bg-surface-hover hover:text-text-primary"
+              title="Close (Esc)"
+              className="flex size-8 shrink-0 items-center justify-center rounded-md text-text-muted transition-colors duration-150 hover:bg-surface-hover hover:text-text-primary"
             >
-              <svg width="12" height="12" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+              <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
                 <path
-                  d="M4 4l8 8M12 4l-8 8"
+                  d="M3.5 3.5l9 9M12.5 3.5l-9 9"
                   stroke="currentColor"
-                  strokeWidth="1.5"
+                  strokeWidth="1.7"
                   strokeLinecap="round"
                 />
               </svg>
@@ -207,7 +209,7 @@ export function SettingsModal({
             id={`settings-panel-${activeTab}`}
             role="tabpanel"
             aria-labelledby={`settings-tab-${activeTab}`}
-            className="min-h-0 min-w-0 flex-1 overflow-y-auto px-6 pt-2 pb-4"
+            className="min-h-0 min-w-0 flex-1 overflow-y-auto px-6 pt-1 pb-6"
           >
             {activeTab === "appearance" && (
               <AppearanceSettingsTab
@@ -234,25 +236,13 @@ export function SettingsModal({
             )}
           </div>
 
-          {/* Footer */}
-          <div
-            className={`flex shrink-0 items-center gap-3 px-6 pt-2 pb-4 ${
-              copyError ? "justify-between" : "justify-end"
-            }`}
-          >
-            {copyError && (
+          {copyError && (
+            <div className="flex shrink-0 items-center border-t border-border-subtle px-6 py-3">
               <span role="alert" className="text-xs/4 text-danger-text">
                 {copyError}
               </span>
-            )}
-            <button
-              type="button"
-              onClick={onClose}
-              className="h-8.5 rounded-[7px] bg-text-primary px-4 text-[13px]/4 font-medium text-surface transition-opacity duration-150 hover:opacity-90"
-            >
-              Done
-            </button>
-          </div>
+            </div>
+          )}
         </div>
       </div>
     </div>

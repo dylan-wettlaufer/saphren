@@ -184,7 +184,7 @@ export function InlineFileTitle({
           placeholder="Untitled"
           className={
             isLivePreview
-              ? "min-w-0 grow bg-transparent font-sans text-[34px]/[41px] font-bold tracking-[-0.025em] text-text-primary placeholder:text-text-muted focus:outline-none disabled:cursor-not-allowed disabled:opacity-60"
+              ? "min-w-0 grow bg-transparent font-sans text-[2.25rem]/[1.2] font-bold tracking-[-0.025em] text-text-primary placeholder:text-text-muted focus:outline-none disabled:cursor-not-allowed disabled:opacity-60"
               : "min-w-0 grow bg-transparent font-mono text-[15px]/6 font-medium text-text-primary placeholder:text-text-muted focus:outline-none disabled:cursor-not-allowed disabled:opacity-60"
           }
         />

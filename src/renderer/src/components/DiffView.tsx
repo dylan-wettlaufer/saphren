@@ -4,6 +4,7 @@ import type { DiffLine } from "@shared/ipc";
 interface DiffViewProps {
   diffLines: readonly DiffLine[];
   isNewFile?: boolean;
+  embedded?: boolean;
 }
 
 interface NumberedDiffRow {
@@ -13,7 +14,7 @@ interface NumberedDiffRow {
   readonly value: string;
 }
 
-export function DiffView({ diffLines, isNewFile = false }: DiffViewProps) {
+export function DiffView({ diffLines, isNewFile = false, embedded = false }: DiffViewProps) {
   const { rows, hasChanges } = useMemo(() => {
     let oldLine = 0;
     let newLine = 0;
@@ -43,9 +44,19 @@ export function DiffView({ diffLines, isNewFile = false }: DiffViewProps) {
   return (
     <div
       aria-label="Inline diff view"
-      className="min-h-0 grow overflow-y-auto bg-surface px-4 pt-8 pb-16 sm:px-12 sm:pt-10"
+      className={
+        embedded
+          ? "min-h-0 grow overflow-y-auto bg-surface px-4 py-5 sm:px-6"
+          : "min-h-0 grow overflow-y-auto bg-surface px-4 pt-8 pb-16 sm:px-12 sm:pt-10"
+      }
     >
-      <div className="mx-auto flex w-full max-w-[784px] flex-col font-mono">
+      <div
+        className={
+          embedded
+            ? "flex w-full flex-col font-mono"
+            : "mx-auto flex w-full max-w-[784px] flex-col font-mono"
+        }
+      >
         {!hasChanges && (
           <div className="mb-4 rounded-[5px] border border-border bg-surface-elevated px-3 py-2 font-sans text-xs/5 text-text-muted">
             {isNewFile

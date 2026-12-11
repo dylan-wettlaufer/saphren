@@ -55,7 +55,7 @@ function ThemePreview({ variant }: { readonly variant: ThemeSource }) {
           </div>
           <div className="mt-auto flex items-center gap-1.5">
             <span className="h-2.5 w-8 rounded bg-[#f2f2f4] ring-1 ring-black/[0.06]" />
-            <span className="size-1.5 rounded-full bg-[#387bf9]" />
+            <span className="size-1.5 rounded-full bg-[#1387e5]" />
           </div>
         </div>
       </div>
@@ -87,7 +87,7 @@ function ThemePreview({ variant }: { readonly variant: ThemeSource }) {
           </div>
           <div className="mt-auto flex items-center gap-1.5">
             <span className="h-2.5 w-8 rounded bg-[#1d1d21] ring-1 ring-white/[0.06]" />
-            <span className="size-1.5 rounded-full bg-[#38bdf8]" />
+            <span className="size-1.5 rounded-full bg-[#1387e5]" />
           </div>
         </div>
       </div>
@@ -111,7 +111,7 @@ function ThemePreview({ variant }: { readonly variant: ThemeSource }) {
           <div className="h-1.5 w-full rounded-full bg-[#111112]/25" />
           <div className="h-1.5 w-4/5 rounded-full bg-[#111112]/18" />
         </div>
-        <span className="mt-auto size-1.5 rounded-full bg-[#387bf9]" />
+        <span className="mt-auto size-1.5 rounded-full bg-[#1387e5]" />
       </div>
       {/* Right half: Dark */}
       <div className="flex w-1/2 flex-col gap-2 bg-[#101012] p-2.5">
@@ -121,7 +121,7 @@ function ThemePreview({ variant }: { readonly variant: ThemeSource }) {
           <div className="h-1.5 w-full rounded-full bg-[#f3f3f5]/25" />
           <div className="h-1.5 w-4/5 rounded-full bg-[#f3f3f5]/18" />
         </div>
-        <span className="mt-auto size-1.5 rounded-full bg-[#38bdf8]" />
+        <span className="mt-auto size-1.5 rounded-full bg-[#1387e5]" />
       </div>
     </div>
   );

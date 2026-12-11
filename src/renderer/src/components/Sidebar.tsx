@@ -21,6 +21,7 @@ import {
   FolderClosedSvg,
   FolderOpenSvg,
   FolderPlusSvg,
+  PlusSvg,
   SettingsGearSvg,
   SidebarToggleSvg,
 } from "./Icons";
@@ -819,7 +820,7 @@ export function Sidebar({
 
   return (
     <aside className="relative flex h-full w-(--sidebar-width) shrink-0 flex-col border-r border-border-subtle bg-surface-sidebar px-2.5 pb-3 select-none max-sm:absolute max-sm:inset-y-0 max-sm:left-0 max-sm:z-20 max-sm:max-w-[calc(100vw-2rem)] max-sm:shadow-xl">
-      {/* Top window controls row: traffic-light clearance left, new-folder & sidebar toggle right */}
+      {/* Top window controls row: traffic-light clearance left, new-note, new-folder & sidebar toggle right */}
       <div
         className={`titlebar-drag flex h-10 shrink-0 items-center justify-end gap-1 pr-0.5 ${
           isMac ? "pl-[72px]" : "pl-1"
@@ -827,10 +828,23 @@ export function Sidebar({
       >
         <button
           type="button"
+          onClick={() => void handleCreateFileInDir(selectedFolderPath ?? undefined)}
+          title={
+            selectedFolderPath
+              ? `New note in ${selectedFolderPath} (${isMac ? "⌘N" : "Ctrl+N"})`
+              : `New note (${isMac ? "⌘N" : "Ctrl+N"})`
+          }
+          aria-label="New note"
+          className="titlebar-no-drag flex size-7 shrink-0 items-center justify-center rounded-[6px] text-text-muted transition-colors duration-150 hover:bg-surface-sidebar-hover hover:text-text-primary"
+        >
+          <PlusSvg size={16} strokeWidth={1.6} />
+        </button>
+        <button
+          type="button"
           onClick={() => void handleCreateFolderClick()}
           title={selectedFolderPath ? `New folder in ${selectedFolderPath}` : "New folder"}
           aria-label="New folder"
-          className="titlebar-no-drag flex size-7 shrink-0 items-center justify-center rounded-[6px] text-text-secondary transition-colors duration-150 hover:bg-surface-sidebar-hover hover:text-text-primary"
+          className="titlebar-no-drag flex size-7 shrink-0 items-center justify-center rounded-[6px] text-text-muted transition-colors duration-150 hover:bg-surface-sidebar-hover hover:text-text-primary"
         >
           <FolderPlusSvg size={16} strokeWidth={1.6} />
         </button>
@@ -839,7 +853,7 @@ export function Sidebar({
           onClick={onToggleSidebar}
           title="Collapse sidebar"
           aria-label="Collapse sidebar"
-          className="titlebar-no-drag flex size-7 shrink-0 items-center justify-center rounded-[6px] text-text-secondary transition-colors duration-150 hover:bg-surface-sidebar-hover hover:text-text-primary"
+          className="titlebar-no-drag flex size-7 shrink-0 items-center justify-center rounded-[6px] text-text-muted transition-colors duration-150 hover:bg-surface-sidebar-hover hover:text-text-primary"
         >
           <SidebarToggleSvg size={16} strokeWidth={1.6} />
         </button>
@@ -886,8 +900,8 @@ export function Sidebar({
           </div>
         ) : tree.length === 0 ? (
           <div className="px-2 py-6 text-xs/5 text-text-muted">
-            No notes yet. Click <span className="font-medium text-text-secondary">+</span> in the
-            header to create one.
+            No notes yet. Click <span className="font-medium text-text-secondary">+</span> above to
+            create one.
           </div>
         ) : (
           <>

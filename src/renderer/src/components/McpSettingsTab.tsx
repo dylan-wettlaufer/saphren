@@ -114,7 +114,7 @@ function StepBadge({
     <span
       className={
         state === "warning"
-          ? "flex size-5.5 shrink-0 items-center justify-center rounded-full bg-conflict text-xs font-medium text-accent-ink"
+          ? "flex size-5.5 shrink-0 items-center justify-center rounded-full bg-conflict text-xs font-medium text-conflict-ink"
           : "flex size-5.5 shrink-0 items-center justify-center rounded-full bg-text-secondary text-xs font-medium text-surface"
       }
     >

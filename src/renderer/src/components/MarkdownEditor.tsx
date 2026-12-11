@@ -4,7 +4,7 @@ import { markdown, markdownLanguage } from "@codemirror/lang-markdown";
 import { syntaxHighlighting } from "@codemirror/language";
 import { languages } from "@codemirror/language-data";
 import { Annotation, Compartment, EditorSelection, EditorState, type Extension } from "@codemirror/state";
-import { drawSelection, EditorView, keymap, lineNumbers } from "@codemirror/view";
+import { EditorView, keymap, lineNumbers } from "@codemirror/view";
 import { markdownEditingKeymap } from "../editor/commands";
 import { createLivePreviewExtension } from "../editor/live-preview";
 import {
@@ -93,7 +93,6 @@ export function MarkdownEditor({
   const baseExtensions = useMemo(
     () => [
       history(),
-      drawSelection(),
       markdown({ base: markdownLanguage, codeLanguages: languages }),
       syntaxHighlighting(saphrenHighlightStyle),
       EditorView.lineWrapping,
