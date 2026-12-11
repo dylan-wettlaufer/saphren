@@ -88,25 +88,28 @@ const livePreviewThemeSpec = {
     letterSpacing: "-0.015em",
   },
   ".cm-lp-h1": {
-    fontSize: "34px",
-    fontWeight: "700",
-    lineHeight: "41px",
-    letterSpacing: "-0.025em",
-    paddingTop: "4px",
-    paddingBottom: "8px",
+    fontSize: "1.65rem",
+    fontWeight: "650",
+    lineHeight: "1.3",
+    letterSpacing: "-0.02em",
+    paddingTop: "16px",
+    paddingBottom: "6px",
+  },
+  ".cm-lp-h1:first-child": {
+    paddingTop: "2px",
   },
   ".cm-lp-h2": {
-    fontSize: "22px",
+    fontSize: "1.3rem",
     fontWeight: "600",
-    lineHeight: "29px",
+    lineHeight: "1.35",
     letterSpacing: "-0.015em",
     paddingTop: "14px",
     paddingBottom: "4px",
   },
   ".cm-lp-h3": {
-    fontSize: "18px",
+    fontSize: "1.1rem",
     fontWeight: "600",
-    lineHeight: "25px",
+    lineHeight: "1.4",
     letterSpacing: "-0.01em",
     paddingTop: "10px",
     paddingBottom: "2px",
@@ -341,7 +344,8 @@ export function getLivePreviewEditorTheme(isDark: boolean): Extension {
 
 export const saphrenHighlightStyle = HighlightStyle.define([
   /* Markdown tokens */
-  { tag: tags.heading, color: "var(--color-text-primary)", fontWeight: "700" },
+  { tag: tags.heading1, color: "var(--color-text-primary)", fontWeight: "650" },
+  { tag: tags.heading, color: "var(--color-text-primary)", fontWeight: "600" },
   { tag: tags.strong, color: "var(--color-text-primary)", fontWeight: "600" },
   { tag: tags.emphasis, fontStyle: "italic" },
   { tag: tags.strikethrough, textDecoration: "line-through", color: "var(--color-text-muted)" },
