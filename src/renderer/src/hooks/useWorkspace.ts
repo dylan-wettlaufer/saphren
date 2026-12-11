@@ -8,6 +8,8 @@ import type {
   McpStatus,
   OpenFileBuffer,
   PendingChange,
+  ProposalHistoryEntry,
+  ProposalHistorySummary,
   WorkspaceListItem,
   WorkspaceSearchMatchRange,
   WorkspaceSnapshot,
@@ -176,6 +178,10 @@ export interface UseWorkspaceResult {
   selectedProposalId: string | null;
   reviewingProposal: PendingChange | null;
   activeProposal: PendingChange | null;
+  proposalHistory: readonly ProposalHistorySummary[];
+  selectedHistoryId: string | null;
+  selectedHistoryEntry: ProposalHistoryEntry | null;
+  historyLoading: boolean;
   lastAcceptedFolder: { readonly path: string; readonly seq: number } | null;
   proposalViewMode: ProposalViewMode;
   setProposalViewMode: (mode: ProposalViewMode) => void;
@@ -211,6 +217,9 @@ export interface UseWorkspaceResult {
   selectFile: (relPath: string, options?: { discardDirty?: boolean }) => Promise<void>;
   selectProposal: (proposalId: string) => Promise<void>;
   selectProposalOrFileByPath: (relPath: string) => Promise<void>;
+  selectHistoryEntry: (id: string) => Promise<void>;
+  closeHistoryEntry: () => void;
+  clearProposalHistory: () => Promise<void>;
   openFileAtMatch: (
     relPath: string,
     line: number,
@@ -262,6 +271,12 @@ export function useWorkspace(): UseWorkspaceResult {
   const revealSeqRef = useRef(0);
   const [proposals, setProposals] = useState<readonly PendingChange[]>([]);
   const [selectedProposalId, setSelectedProposalId] = useState<string | null>(null);
+  const [proposalHistory, setProposalHistory] = useState<readonly ProposalHistorySummary[]>([]);
+  const [selectedHistoryId, setSelectedHistoryId] = useState<string | null>(null);
+  const [selectedHistoryEntry, setSelectedHistoryEntry] = useState<ProposalHistoryEntry | null>(
+    null,
+  );
+  const [historyLoading, setHistoryLoading] = useState(false);
   const [lastAcceptedFolder, setLastAcceptedFolder] = useState<{
     readonly path: string;
     readonly seq: number;
@@ -305,6 +320,9 @@ export function useWorkspace(): UseWorkspaceResult {
   const selectedProposalIdRef = useRef<string | null>(null);
   selectedProposalIdRef.current = selectedProposalId;
   const selectedProposalPathRef = useRef<string | null>(null);
+  const selectedHistoryIdRef = useRef<string | null>(null);
+  selectedHistoryIdRef.current = selectedHistoryId;
+  const historyRequestSeqRef = useRef(0);
   const acceptedFolderSeqRef = useRef(0);
 
   // Monotonic sequence so out-of-order IPC responses from rapid typing never clobber newer text.
@@ -364,6 +382,14 @@ export function useWorkspace(): UseWorkspaceResult {
     return saveError.message;
   }, [openFile, saveError]);
 
+  const clearSelectedHistory = useCallback(() => {
+    historyRequestSeqRef.current += 1;
+    selectedHistoryIdRef.current = null;
+    setSelectedHistoryId(null);
+    setSelectedHistoryEntry(null);
+    setHistoryLoading(false);
+  }, []);
+
   const applyWorkspaceSnapshot = useCallback(
     (snapshot: WorkspaceSnapshot | null, initialOpenFile: OpenFileBuffer | null = null) => {
       bufferSyncSeqRef.current += 1;
@@ -401,13 +427,15 @@ export function useWorkspace(): UseWorkspaceResult {
       setDeleteConfirmGuard(null);
       setSelectedProposalId(null);
       selectedProposalPathRef.current = null;
+      clearSelectedHistory();
       setLastAcceptedFolder(null);
       setProposalViewMode("diff");
       if (!snapshot) {
         setProposals([]);
+        setProposalHistory([]);
       }
     },
-    [],
+    [clearSelectedHistory],
   );
 
   useEffect(() => {
@@ -451,9 +479,13 @@ export function useWorkspace(): UseWorkspaceResult {
           setWorkspaceNotice(result.notice);
         }
         if (result.workspace) {
-          const currentProposals = await api.proposals.list();
+          const [currentProposals, currentHistory] = await Promise.all([
+            api.proposals.list(),
+            api.history.list(),
+          ]);
           if (!cancelled) {
             setProposals(currentProposals);
+            setProposalHistory(currentHistory);
           }
         }
       })
@@ -608,6 +640,14 @@ export function useWorkspace(): UseWorkspaceResult {
       }
     });
 
+    const unsubProposalHistory = api.onProposalHistoryUpdated((nextEntries) => {
+      setProposalHistory(nextEntries);
+      const currentSelectedId = selectedHistoryIdRef.current;
+      if (currentSelectedId && !nextEntries.some((entry) => entry.id === currentSelectedId)) {
+        clearSelectedHistory();
+      }
+    });
+
     const unsubMcp = api.onMcpStatusChanged((status) => {
       setMcpStatus(status);
     });
@@ -621,9 +661,10 @@ export function useWorkspace(): UseWorkspaceResult {
       unsubReloaded();
       unsubExternalConflict();
       unsubProposals();
+      unsubProposalHistory();
       unsubMcp();
     };
-  }, [applyWorkspaceSnapshot]);
+  }, [applyWorkspaceSnapshot, clearSelectedHistory]);
 
   const saveFile = useCallback(async (options?: { force?: boolean }): Promise<boolean> => {
     if (inFlightRenamePromiseRef.current) {
@@ -712,8 +753,12 @@ export function useWorkspace(): UseWorkspaceResult {
       try {
         const snapshot = await window.saphren.workspace.switch(id);
         applyWorkspaceSnapshot(snapshot, snapshot.openFile ?? null);
-        const currentProposals = await window.saphren.proposals.list();
+        const [currentProposals, currentHistory] = await Promise.all([
+          window.saphren.proposals.list(),
+          window.saphren.history.list(),
+        ]);
         setProposals(currentProposals);
+        setProposalHistory(currentHistory);
       } catch (err) {
         setErrorMessage(getErrorMessage(err));
       }
@@ -728,8 +773,12 @@ export function useWorkspace(): UseWorkspaceResult {
       try {
         const snapshot = await window.saphren.workspace.openFolderPath(folderPath);
         applyWorkspaceSnapshot(snapshot, snapshot.openFile ?? null);
-        const currentProposals = await window.saphren.proposals.list();
+        const [currentProposals, currentHistory] = await Promise.all([
+          window.saphren.proposals.list(),
+          window.saphren.history.list(),
+        ]);
         setProposals(currentProposals);
+        setProposalHistory(currentHistory);
       } catch (err) {
         setErrorMessage(getErrorMessage(err));
       }
@@ -744,8 +793,12 @@ export function useWorkspace(): UseWorkspaceResult {
       try {
         const snapshot = await window.saphren.workspace.create({ name, parentDir });
         applyWorkspaceSnapshot(snapshot);
-        const currentProposals = await window.saphren.proposals.list();
+        const [currentProposals, currentHistory] = await Promise.all([
+          window.saphren.proposals.list(),
+          window.saphren.history.list(),
+        ]);
         setProposals(currentProposals);
+        setProposalHistory(currentHistory);
         return { ok: true };
       } catch (err) {
         return { ok: false, error: getErrorMessage(err) };
@@ -765,8 +818,12 @@ export function useWorkspace(): UseWorkspaceResult {
         if (result.wasActive) {
           applyWorkspaceSnapshot(result.activeWorkspace, result.activeWorkspace?.openFile ?? null);
           if (result.activeWorkspace) {
-            const currentProposals = await window.saphren.proposals.list();
+            const [currentProposals, currentHistory] = await Promise.all([
+              window.saphren.proposals.list(),
+              window.saphren.history.list(),
+            ]);
             setProposals(currentProposals);
+            setProposalHistory(currentHistory);
           }
         }
         if (result.notice) {
@@ -928,6 +985,7 @@ export function useWorkspace(): UseWorkspaceResult {
       }
       const current = openFileRef.current;
       if (current && current.path === targetPath) {
+        clearSelectedHistory();
         selectedProposalIdRef.current = null;
         selectedProposalPathRef.current = null;
         setSelectedProposalId(null);
@@ -965,6 +1023,7 @@ export function useWorkspace(): UseWorkspaceResult {
           targetPath,
           options?.discardDirty ? { discardDirty: true } : undefined,
         );
+        clearSelectedHistory();
         selectedProposalIdRef.current = null;
         selectedProposalPathRef.current = null;
         setSelectedProposalId(null);
@@ -1002,7 +1061,7 @@ export function useWorkspace(): UseWorkspaceResult {
         setErrorMessage(getErrorMessage(err));
       }
     },
-    [flushBeforeTransition],
+    [flushBeforeTransition, clearSelectedHistory],
   );
 
   const selectFile = useCallback(
@@ -1054,6 +1113,7 @@ export function useWorkspace(): UseWorkspaceResult {
         });
         openFileRef.current = result.buffer;
         filesRef.current = result.files;
+        clearSelectedHistory();
         selectedProposalIdRef.current = null;
         selectedProposalPathRef.current = null;
         setSelectedProposalId(null);
@@ -1086,7 +1146,7 @@ export function useWorkspace(): UseWorkspaceResult {
         return null;
       }
     },
-    [flushBeforeTransition],
+    [flushBeforeTransition, clearSelectedHistory],
   );
 
   const createFolder = useCallback(async (parentDir?: string): Promise<string | null> => {
@@ -1860,13 +1920,55 @@ export function useWorkspace(): UseWorkspaceResult {
         return;
       }
       setErrorMessage(null);
+      clearSelectedHistory();
       selectedProposalIdRef.current = target.id;
       selectedProposalPathRef.current = target.path;
       setSelectedProposalId(target.id);
       setProposalViewMode("diff");
     },
-    [selectFile],
+    [selectFile, clearSelectedHistory],
   );
+
+  const selectHistoryEntry = useCallback(async (id: string) => {
+    const seq = ++historyRequestSeqRef.current;
+    selectedHistoryIdRef.current = id;
+    setSelectedHistoryId(id);
+    setHistoryLoading(true);
+    setErrorMessage(null);
+    try {
+      const entry = await window.saphren.history.get(id);
+      if (seq !== historyRequestSeqRef.current) {
+        return;
+      }
+      if (!entry) {
+        selectedHistoryIdRef.current = null;
+        setSelectedHistoryId(null);
+        setSelectedHistoryEntry(null);
+        return;
+      }
+      setSelectedHistoryEntry(entry);
+    } catch (err) {
+      if (seq !== historyRequestSeqRef.current) {
+        return;
+      }
+      setErrorMessage(getErrorMessage(err));
+    } finally {
+      if (seq === historyRequestSeqRef.current) {
+        setHistoryLoading(false);
+      }
+    }
+  }, []);
+
+  const clearProposalHistory = useCallback(async () => {
+    setErrorMessage(null);
+    try {
+      await window.saphren.history.clear();
+      setProposalHistory([]);
+      clearSelectedHistory();
+    } catch (err) {
+      setErrorMessage(getErrorMessage(err));
+    }
+  }, [clearSelectedHistory]);
 
   const selectProposalOrFileByPath = useCallback(
     async (relPath: string) => {
@@ -2230,11 +2332,12 @@ export function useWorkspace(): UseWorkspaceResult {
       return;
     }
     if (nextProposal.path === currentPath && !selectedId) {
+      clearSelectedHistory();
       setProposalViewMode("diff");
       return;
     }
     await selectFile(nextProposal.path);
-  }, [selectFile, selectProposal]);
+  }, [selectFile, selectProposal, clearSelectedHistory]);
 
   const refreshMcpAgents = useCallback(async () => {
     setMcpAgentsLoading(true);
@@ -2373,6 +2476,10 @@ export function useWorkspace(): UseWorkspaceResult {
     selectedProposalId,
     reviewingProposal,
     activeProposal,
+    proposalHistory,
+    selectedHistoryId,
+    selectedHistoryEntry,
+    historyLoading,
     lastAcceptedFolder,
     proposalViewMode,
     setProposalViewMode,
@@ -2408,6 +2515,9 @@ export function useWorkspace(): UseWorkspaceResult {
     selectFile,
     selectProposal,
     selectProposalOrFileByPath,
+    selectHistoryEntry,
+    closeHistoryEntry: clearSelectedHistory,
+    clearProposalHistory,
     openFileAtMatch,
     createFile,
     createFolder,

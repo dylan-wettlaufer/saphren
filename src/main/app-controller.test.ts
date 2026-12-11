@@ -6,7 +6,12 @@ import * as path from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { hashContent, WELCOME_FILE_NAME, WorkspaceRegistry } from "@core/index";
+import {
+  hashContent,
+  ProposalHistoryStore,
+  WELCOME_FILE_NAME,
+  WorkspaceRegistry,
+} from "@core/index";
 import { DEFAULT_BIND_HOST, McpConfigStore } from "@mcp/index";
 import {
   IPC_CHANNELS,
@@ -16,6 +21,7 @@ import {
   type McpStatus,
   type OpenFileBuffer,
   type PendingChange,
+  type ProposalHistorySummary,
   type TreeUpdatedEvent,
 } from "@shared/ipc";
 import { AppController, type AppControllerOptions, type ControllerWatcher } from "./app-controller";
@@ -47,7 +53,13 @@ function parseToolJson<T>(result: Awaited<ReturnType<Client["callTool"]>>): T {
   return JSON.parse(content[0]!.text!) as T;
 }
 
-async function connectMcpClient(status: McpStatus): Promise<ConnectedClient> {
+async function connectMcpClient(
+  status: McpStatus,
+  clientInfo: { name: string; version: string } = {
+    name: "saphren-main-test-client",
+    version: "0.1.0",
+  },
+): Promise<ConnectedClient> {
   if (!status.url || !status.token) {
     throw new Error("MCP server must be running with a URL and Bearer token");
   }
@@ -58,7 +70,7 @@ async function connectMcpClient(status: McpStatus): Promise<ConnectedClient> {
       },
     },
   });
-  const client = new Client({ name: "saphren-main-test-client", version: "0.1.0" });
+  const client = new Client(clientInfo);
   await client.connect(transport);
   return { client, transport };
 }
@@ -123,6 +135,8 @@ describe("AppController", () => {
     trashItem?: (targetPath: string) => Promise<void>;
     registry?: WorkspaceRegistry;
     mcpConfigStore?: McpConfigStore;
+    proposalHistoryStore?: ProposalHistoryStore;
+    onHistoryError?: (error: Error) => void;
     mcpOptions?: AppControllerOptions["mcpOptions"];
     agentEnvironment?: AppControllerOptions["agentEnvironment"];
     createWatcher?: AppControllerOptions["createWatcher"];
@@ -135,6 +149,8 @@ describe("AppController", () => {
       trashItem: options?.trashItem,
       registry: options?.registry,
       mcpConfigStore: options?.mcpConfigStore,
+      proposalHistoryStore: options?.proposalHistoryStore,
+      onHistoryError: options?.onHistoryError,
       agentEnvironment: options?.agentEnvironment,
       createWatcher: options?.createWatcher,
       autoSaveDelayMs: options?.autoSaveDelayMs,
@@ -411,6 +427,10 @@ describe("AppController", () => {
       },
       {
         channel: IPC_CHANNELS.EVENT_PROPOSALS_UPDATED,
+        payload: [],
+      },
+      {
+        channel: IPC_CHANNELS.EVENT_PROPOSAL_HISTORY_UPDATED,
         payload: [],
       },
     ]);
@@ -1708,6 +1728,198 @@ describe("AppController", () => {
     };
     const personalEntry = persisted.workspaces.find((w) => w.id === personalId);
     expect(personalEntry?.lastOpenFile).toBeNull();
+  });
+
+  it("persists accepted MCP proposals per workspace, broadcasts summaries, serves full diffs, and cleans up on removeWorkspace", async () => {
+    const base = createWorkspaceDir({});
+    const historyDir = path.join(base, "proposal-history");
+    const registryFilePath = path.join(base, "workspaces.json");
+    const defaultWorkspacesDir = path.join(base, "Saphren");
+    const folderA = createWorkspaceDir({ "notes.md": "line 1\n", "todo.md": "- [ ] item\n" });
+    const folderB = createWorkspaceDir({ "other.md": "hello\n" });
+
+    const historyStore = new ProposalHistoryStore({ historyDir });
+    const registry = new WorkspaceRegistry({ registryFilePath, defaultWorkspacesDir });
+    const { controller, events } = createController({
+      registry,
+      proposalHistoryStore: historyStore,
+      trashItem: async (targetPath) => {
+        fs.rmSync(targetPath, { recursive: true, force: true });
+      },
+    });
+
+    const snapA = await controller.openFolderPath(folderA);
+    const mcpStatus = await controller.startMcp();
+    const conn = await connectMcpClient(mcpStatus, { name: "claude-code", version: "1.4.0" });
+    clients.push(conn);
+
+    // 1. Single accept records history and pushes lightweight summaries.
+    const editProposal = parseToolJson<{ id: string }>(
+      await conn.client.callTool({
+        name: "propose_edit",
+        arguments: {
+          path: "notes.md",
+          newContent: "line 1\nline 2\n",
+          reason: "Append line 2",
+        },
+      }),
+    );
+
+    events.length = 0;
+    const accepted = await controller.acceptProposal(editProposal.id);
+    expect(accepted.status).toBe("accepted");
+
+    const historyEvent = events.find(
+      (e) => e.channel === IPC_CHANNELS.EVENT_PROPOSAL_HISTORY_UPDATED,
+    );
+    expect(historyEvent).toBeDefined();
+    const summaries = historyEvent!.payload as ProposalHistorySummary[];
+    expect(summaries).toHaveLength(1);
+    expect(summaries[0]).toMatchObject({
+      proposalId: editProposal.id,
+      kind: "edit",
+      path: "notes.md",
+      source: "mcp",
+      actor: { name: "claude-code", version: "1.4.0" },
+      reason: "Append line 2",
+      forceOverwritten: false,
+      addedLines: 1,
+      removedLines: 0,
+    });
+    expect(summaries[0]).not.toHaveProperty("beforeContent");
+    expect(summaries[0]).not.toHaveProperty("afterContent");
+    expect(summaries[0]).not.toHaveProperty("diffLines");
+
+    const fullEntry = controller.getProposalHistoryEntry(summaries[0]!.id);
+    expect(fullEntry?.beforeContent).toBe("line 1\n");
+    expect(fullEntry?.afterContent).toBe("line 1\nline 2\n");
+    expect(fullEntry?.diffLines).toEqual([
+      { type: "context", value: "line 1" },
+      { type: "added", value: "line 2" },
+    ]);
+
+    // 2. Rejected proposal does not enter history.
+    const rejectedProposal = parseToolJson<{ id: string }>(
+      await conn.client.callTool({
+        name: "propose_edit",
+        arguments: { path: "todo.md", newContent: "nope\n", reason: "Reject me" },
+      }),
+    );
+    controller.rejectProposal(rejectedProposal.id);
+    expect(controller.listProposalHistory()).toHaveLength(1);
+
+    // 3. Accept all records batch entries with shared batchId and path filter works.
+    await conn.client.callTool({
+      name: "propose_edit",
+      arguments: { path: "todo.md", newContent: "- [x] item\n", reason: "Check item" },
+    });
+    await conn.client.callTool({
+      name: "propose_create_file",
+      arguments: { path: "new.md", content: "# New\n", reason: "Create note" },
+    });
+    const batchResult = await controller.acceptAllProposals();
+    expect(batchResult.accepted).toHaveLength(2);
+    const afterBatch = controller.listProposalHistory();
+    expect(afterBatch).toHaveLength(3);
+    expect(afterBatch[0]?.batchId).toBeTruthy();
+    expect(afterBatch[0]?.batchId).toBe(afterBatch[1]?.batchId);
+    expect(controller.listProposalHistory({ path: "notes.md" })).toHaveLength(1);
+
+    // 4. Move and delete proposals also persist actor attribution, previousPath, and beforeContent.
+    const moveProposal = parseToolJson<{ id: string }>(
+      await conn.client.callTool({
+        name: "propose_move",
+        arguments: { from: "new.md", to: "archive/new.md", reason: "Archive note" },
+      }),
+    );
+    expect((await controller.acceptProposal(moveProposal.id)).status).toBe("accepted");
+    const afterMove = controller.listProposalHistory();
+    expect(afterMove[0]).toMatchObject({
+      kind: "move",
+      path: "archive/new.md",
+      previousPath: "new.md",
+      actor: { name: "claude-code", version: "1.4.0" },
+    });
+
+    const deleteProposal = parseToolJson<{ id: string }>(
+      await conn.client.callTool({
+        name: "propose_delete",
+        arguments: { path: "archive/new.md", reason: "Remove archived note" },
+      }),
+    );
+    expect((await controller.acceptProposal(deleteProposal.id)).status).toBe("accepted");
+    const afterDelete = controller.listProposalHistory();
+    expect(afterDelete[0]).toMatchObject({
+      kind: "delete",
+      path: "archive/new.md",
+      actor: { name: "claude-code", version: "1.4.0" },
+      removedLines: 1,
+    });
+    const fullDelete = controller.getProposalHistoryEntry(afterDelete[0]!.id);
+    expect(fullDelete?.beforeContent).toBe("# New\n");
+    expect(fullDelete?.afterContent).toBeNull();
+    expect(fullDelete?.diffLines).toEqual([{ type: "removed", value: "# New" }]);
+
+    // 5. Switching workspaces isolates history; switching back restores it.
+    const snapB = await controller.openFolderPath(folderB);
+    expect(controller.listProposalHistory()).toEqual([]);
+
+    await controller.switchWorkspace(snapA.id!);
+    expect(controller.listProposalHistory()).toHaveLength(5);
+
+    // 6. Clearing history empties store and broadcasts [].
+    events.length = 0;
+    controller.clearProposalHistory();
+    expect(controller.listProposalHistory()).toEqual([]);
+    expect(
+      events.some(
+        (e) =>
+          e.channel === IPC_CHANNELS.EVENT_PROPOSAL_HISTORY_UPDATED &&
+          Array.isArray(e.payload) &&
+          e.payload.length === 0,
+      ),
+    ).toBe(true);
+
+    // 7. Removing a workspace deletes its history JSON file on disk.
+    await controller.switchWorkspace(snapB.id!);
+    const editB = parseToolJson<{ id: string }>(
+      await conn.client.callTool({
+        name: "propose_edit",
+        arguments: { path: "other.md", newContent: "hello world\n", reason: "Update B" },
+      }),
+    );
+    await controller.acceptProposal(editB.id);
+    const historyFileB = historyStore.getHistoryFilePath(folderB);
+    expect(fs.existsSync(historyFileB)).toBe(true);
+
+    await controller.removeWorkspace(snapB.id!);
+    expect(fs.existsSync(historyFileB)).toBe(false);
+  });
+
+  it("treats proposal history write failures as non-fatal when accepting proposals", async () => {
+    const workspaceDir = createWorkspaceDir({ "notes.md": "v1\n" });
+    const historyErrors: Error[] = [];
+    const failingStore = new ProposalHistoryStore({
+      historyDir: path.join(workspaceDir, "unused"),
+    });
+    vi.spyOn(failingStore, "append").mockImplementation(() => {
+      throw new Error("Simulated disk full");
+    });
+
+    const { controller } = createController({
+      proposalHistoryStore: failingStore,
+      onHistoryError: (err) => historyErrors.push(err),
+    });
+
+    await controller.openWorkspace(workspaceDir);
+    const state = controller.getWorkspaceState()!;
+    const prop = state.proposeEdit("notes.md", "v2\n", "Update to v2");
+
+    const result = await controller.acceptProposal(prop.id);
+    expect(result.status).toBe("accepted");
+    expect(fs.readFileSync(path.join(workspaceDir, "notes.md"), "utf8")).toBe("v2\n");
+    expect(historyErrors).toHaveLength(1);
+    expect(historyErrors[0]?.message).toContain("Simulated disk full");
   });
 
   it("auto-flushes dirty buffers, moves files/folders with mkdir -p, updates lastOpenFile, and routes deletes to OS Trash", async () => {

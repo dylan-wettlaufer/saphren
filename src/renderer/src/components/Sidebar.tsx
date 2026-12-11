@@ -6,6 +6,7 @@ import { HugeiconsIcon } from "@hugeicons/react";
 import type {
   DeleteEntryKind,
   PendingChange,
+  ProposalHistorySummary,
   WorkspaceListItem,
   WorkspaceSearchMatchRange,
 } from "@shared/ipc";
@@ -18,6 +19,7 @@ import type {
 } from "../hooks/useWorkspace";
 import type { FileTreeNode, SidebarMode, StaleProposalConflict } from "../types";
 import { buildFileTree, getAncestorFolderPaths, isMacPlatform } from "../utils/file-tree";
+import { ProposalHistoryPanel } from "./ProposalHistoryPanel";
 import { WorkspaceSearchPanel } from "./WorkspaceSearchPanel";
 import { WorkspaceSwitcher } from "./WorkspaceSwitcher";
 
@@ -42,6 +44,8 @@ interface SidebarProps {
   files: readonly string[];
   folders: readonly string[];
   proposals: readonly PendingChange[];
+  proposalHistory: readonly ProposalHistorySummary[];
+  selectedHistoryId: string | null;
   activePath: string | null;
   selectedProposalId: string | null;
   activeContentHash: string | null;
@@ -55,6 +59,8 @@ interface SidebarProps {
   onOpenSettings: () => void;
   onSelectFile: (relPath: string) => void;
   onSelectProposal: (proposalId: string) => void;
+  onSelectHistoryEntry: (id: string) => void;
+  onClearProposalHistory: () => Promise<void>;
   onSelectSearchMatch: (relPath: string, line: number, range?: WorkspaceSearchMatchRange) => void;
   onSelectFolder: (folderPath: string | null) => void;
   onCreateFile: (parentDir?: string) => Promise<string | null>;
@@ -144,6 +150,8 @@ export function Sidebar({
   files,
   folders,
   proposals,
+  proposalHistory,
+  selectedHistoryId,
   activePath,
   selectedProposalId,
   activeContentHash,
@@ -157,6 +165,8 @@ export function Sidebar({
   onOpenSettings,
   onSelectFile,
   onSelectProposal,
+  onSelectHistoryEntry,
+  onClearProposalHistory,
   onSelectSearchMatch,
   onSelectFolder,
   onCreateFile,
@@ -1235,6 +1245,14 @@ export function Sidebar({
           onCaseSensitiveChange={setSearchCaseSensitive}
           onSelectMatch={onSelectSearchMatch}
           onError={onError}
+        />
+      ) : workspaceRoot && sidebarMode === "history" ? (
+        <ProposalHistoryPanel
+          entries={proposalHistory}
+          activePath={activePath}
+          selectedHistoryId={selectedHistoryId}
+          onSelectEntry={onSelectHistoryEntry}
+          onClearHistory={onClearProposalHistory}
         />
       ) : (
         <div

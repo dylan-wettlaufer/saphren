@@ -10,6 +10,7 @@ import { EmptyWorkspace } from "./components/EmptyWorkspace";
 import { MarkdownEditor } from "./components/MarkdownEditor";
 import { NewWorkspaceModal } from "./components/NewWorkspaceModal";
 import { ProposalBanner } from "./components/ProposalBanner";
+import { ProposalHistoryBanner } from "./components/ProposalHistoryBanner";
 import { QuickSwitcherModal } from "./components/QuickSwitcherModal";
 import { SettingsModal } from "./components/SettingsModal";
 import { Sidebar } from "./components/Sidebar";
@@ -80,6 +81,7 @@ export default function App() {
     openFile,
     reviewingProposal,
     activeProposal,
+    selectedHistoryEntry,
     proposalViewMode,
     unsavedSwitchGuard,
     deleteConfirmGuard,
@@ -89,14 +91,32 @@ export default function App() {
     saveFile,
     acceptProposal,
     rejectProposal,
+    closeHistoryEntry,
   } = workspace;
   const isReviewingCreation = reviewingProposal !== null;
+  const isViewingHistory = selectedHistoryEntry !== null;
 
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
       if (unsavedSwitchGuard || deleteConfirmGuard || newWorkspaceModalOpen) {
         return;
       }
+
+      if (
+        event.key === "Escape" &&
+        !quickSwitcherOpen &&
+        !settingsModalOpen &&
+        !event.metaKey &&
+        !event.ctrlKey &&
+        !event.altKey &&
+        !event.shiftKey &&
+        isViewingHistory
+      ) {
+        event.preventDefault();
+        closeHistoryEntry();
+        return;
+      }
+
       const mod = event.metaKey || event.ctrlKey;
       if (!mod || event.altKey) {
         return;
@@ -137,6 +157,16 @@ export default function App() {
         return;
       }
 
+      if (key === "h" && isPrimaryMod && event.shiftKey) {
+        event.preventDefault();
+        if (workspaceRoot) {
+          setQuickSwitcherOpen(false);
+          setSidebarOpen(true);
+          setSidebarMode("history");
+        }
+        return;
+      }
+
       if (quickSwitcherOpen) {
         return;
       }
@@ -153,6 +183,10 @@ export default function App() {
             setSelectedFolderPath(null);
           }
         });
+        return;
+      }
+
+      if (isViewingHistory) {
         return;
       }
 
@@ -204,6 +238,7 @@ export default function App() {
     selectedFolderPath,
     openFile,
     isReviewingCreation,
+    isViewingHistory,
     activeProposal,
     proposalViewMode,
     unsavedSwitchGuard,
@@ -217,6 +252,7 @@ export default function App() {
     saveFile,
     acceptProposal,
     rejectProposal,
+    closeHistoryEntry,
     toggleEditorMode,
   ]);
 
@@ -256,6 +292,7 @@ export default function App() {
         openFile={workspace.openFile}
         previewPath={activeStructuralProposal?.path ?? null}
         previewProposalKind={activeStructuralProposal?.kind ?? null}
+        historyPreviewPath={selectedHistoryEntry?.path ?? null}
         saveError={workspace.activeSaveError}
         pendingCount={workspace.proposals.length}
         batchAcceptableCount={batchAcceptableCount}
@@ -286,6 +323,8 @@ export default function App() {
             files={workspace.files}
             folders={workspace.folders}
             proposals={workspace.proposals}
+            proposalHistory={workspace.proposalHistory}
+            selectedHistoryId={workspace.selectedHistoryId}
             activePath={workspace.openFile?.path ?? null}
             selectedProposalId={workspace.selectedProposalId}
             activeContentHash={workspace.openFile?.contentHash ?? null}
@@ -299,6 +338,8 @@ export default function App() {
             onOpenSettings={() => setSettingsModalOpen(true)}
             onSelectFile={(path) => void workspace.selectFile(path)}
             onSelectProposal={(id) => void workspace.selectProposal(id)}
+            onSelectHistoryEntry={(id) => void workspace.selectHistoryEntry(id)}
+            onClearProposalHistory={workspace.clearProposalHistory}
             onSelectSearchMatch={(relPath, line, range) =>
               void workspace.openFileAtMatch(relPath, line, range)
             }
@@ -391,7 +432,7 @@ export default function App() {
             />
           )}
 
-          {activeExternalConflict && (
+          {!isViewingHistory && activeExternalConflict && (
             <ExternalConflictBanner
               conflict={activeExternalConflict}
               onReloadFromDisk={() => void workspace.reloadFileFromDisk()}
@@ -400,7 +441,7 @@ export default function App() {
             />
           )}
 
-          {workspace.activeProposal && (
+          {!isViewingHistory && workspace.activeProposal && (
             <ProposalBanner
               proposal={workspace.activeProposal}
               viewMode={workspace.proposalViewMode}
@@ -412,7 +453,7 @@ export default function App() {
             />
           )}
 
-          {workspace.activeProposal && workspace.activeStaleConflict && (
+          {!isViewingHistory && workspace.activeProposal && workspace.activeStaleConflict && (
             <StaleProposalConflictBanner
               conflict={workspace.activeStaleConflict}
               busy={workspace.proposalBusy}
@@ -423,7 +464,110 @@ export default function App() {
             />
           )}
 
-          {activeStructuralProposal ? (
+          {selectedHistoryEntry && (
+            <ProposalHistoryBanner
+              entry={selectedHistoryEntry}
+              fileExistsInWorkspace={workspace.files.includes(selectedHistoryEntry.path)}
+              onOpenFile={(relPath) => void workspace.selectFile(relPath)}
+              onClose={workspace.closeHistoryEntry}
+            />
+          )}
+
+          {selectedHistoryEntry ? (
+            selectedHistoryEntry.kind === "create_folder" ? (
+              <div
+                aria-label="Accepted folder history preview"
+                className="min-h-0 grow overflow-y-auto bg-surface px-4 pt-10 pb-16 sm:px-12"
+              >
+                <div className="mx-auto flex w-full max-w-[640px] flex-col gap-4 rounded-lg border border-border bg-surface-elevated p-5">
+                  <div className="flex items-center gap-2.5">
+                    <span className="flex size-7 shrink-0 items-center justify-center rounded-[5px] bg-diff-add-bg font-mono text-sm font-medium text-diff-add">
+                      +
+                    </span>
+                    <div className="min-w-0">
+                      <div className="text-xs/4 font-medium text-text-muted">Created folder</div>
+                      <div className="truncate font-mono text-sm/5 font-medium text-text-primary">
+                        {selectedHistoryEntry.path}/
+                      </div>
+                    </div>
+                  </div>
+                  <p className="text-xs/5 text-text-muted">
+                    {workspace.folders.includes(selectedHistoryEntry.path)
+                      ? "This directory exists in the workspace."
+                      : "This directory is no longer present at this path."}
+                  </p>
+                </div>
+              </div>
+            ) : selectedHistoryEntry.kind === "move" ? (
+              <div
+                aria-label="Accepted move history preview"
+                className="min-h-0 grow overflow-y-auto bg-surface px-4 pt-10 pb-16 sm:px-12"
+              >
+                <div className="mx-auto flex w-full max-w-[640px] flex-col gap-4 rounded-lg border border-border bg-surface-elevated p-5">
+                  <div className="flex items-center gap-2.5">
+                    <span className="flex size-7 shrink-0 items-center justify-center rounded-[5px] bg-accent/15 font-mono text-sm font-medium text-accent">
+                      →
+                    </span>
+                    <div className="min-w-0">
+                      <div className="text-xs/4 font-medium text-text-muted">Moved / renamed</div>
+                      <div className="mt-0.5 flex flex-wrap items-center gap-1.5 font-mono text-sm/5">
+                        {selectedHistoryEntry.previousPath && (
+                          <>
+                            <span className="text-text-secondary">
+                              {selectedHistoryEntry.previousPath}
+                            </span>
+                            <span className="text-text-muted" aria-hidden="true">
+                              →
+                            </span>
+                          </>
+                        )}
+                        <span className="font-medium text-text-primary">
+                          {selectedHistoryEntry.path}
+                        </span>
+                      </div>
+                    </div>
+                  </div>
+                  <p className="text-xs/5 text-text-muted">
+                    {workspace.files.includes(selectedHistoryEntry.path) ||
+                    workspace.folders.includes(selectedHistoryEntry.path)
+                      ? "This entry currently exists at the destination path."
+                      : "This entry is no longer present at the destination path."}
+                  </p>
+                </div>
+              </div>
+            ) : selectedHistoryEntry.kind === "delete" &&
+              selectedHistoryEntry.diffLines.length === 0 ? (
+              <div
+                aria-label="Accepted delete history preview"
+                className="min-h-0 grow overflow-y-auto bg-surface px-4 pt-10 pb-16 sm:px-12"
+              >
+                <div className="mx-auto flex w-full max-w-[640px] flex-col gap-4 rounded-lg border border-border bg-surface-elevated p-5">
+                  <div className="flex items-center gap-2.5">
+                    <span className="flex size-7 shrink-0 items-center justify-center rounded-[5px] bg-danger-bg font-mono text-sm font-medium text-danger">
+                      ×
+                    </span>
+                    <div className="min-w-0">
+                      <div className="text-xs/4 font-medium text-text-muted">Moved to OS Trash</div>
+                      <div className="truncate font-mono text-sm/5 font-medium text-text-primary line-through decoration-danger/70">
+                        {selectedHistoryEntry.path}
+                      </div>
+                    </div>
+                  </div>
+                  <p className="text-xs/5 text-text-muted">
+                    This entry was moved to your system Trash when the proposal was accepted.
+                  </p>
+                </div>
+              </div>
+            ) : (
+              <DiffView
+                diffLines={selectedHistoryEntry.diffLines}
+                isNewFile={
+                  selectedHistoryEntry.kind === "create_file" &&
+                  selectedHistoryEntry.beforeContent === null
+                }
+              />
+            )
+          ) : activeStructuralProposal ? (
             activeStructuralProposal.kind === "create_file" ? (
               <DiffView diffLines={activeStructuralProposal.diffLines} isNewFile />
             ) : activeStructuralProposal.kind === "move" ? (
@@ -640,6 +784,7 @@ export default function App() {
             hasActiveProposal={workspace.activeProposal !== null}
             activeProposalKind={workspace.activeProposal?.kind ?? null}
             isReviewingCreation={activeStructuralProposal !== null}
+            isViewingHistory={isViewingHistory}
             proposalViewMode={workspace.proposalViewMode}
             hasActiveStaleConflict={workspace.activeStaleConflict !== null}
             editorMode={editorMode}

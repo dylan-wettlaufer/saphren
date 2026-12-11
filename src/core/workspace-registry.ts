@@ -114,7 +114,7 @@ function normalizeWorkspacePath(rawPath: string): string {
 /**
  * Returns a comparison key for workspace paths (case-insensitive on macOS and Windows).
  */
-function workspacePathComparisonKey(
+export function workspacePathComparisonKey(
   rawPath: string,
   platform: NodeJS.Platform = process.platform,
 ): string {

@@ -2,7 +2,12 @@ import { useEffect, useMemo, useState } from "react";
 import type { PendingChange } from "@shared/ipc";
 import { splitRelativePath } from "@shared/quick-switcher";
 import type { ProposalViewMode } from "../types";
-import { countDiffChanges, formatRelativeTime, isMacPlatform } from "../utils/file-tree";
+import {
+  countDiffChanges,
+  formatProposalOrigin,
+  formatRelativeTime,
+  isMacPlatform,
+} from "../utils/file-tree";
 
 interface ProposalBannerProps {
   proposal: PendingChange;
@@ -52,6 +57,7 @@ export function ProposalBanner({
     [proposal.diffLines],
   );
   const relativeTime = formatRelativeTime(proposal.createdAt, nowMs);
+  const origin = formatProposalOrigin(proposal.source, proposal.actor);
   const isEdit = proposal.kind === "edit";
   const isNewFile = proposal.kind === "create_file";
   const isMove = proposal.kind === "move";
@@ -106,8 +112,13 @@ export function ProposalBanner({
 
         <div className="flex min-w-0 grow flex-wrap items-baseline gap-2">
           <span className="text-[13px]/4 font-medium text-text-primary">{headingLabel}</span>
+          {origin.actorLabel && (
+            <span title={origin.tooltip} className="truncate text-[13px]/4 text-text-secondary">
+              · {origin.actorLabel}
+            </span>
+          )}
           {relativeTime && (
-            <span className="text-[13px]/4 text-text-muted">· {relativeTime}</span>
+            <span className="shrink-0 text-[13px]/4 text-text-muted">· {relativeTime}</span>
           )}
           {isEdit && (
             <>

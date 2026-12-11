@@ -10,6 +10,10 @@ export { getErrnoCode } from "./errno";
 export { WorkspaceError } from "./error";
 export { hashContent } from "./hash";
 export {
+  ProposalHistoryStore,
+  type ProposalHistoryRecord,
+} from "./proposal-history-store";
+export {
   computeMovedFolderRelativePath,
   computeMovedRelativePath,
   computeRenamedFolderRelativePath,
@@ -30,6 +34,7 @@ export {
 } from "./workspace-registry";
 export {
   WorkspaceState,
+  type AcceptProposalWithRecordResult,
   type DeleteImpact,
   type OpenFileBuffer,
   type PendingChange,

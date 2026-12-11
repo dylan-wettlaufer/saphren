@@ -56,8 +56,26 @@ export type SaveActiveFileResult =
       readonly diskHash: string | null;
     };
 
+/** Origin protocol that staged a proposal (`"mcp"` today, `"acp"` for future in-app chat). */
+export type ProposalSource = "mcp" | "acp";
+
+/** Identity of the agent/client session that staged a proposal. */
+export interface ProposalActor {
+  readonly name: string;
+  readonly version?: string;
+}
+
+/** Provenance metadata attaching a proposal to its protocol source and client session. */
+export interface ProposalOrigin {
+  readonly source: ProposalSource;
+  readonly actor: ProposalActor;
+}
+
 /** Discriminates edit, creation, move/rename, and delete proposals. */
 export type ProposalKind = "edit" | "create_file" | "create_folder" | "move" | "delete";
+
+/** Proposal kinds supported in persisted history. */
+export type ProposalHistoryKind = ProposalKind;
 
 /** Reason why accepting a pending proposal resulted in a conflict. */
 export type ProposalConflictReason =
@@ -83,6 +101,10 @@ export interface PendingChange {
   readonly kind: ProposalKind;
   /** Forward-slash source/target path relative to the workspace root. */
   readonly path: string;
+  /** Protocol source that created this proposal. */
+  readonly source: ProposalSource;
+  /** Agent/client session identity that created this proposal. */
+  readonly actor: ProposalActor;
   /**
    * SHA-256 hex digest of the file content at proposal time (live buffer if open, else disk)
    * for `edit` proposals, or `null` for other proposal kinds.
@@ -106,6 +128,58 @@ export interface PendingChange {
   readonly deleteSummary?: FolderContentSummary;
   /** Preview text of the file to be trashed (set for file `delete`). */
   readonly deletePreviewContent?: string;
+}
+
+/** Lightweight accepted proposal history item returned by list and push-update IPC channels. */
+export interface ProposalHistorySummary {
+  /** Unique UUID identifying this history entry. */
+  readonly id: string;
+  /** Original UUID of the accepted pending proposal. */
+  readonly proposalId: string;
+  /** Kind of accepted change. */
+  readonly kind: ProposalHistoryKind;
+  /** Forward-slash path relative to the workspace root recorded at accept time. */
+  readonly path: string;
+  /** Previous forward-slash path for future `"move"` proposals. */
+  readonly previousPath?: string;
+  /** Protocol source that created the proposal. */
+  readonly source: ProposalSource;
+  /** Agent/client session identity that created the proposal. */
+  readonly actor: ProposalActor;
+  /** Human-readable explanation provided when proposing the change. */
+  readonly reason: string;
+  /** ISO-8601 timestamp when the proposal was created. */
+  readonly proposedAt: string;
+  /** ISO-8601 timestamp when the proposal was accepted. */
+  readonly acceptedAt: string;
+  /** Whether the proposal was accepted by force-overwriting a conflict. */
+  readonly forceOverwritten: boolean;
+  /** Shared UUID tagging entries accepted together via `Accept all`. */
+  readonly batchId?: string;
+  /** SHA-256 hex digest at proposal time, or `null` for creations. */
+  readonly baseHash: string | null;
+  /** SHA-256 hex digest of the file content written to disk, or `null` for folders/deletes. */
+  readonly resultHash: string | null;
+  /** Number of added lines in the accepted change. */
+  readonly addedLines: number;
+  /** Number of removed lines in the accepted change. */
+  readonly removedLines: number;
+}
+
+/** Full accepted proposal history entry returned by `history.get(id)`, including computed diff lines. */
+export interface ProposalHistoryEntry extends ProposalHistorySummary {
+  /** Actual file content before accepting (`null` for newly created files/folders). */
+  readonly beforeContent: string | null;
+  /** File content written on accept (`null` for folder creations or deletes). */
+  readonly afterContent: string | null;
+  /** Line-by-line diff computed in core from `beforeContent` to `afterContent`. */
+  readonly diffLines: readonly DiffLine[];
+}
+
+/** Options controlling `history.list`. */
+export interface ListProposalHistoryOptions {
+  /** Optional exact forward-slash relative path to filter history entries by. */
+  readonly path?: string;
 }
 
 /** Options controlling `acceptProposal`. */

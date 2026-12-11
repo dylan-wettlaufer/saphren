@@ -7,6 +7,7 @@ interface StatusBarProps {
   hasActiveProposal: boolean;
   activeProposalKind?: ProposalKind | null;
   isReviewingCreation?: boolean;
+  isViewingHistory?: boolean;
   proposalViewMode: ProposalViewMode;
   hasActiveStaleConflict: boolean;
   editorMode: EditorMode;
@@ -20,6 +21,7 @@ export function StatusBar({
   hasActiveProposal,
   activeProposalKind = null,
   isReviewingCreation = false,
+  isViewingHistory = false,
   proposalViewMode,
   hasActiveStaleConflict,
   editorMode,
@@ -29,7 +31,10 @@ export function StatusBar({
   let statusLabel = "";
   let statusColor = "text-text-secondary";
   let statusTitle: string | undefined;
-  if (isReviewingCreation) {
+  if (isViewingHistory) {
+    statusLabel = "Viewing history";
+    statusColor = "text-text-secondary";
+  } else if (isReviewingCreation) {
     if (hasActiveStaleConflict) {
       statusLabel = "Conflict";
       statusColor = "text-conflict";
@@ -70,7 +75,7 @@ export function StatusBar({
     <footer className="relative flex h-7 shrink-0 items-center justify-end border-t border-border bg-surface px-4 text-xs/4 select-none">
       {/* Right editor metadata */}
       <div className="flex items-center gap-3 sm:gap-4">
-        {isReviewingCreation ? (
+        {isViewingHistory || isReviewingCreation ? (
           <span className={statusColor}>{statusLabel}</span>
         ) : (
           openFile && (

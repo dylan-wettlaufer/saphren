@@ -32,3 +32,20 @@ export function computeLineDiff(oldText: string, newText: string): DiffLine[] {
 
   return result;
 }
+
+/** Counts added and removed lines in a `DiffLine` sequence. */
+export function countLineDiffChanges(lines: readonly DiffLine[]): {
+  readonly added: number;
+  readonly removed: number;
+} {
+  let added = 0;
+  let removed = 0;
+  for (const line of lines) {
+    if (line.type === "added") {
+      added += 1;
+    } else if (line.type === "removed") {
+      removed += 1;
+    }
+  }
+  return { added, removed };
+}

@@ -47,7 +47,10 @@ export interface SaveErrorState {
 }
 
 /** Active panel displayed in the workspace sidebar. */
-export type SidebarMode = "files" | "search";
+export type SidebarMode = "files" | "search" | "history";
+
+/** Filter scope for the proposal history sidebar panel. */
+export type HistoryFilterScope = "all" | "current-file";
 
 /** Target location to reveal and select inside `MarkdownEditor` after clicking a search match. */
 export interface SearchRevealTarget {

@@ -1,4 +1,5 @@
 import { Fragment } from "react";
+import Clock01Icon from "@hugeicons/core-free-icons/Clock01Icon";
 import Folder02Icon from "@hugeicons/core-free-icons/Folder02Icon";
 import Search01Icon from "@hugeicons/core-free-icons/Search01Icon";
 import { HugeiconsIcon } from "@hugeicons/react";
@@ -12,6 +13,7 @@ interface TitlebarProps {
   workspaceName?: string | null;
   openFile: OpenFileBuffer | null;
   previewPath?: string | null;
+  historyPreviewPath?: string | null;
   previewProposalKind?: ProposalKind | null;
   saveError: string | null;
   pendingCount: number;
@@ -32,6 +34,7 @@ export function Titlebar({
   workspaceName: explicitWorkspaceName,
   openFile,
   previewPath = null,
+  historyPreviewPath = null,
   previewProposalKind = null,
   saveError,
   pendingCount,
@@ -49,7 +52,7 @@ export function Titlebar({
   const isMac = isMacPlatform();
   const workspaceName =
     explicitWorkspaceName ?? (workspaceRoot ? formatWorkspaceRoot(workspaceRoot).name : null);
-  const displayPath = previewPath ?? openFile?.path ?? null;
+  const displayPath = historyPreviewPath ?? previewPath ?? openFile?.path ?? null;
   const pathSegments = displayPath ? displayPath.split("/").filter(Boolean) : [];
 
   const hasWorkspace = workspaceRoot !== null;
@@ -102,6 +105,21 @@ export function Titlebar({
                 }
               >
                 <HugeiconsIcon icon={Search01Icon} size={15} strokeWidth={1.6} />
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={sidebarMode === "history"}
+                onClick={() => onSidebarModeChange("history")}
+                title={`Proposal history (${isMac ? "⌘⇧H" : "Ctrl+Shift+H"})`}
+                aria-label="Proposal history"
+                className={
+                  sidebarMode === "history"
+                    ? "flex size-[26px] items-center justify-center rounded-[5px] bg-surface-selected text-text-primary transition-colors duration-150"
+                    : "flex size-[26px] items-center justify-center rounded-[5px] text-text-secondary transition-colors duration-150 hover:bg-surface-sidebar-hover hover:text-text-primary"
+                }
+              >
+                <HugeiconsIcon icon={Clock01Icon} size={15} strokeWidth={1.6} />
               </button>
             </div>
           )}
@@ -189,7 +207,11 @@ export function Titlebar({
                 </Fragment>
               );
             })}
-            {previewPath ? (
+            {historyPreviewPath ? (
+              <span className="ml-1 shrink-0 rounded bg-surface-selected px-1.5 py-0.5 text-[10px]/3 font-medium text-text-secondary">
+                History
+              </span>
+            ) : previewPath ? (
               <span
                 className={
                   previewProposalKind === "delete"

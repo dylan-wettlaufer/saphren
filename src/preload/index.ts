@@ -16,6 +16,7 @@ import {
   type DeleteImpactView,
   type IpcEventChannel,
   type IpcEventPayloadMap,
+  type ListProposalHistoryOptions,
   type McpAgentsSnapshot,
   type McpInstallAgentResult,
   type McpInstallableAgentId,
@@ -25,6 +26,8 @@ import {
   type OpenFileBuffer,
   type OpenFileOptions,
   type PendingChange,
+  type ProposalHistoryEntry,
+  type ProposalHistorySummary,
   type RemoveWorkspaceResult,
   type RenameFileAtPathResult,
   type RenameFileResult,
@@ -163,6 +166,14 @@ const api: SaphrenApi = {
       ipcRenderer.invoke(IPC_CHANNELS.PROPOSALS_ACCEPT_ALL) as Promise<AcceptAllProposalsResult>,
   },
 
+  history: {
+    list: (options?: ListProposalHistoryOptions) =>
+      ipcRenderer.invoke(IPC_CHANNELS.HISTORY_LIST, options) as Promise<ProposalHistorySummary[]>,
+    get: (id: string) =>
+      ipcRenderer.invoke(IPC_CHANNELS.HISTORY_GET, id) as Promise<ProposalHistoryEntry | null>,
+    clear: () => ipcRenderer.invoke(IPC_CHANNELS.HISTORY_CLEAR) as Promise<void>,
+  },
+
   mcp: {
     start: () => ipcRenderer.invoke(IPC_CHANNELS.MCP_START) as Promise<McpStatus>,
     stop: () => ipcRenderer.invoke(IPC_CHANNELS.MCP_STOP) as Promise<McpStatus>,
@@ -187,6 +198,8 @@ const api: SaphrenApi = {
   onExternalConflict: (listener) => subscribe(IPC_CHANNELS.EVENT_EXTERNAL_CONFLICT, listener),
   onProposalsUpdated: (listener) =>
     subscribe(IPC_CHANNELS.EVENT_PROPOSALS_UPDATED, (proposals) => listener([...proposals])),
+  onProposalHistoryUpdated: (listener) =>
+    subscribe(IPC_CHANNELS.EVENT_PROPOSAL_HISTORY_UPDATED, (entries) => listener([...entries])),
   onMcpStatusChanged: (listener) => subscribe(IPC_CHANNELS.EVENT_MCP_STATUS_CHANGED, listener),
 };
 
