@@ -33,6 +33,7 @@ import {
   type SaphrenApi,
   type SaveActiveFileOptions,
   type SaveActiveFileResult,
+  type ThemeSource,
   type TreeContextMenuAction,
   type Unsubscribe,
   type WorkspaceRegistrySnapshot,
@@ -179,6 +180,11 @@ const api: SaphrenApi = {
   shell: {
     openExternal: (url: string) =>
       ipcRenderer.invoke(IPC_CHANNELS.SHELL_OPEN_EXTERNAL, url) as Promise<boolean>,
+  },
+
+  theme: {
+    setSource: (source: ThemeSource) =>
+      ipcRenderer.invoke(IPC_CHANNELS.THEME_SET_SOURCE, source) as Promise<void>,
   },
 
   onTreeUpdated: (listener) => subscribe(IPC_CHANNELS.EVENT_TREE_UPDATED, listener),

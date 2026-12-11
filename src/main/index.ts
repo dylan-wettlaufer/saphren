@@ -1,5 +1,5 @@
 import { join } from "node:path";
-import { app, BrowserWindow, dialog, ipcMain, Menu, shell } from "electron";
+import { app, BrowserWindow, dialog, ipcMain, Menu, nativeTheme, shell } from "electron";
 import { ProposalHistoryStore, WorkspaceRegistry } from "@core/index";
 import { McpConfigStore } from "@mcp/index";
 import {
@@ -21,6 +21,22 @@ import {
 } from "@shared/ipc";
 import { AppController, type AutoSaveFlushResult } from "./app-controller";
 import { parseSafeExternalUrl } from "./external-url";
+
+const WINDOW_BG_LIGHT = "#ffffff";
+const WINDOW_BG_DARK = "#101012";
+
+function getWindowBackgroundColor(): string {
+  return nativeTheme.shouldUseDarkColors ? WINDOW_BG_DARK : WINDOW_BG_LIGHT;
+}
+
+function syncWindowBackgroundColors(): void {
+  const color = getWindowBackgroundColor();
+  for (const win of BrowserWindow.getAllWindows()) {
+    if (!win.isDestroyed()) {
+      win.setBackgroundColor(color);
+    }
+  }
+}
 
 function broadcastEvent<K extends IpcEventChannel>(
   channel: K,
@@ -254,6 +270,13 @@ function registerIpcHandlers(appController: AppController): void {
     await shell.openExternal(safeUrl);
     return true;
   });
+
+  ipcMain.handle(IPC_CHANNELS.THEME_SET_SOURCE, (_event, rawSource: unknown) => {
+    if (rawSource === "light" || rawSource === "dark" || rawSource === "system") {
+      nativeTheme.themeSource = rawSource;
+      syncWindowBackgroundColors();
+    }
+  });
 }
 
 function createWindow(): BrowserWindow {
@@ -263,7 +286,7 @@ function createWindow(): BrowserWindow {
     minWidth: 720,
     minHeight: 480,
     show: false,
-    backgroundColor: "#1C1C1C",
+    backgroundColor: getWindowBackgroundColor(),
     title: "Saphren",
     ...(process.platform === "darwin"
       ? {
@@ -387,6 +410,7 @@ app.on("before-quit", (event) => {
 });
 
 void app.whenReady().then(() => {
+  nativeTheme.on("updated", syncWindowBackgroundColors);
   controller = createAppController();
   registerIpcHandlers(controller);
   createWindow();
