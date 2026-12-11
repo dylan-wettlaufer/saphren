@@ -138,11 +138,11 @@
   --conflict-title: #f0c878;
   --conflict-text: #c9b99b;
 
-  --danger: #ef6b6b;
-  --danger-bg: rgba(239, 107, 107, 0.1);
-  --danger-bg-hover: rgba(239, 107, 107, 0.18);
-  --danger-border: rgba(239, 107, 107, 0.4);
-  --danger-text: #f3a8a8;
+  --danger: #dc2626;
+  --danger-bg: rgba(220, 38, 38, 0.14);
+  --danger-bg-hover: rgba(220, 38, 38, 0.22);
+  --danger-border: rgba(220, 38, 38, 0.45);
+  --danger-text: #f87171;
 }
 
 @theme inline {
