@@ -605,7 +605,6 @@ export default function App() {
       {settingsModalOpen && (
         <SettingsModal
           themePreference={theme.preference}
-          systemTheme={theme.systemTheme}
           onChangeTheme={theme.setPreference}
           mcpStatus={workspace.mcpStatus}
           mcpBusy={workspace.mcpBusy}

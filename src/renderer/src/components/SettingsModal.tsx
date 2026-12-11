@@ -7,7 +7,6 @@ import type {
   McpStatus,
   ThemeSource,
 } from "@shared/ipc";
-import type { ResolvedTheme } from "../hooks/useTheme";
 import type { InstallMcpAgentOutcome } from "../hooks/useWorkspace";
 import { AppearanceSettingsTab } from "./AppearanceSettingsTab";
 import { McpSettingsTab } from "./McpSettingsTab";
@@ -26,7 +25,6 @@ const SETTINGS_TABS: readonly SettingsTabMeta[] = [
 
 interface SettingsModalProps {
   themePreference: ThemeSource;
-  systemTheme: ResolvedTheme;
   onChangeTheme: (next: ThemeSource) => void;
   mcpStatus: McpStatus;
   mcpBusy: boolean;
@@ -70,7 +68,6 @@ function AppearanceTabIcon() {
 
 export function SettingsModal({
   themePreference,
-  systemTheme,
   onChangeTheme,
   mcpStatus,
   mcpBusy,
@@ -215,7 +212,6 @@ export function SettingsModal({
             {activeTab === "appearance" && (
               <AppearanceSettingsTab
                 themePreference={themePreference}
-                systemTheme={systemTheme}
                 onChangeTheme={onChangeTheme}
               />
             )}

@@ -1,9 +1,7 @@
 import type { ThemeSource } from "@shared/ipc";
-import type { ResolvedTheme } from "../hooks/useTheme";
 
 interface AppearanceSettingsTabProps {
   readonly themePreference: ThemeSource;
-  readonly systemTheme: ResolvedTheme;
   readonly onChangeTheme: (next: ThemeSource) => void;
 }
 
@@ -131,7 +129,6 @@ function ThemePreview({ variant }: { readonly variant: ThemeSource }) {
 
 export function AppearanceSettingsTab({
   themePreference,
-  systemTheme,
   onChangeTheme,
 }: AppearanceSettingsTabProps) {
   return (
@@ -146,16 +143,9 @@ export function AppearanceSettingsTab({
       </div>
 
       <div className="flex flex-col gap-3">
-        <div className="flex items-center justify-between gap-2">
-          <span id="theme-group-label" className="text-[13px]/5 font-medium text-text-primary">
-            Theme
-          </span>
-          {themePreference === "system" && (
-            <span className="text-xs/4 text-text-muted">
-              Currently {systemTheme === "dark" ? "Dark" : "Light"}
-            </span>
-          )}
-        </div>
+        <span id="theme-group-label" className="text-[13px]/5 font-medium text-text-primary">
+          Theme
+        </span>
 
         <div
           role="radiogroup"

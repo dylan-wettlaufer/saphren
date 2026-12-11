@@ -34,7 +34,6 @@ function applyDocumentTheme(resolved: ResolvedTheme): void {
 export interface ThemeState {
   readonly preference: ThemeSource;
   readonly resolvedTheme: ResolvedTheme;
-  readonly systemTheme: ResolvedTheme;
   readonly setPreference: (next: ThemeSource) => void;
 }
 
@@ -78,7 +77,6 @@ export function useTheme(): ThemeState {
   return {
     preference,
     resolvedTheme,
-    systemTheme,
     setPreference,
   };
 }
