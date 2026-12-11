@@ -1,4 +1,10 @@
-import type { DiffLine, PendingChange } from "@shared/ipc";
+import type {
+  DiffLine,
+  PendingChange,
+  ProposalActor,
+  ProposalHistoryKind,
+  ProposalSource,
+} from "@shared/ipc";
 import type { FileTreeNode } from "../types";
 
 interface MutableFileEntry {
@@ -212,4 +218,43 @@ export function formatWorkspaceRoot(root: string): { name: string; displayPath: 
 /** Returns true when running on macOS so shortcut hints use `⌘` instead of `Ctrl+`. */
 export function isMacPlatform(): boolean {
   return /mac|iphone|ipad|ipod/i.test(navigator.platform || navigator.userAgent);
+}
+
+/** Formats a proposal's protocol source and actor into compact display text and a detailed tooltip. */
+export function formatProposalOrigin(
+  source: ProposalSource,
+  actor: ProposalActor,
+): {
+  readonly badge: string;
+  readonly actorLabel: string | null;
+  readonly tooltip: string;
+} {
+  const sourceLabel = source.toUpperCase();
+  const hasKnownActor = actor.name.trim().length > 0 && actor.name.toLowerCase() !== "unknown";
+  const actorLabel = hasKnownActor ? actor.name : null;
+  const badge = actorLabel ? `${sourceLabel} · ${actorLabel}` : sourceLabel;
+  const versionSuffix = actorLabel && actor.version ? ` v${actor.version}` : "";
+  const tooltip = actorLabel
+    ? `Proposed via ${sourceLabel} by ${actorLabel}${versionSuffix}`
+    : `Proposed via ${sourceLabel}`;
+  return { badge, actorLabel, tooltip };
+}
+
+/** Returns human-readable labels for accepted proposal history kinds. */
+export function formatHistoryKindLabel(kind: ProposalHistoryKind): {
+  readonly compact: string;
+  readonly heading: string;
+} {
+  switch (kind) {
+    case "edit":
+      return { compact: "Edited", heading: "Accepted edit" };
+    case "create_file":
+      return { compact: "New file", heading: "Created file" };
+    case "create_folder":
+      return { compact: "New folder", heading: "Created folder" };
+    case "move":
+      return { compact: "Moved", heading: "Moved entry" };
+    case "delete":
+      return { compact: "Deleted", heading: "Deleted entry" };
+  }
 }

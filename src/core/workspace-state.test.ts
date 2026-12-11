@@ -1323,4 +1323,105 @@ describe("WorkspaceState proposals", () => {
     expect(exactCap.truncated).toBe(false);
     expect(exactCap.totalFilesMatched).toBe(2);
   });
+
+  it("records proposal origin and accurate history snapshots across clean, forced, batch, and rejected proposals", () => {
+    const dir = makeTempDir();
+    fs.writeFileSync(path.join(dir, "notes.md"), "line 1\nline 2\n", "utf8");
+    fs.writeFileSync(path.join(dir, "other.md"), "alpha\n", "utf8");
+
+    const state = WorkspaceState.open(dir);
+
+    // Default origin falls back to mcp / unknown.
+    const defaultProp = state.proposeEdit("other.md", "alpha\nbeta\n", "Add beta");
+    expect(defaultProp.source).toBe("mcp");
+    expect(defaultProp.actor).toEqual({ name: "unknown" });
+
+    // Rejected proposals are removed without producing history.
+    state.rejectProposal(defaultProp.id);
+    expect(state.getProposal(defaultProp.id)).toBeNull();
+
+    // Explicit origin (including ACP) is preserved on PendingChange and history record.
+    const acpProp = state.proposeEdit("notes.md", "line 1\nline 2 edited\n", "Refine line 2", {
+      source: "acp",
+      actor: { name: "saphren-chat", version: "0.2.0" },
+    });
+    expect(acpProp.source).toBe("acp");
+    expect(acpProp.actor).toEqual({ name: "saphren-chat", version: "0.2.0" });
+
+    // Modify the active buffer before force-accepting so history captures the *actual* overwritten content.
+    state.openFile("notes.md");
+    state.updateBuffer("notes.md", "local line A\nlocal line B\nlocal line C\n");
+
+    const conflictAttempt = state.acceptProposalWithRecord(acpProp.id);
+    expect(conflictAttempt.result.status).toBe("conflict");
+    expect(conflictAttempt.historyRecord).toBeNull();
+
+    const forced = state.acceptProposalWithRecord(acpProp.id, { force: true });
+    expect(forced.result.status).toBe("accepted");
+    expect(forced.historyRecord).not.toBeNull();
+    expect(forced.historyRecord).toMatchObject({
+      proposalId: acpProp.id,
+      kind: "edit",
+      path: "notes.md",
+      source: "acp",
+      actor: { name: "saphren-chat", version: "0.2.0" },
+      reason: "Refine line 2",
+      forceOverwritten: true,
+      baseHash: acpProp.baseHash,
+      resultHash: hashContent("line 1\nline 2 edited\n"),
+      beforeContent: "local line A\nlocal line B\nlocal line C\n",
+      afterContent: "line 1\nline 2 edited\n",
+      addedLines: 2,
+      removedLines: 3,
+    });
+
+    // Forced create_file overwrite captures existing disk content and marks forceOverwritten.
+    const createProp = state.proposeCreateFile("created.md", "# Agent Draft\n", "Create draft", {
+      source: "mcp",
+      actor: { name: "claude-code", version: "1.5.0" },
+    });
+    fs.writeFileSync(path.join(dir, "created.md"), "# User Draft\n", "utf8");
+    const forcedCreate = state.acceptProposalWithRecord(createProp.id, { force: true });
+    expect(forcedCreate.result.status).toBe("accepted");
+    expect(forcedCreate.historyRecord).toMatchObject({
+      kind: "create_file",
+      path: "created.md",
+      source: "mcp",
+      actor: { name: "claude-code", version: "1.5.0" },
+      forceOverwritten: true,
+      beforeContent: "# User Draft\n",
+      afterContent: "# Agent Draft\n",
+      addedLines: 1,
+      removedLines: 1,
+    });
+
+    // acceptAllProposalsWithRecords attaches a shared batchId across multi-item accepts and skips conflicts.
+    const p1 = state.proposeEdit("other.md", "alpha\ngamma\n", "Add gamma", {
+      source: "mcp",
+      actor: { name: "cursor" },
+    });
+    const p2 = state.proposeCreateFolder("docs/specs", "Create specs dir", {
+      source: "mcp",
+      actor: { name: "cursor" },
+    });
+    const pConflict = state.proposeEdit("notes.md", "stale\n", "Stale edit");
+    state.updateBuffer("notes.md", "dirty local change\n");
+
+    const batch = state.acceptAllProposalsWithRecords();
+    expect(batch.result.accepted.map((a) => a.id)).toEqual([p1.id, p2.id]);
+    expect(batch.result.conflicted.map((c) => c.proposal.id)).toEqual([pConflict.id]);
+    expect(batch.historyRecords).toHaveLength(2);
+    expect(batch.historyRecords[0]?.batchId).toBeTruthy();
+    expect(batch.historyRecords[0]?.batchId).toBe(batch.historyRecords[1]?.batchId);
+    expect(batch.historyRecords[0]?.forceOverwritten).toBe(false);
+    expect(batch.historyRecords[1]).toMatchObject({
+      kind: "create_folder",
+      path: "docs/specs",
+      beforeContent: null,
+      afterContent: null,
+      resultHash: null,
+      addedLines: 0,
+      removedLines: 0,
+    });
+  });
 });

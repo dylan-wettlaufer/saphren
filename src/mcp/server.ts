@@ -5,6 +5,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { isInitializeRequest } from "@modelcontextprotocol/sdk/types.js";
 import { CORE_VERSION, getErrnoCode, type PendingChange } from "@core/index";
+import type { ProposalActor } from "@shared/workspace-types";
 import {
   DEFAULT_BIND_HOST,
   DEFAULT_BIND_PORT,
@@ -123,6 +124,28 @@ function extractSessionId(header: string | string[] | undefined): string | undef
     return header;
   }
   return undefined;
+}
+
+function extractClientActor(parsedBody: unknown): ProposalActor {
+  if (typeof parsedBody !== "object" || parsedBody === null) {
+    return { name: "unknown" };
+  }
+  const params = (parsedBody as Record<string, unknown>)["params"];
+  if (typeof params !== "object" || params === null) {
+    return { name: "unknown" };
+  }
+  const clientInfo = (params as Record<string, unknown>)["clientInfo"];
+  if (typeof clientInfo !== "object" || clientInfo === null) {
+    return { name: "unknown" };
+  }
+  const rawName = (clientInfo as Record<string, unknown>)["name"];
+  const rawVersion = (clientInfo as Record<string, unknown>)["version"];
+  const name = typeof rawName === "string" ? rawName.trim() : "";
+  if (name.length === 0) {
+    return { name: "unknown" };
+  }
+  const version = typeof rawVersion === "string" ? rawVersion.trim() : "";
+  return version.length > 0 ? { name, version } : { name };
 }
 
 function sendJson(
@@ -421,7 +444,7 @@ export class SaphrenMcpServer {
     throw new McpPortInUseError(targetPort);
   }
 
-  private createProtocolServer(): McpServer {
+  private createProtocolServer(actor: ProposalActor): McpServer {
     const mcpServer = new McpServer({
       name: "saphren",
       version: CORE_VERSION,
@@ -429,6 +452,7 @@ export class SaphrenMcpServer {
     registerSaphrenTools(mcpServer, {
       getWorkspaceState: this.getWorkspaceState,
       onProposalCreated: this.onProposalCreated,
+      actor,
     });
     return mcpServer;
   }
@@ -511,7 +535,8 @@ export class SaphrenMcpServer {
       return;
     }
 
-    const mcpServer = this.createProtocolServer();
+    const actor = extractClientActor(parsedBody);
+    const mcpServer = this.createProtocolServer(actor);
     let registeredSessionId: string | undefined;
 
     const cleanupSession = (id: string | undefined): void => {

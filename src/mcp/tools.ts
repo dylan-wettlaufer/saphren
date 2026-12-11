@@ -2,6 +2,7 @@ import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
 import { WorkspaceError, type PendingChange, type WorkspaceState } from "@core/index";
+import type { ProposalActor } from "@shared/workspace-types";
 
 /** Getter returning the currently open workspace state, or `null` if none is open. */
 export type WorkspaceStateGetter = () => WorkspaceState | null;
@@ -12,6 +13,8 @@ export interface RegisterSaphrenToolsOptions {
   getWorkspaceState: WorkspaceStateGetter;
   /** Optional hook invoked after a new edit proposal is queued. */
   onProposalCreated?: (proposal: PendingChange) => void;
+  /** Per-session MCP client identity extracted during the `initialize` handshake. */
+  actor?: ProposalActor;
 }
 
 const listFilesInputSchema = {
@@ -183,7 +186,8 @@ export function registerSaphrenTools(
   server: McpServer,
   options: RegisterSaphrenToolsOptions,
 ): void {
-  const { getWorkspaceState, onProposalCreated } = options;
+  const { getWorkspaceState, onProposalCreated, actor } = options;
+  const origin = { source: "mcp" as const, actor: actor ?? { name: "unknown" } };
 
   server.registerTool(
     "list_files",
@@ -282,7 +286,7 @@ export function registerSaphrenTools(
           }
         }
 
-        const proposal = state.proposeEdit(path, newContent, reason);
+        const proposal = state.proposeEdit(path, newContent, reason, origin);
         onProposalCreated?.(proposal);
 
         return okResult({
@@ -311,7 +315,7 @@ export function registerSaphrenTools(
     },
     ({ path, content, reason }) =>
       runWithWorkspace(getWorkspaceState, (state) => {
-        const proposal = state.proposeCreateFile(path, content ?? "", reason);
+        const proposal = state.proposeCreateFile(path, content ?? "", reason, origin);
         onProposalCreated?.(proposal);
 
         return okResult({
@@ -340,7 +344,7 @@ export function registerSaphrenTools(
     },
     ({ path, reason }) =>
       runWithWorkspace(getWorkspaceState, (state) => {
-        const proposal = state.proposeCreateFolder(path, reason);
+        const proposal = state.proposeCreateFolder(path, reason, origin);
         onProposalCreated?.(proposal);
 
         return okResult({

@@ -1,6 +1,6 @@
 import { join } from "node:path";
 import { app, BrowserWindow, dialog, ipcMain, Menu, shell } from "electron";
-import { WorkspaceRegistry } from "@core/index";
+import { ProposalHistoryStore, WorkspaceRegistry } from "@core/index";
 import { McpConfigStore } from "@mcp/index";
 import {
   IPC_CHANNELS,
@@ -12,6 +12,7 @@ import {
   type DeleteEntryOptions,
   type IpcEventChannel,
   type IpcEventPayloadMap,
+  type ListProposalHistoryOptions,
   type McpInstallableAgentId,
   type OpenFileOptions,
   type SaveActiveFileOptions,
@@ -55,6 +56,9 @@ function createAppController(): AppController {
   const mcpConfigStore = new McpConfigStore({
     configFilePath: join(userDataDir, "mcp.json"),
   });
+  const proposalHistoryStore = new ProposalHistoryStore({
+    historyDir: join(userDataDir, "proposal-history"),
+  });
 
   return new AppController({
     pickFolder,
@@ -64,9 +68,13 @@ function createAppController(): AppController {
     trashItem: (targetPath) => shell.trashItem(targetPath),
     registry,
     mcpConfigStore,
+    proposalHistoryStore,
     emit: broadcastEvent,
     onWatcherError: (error) => {
       console.error("[saphren] workspace watcher error:", error);
+    },
+    onHistoryError: (error) => {
+      console.error("[saphren] proposal history error:", error);
     },
   });
 }
@@ -222,6 +230,15 @@ function registerIpcHandlers(appController: AppController): void {
     appController.rejectProposal(id),
   );
   ipcMain.handle(IPC_CHANNELS.PROPOSALS_ACCEPT_ALL, () => appController.acceptAllProposals());
+
+  ipcMain.handle(
+    IPC_CHANNELS.HISTORY_LIST,
+    (_event, options?: ListProposalHistoryOptions) => appController.listProposalHistory(options),
+  );
+  ipcMain.handle(IPC_CHANNELS.HISTORY_GET, (_event, id: string) =>
+    appController.getProposalHistoryEntry(id),
+  );
+  ipcMain.handle(IPC_CHANNELS.HISTORY_CLEAR, () => appController.clearProposalHistory());
 
   ipcMain.handle(IPC_CHANNELS.MCP_START, () => appController.startMcp());
   ipcMain.handle(IPC_CHANNELS.MCP_STOP, () => appController.stopMcp());

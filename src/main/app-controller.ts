@@ -4,11 +4,13 @@ import {
   computeRenamedFolderRelativePath,
   computeRenamedRelativePath,
   isSameWorkspacePath,
+  ProposalHistoryStore,
   WorkspaceError,
   WorkspaceRegistry,
   WorkspaceState,
   WorkspaceWatcher,
   type DeleteImpact,
+  type ProposalHistoryRecord,
   type WorkspaceKind,
   type WorkspaceWatcherOptions,
 } from "@core/index";
@@ -43,6 +45,7 @@ import {
   type DeleteImpactView,
   type IpcEventChannel,
   type IpcEventPayloadMap,
+  type ListProposalHistoryOptions,
   type McpAgentsSnapshot,
   type McpInstallAgentResult,
   type McpInstallableAgentId,
@@ -53,6 +56,8 @@ import {
   type OpenFileBuffer,
   type OpenFileOptions,
   type PendingChange,
+  type ProposalHistoryEntry,
+  type ProposalHistorySummary,
   type RemoveWorkspaceResult,
   type RenameFileAtPathResult,
   type RenameFileResult,
@@ -111,6 +116,8 @@ export interface AppControllerOptions {
   registry?: WorkspaceRegistry;
   /** Optional persistent MCP configuration store (`userData/mcp.json`). */
   mcpConfigStore?: McpConfigStore;
+  /** Optional persistent per-workspace accepted proposal history store (`userData/proposal-history/`). */
+  proposalHistoryStore?: ProposalHistoryStore;
   /** Pushes typed events to any attached renderer windows. */
   emit?: IpcEventEmitter;
   /** Optional `WorkspaceWatcher` configuration (e.g., shorter debounce in tests). */
@@ -131,6 +138,8 @@ export interface AppControllerOptions {
   agentEnvironment?: McpAgentEnvironmentOptions;
   /** Optional callback for non-fatal background watcher errors. */
   onWatcherError?: (error: Error) => void;
+  /** Optional callback for non-fatal proposal history persistence errors. */
+  onHistoryError?: (error: Error) => void;
   /** Debounce delay in milliseconds before auto-saving dirty edits (defaults to 2000ms). */
   autoSaveDelayMs?: number;
 }
@@ -153,6 +162,7 @@ export class AppController {
   private readonly trashItemFn?: (targetPath: string) => Promise<void>;
   private readonly registry?: WorkspaceRegistry;
   private readonly mcpConfigStore?: McpConfigStore;
+  private readonly proposalHistoryStore?: ProposalHistoryStore;
   private readonly emitFn?: IpcEventEmitter;
   private readonly watcherOptions?: WorkspaceWatcherOptions;
   private readonly mcpOptions?: Pick<
@@ -166,6 +176,7 @@ export class AppController {
   private readonly createMcpServerFn: (options: SaphrenMcpServerOptions) => ControllerMcpServer;
   private readonly agentEnvironment?: McpAgentEnvironmentOptions;
   private readonly onWatcherError?: (error: Error) => void;
+  private readonly onHistoryError?: (error: Error) => void;
   private readonly autoSaveDelayMs: number;
 
   private workspaceState: WorkspaceState | null = null;
@@ -193,6 +204,7 @@ export class AppController {
     this.trashItemFn = options.trashItem;
     this.registry = options.registry;
     this.mcpConfigStore = options.mcpConfigStore;
+    this.proposalHistoryStore = options.proposalHistoryStore;
     this.emitFn = options.emit;
     this.watcherOptions = options.watcherOptions;
     this.mcpOptions = options.mcpOptions;
@@ -201,6 +213,7 @@ export class AppController {
     this.createMcpServerFn = options.createMcpServer ?? ((opts) => new SaphrenMcpServer(opts));
     this.agentEnvironment = options.agentEnvironment;
     this.onWatcherError = options.onWatcherError;
+    this.onHistoryError = options.onHistoryError;
     this.autoSaveDelayMs = Math.max(0, options.autoSaveDelayMs ?? DEFAULT_AUTO_SAVE_DELAY_MS);
   }
 
@@ -396,6 +409,8 @@ export class AppController {
       };
     }
 
+    this.deleteWorkspaceHistoryBestEffort(removal.removed.path);
+
     let notice: string | null = null;
     if (removal.wasActive) {
       await this.teardownActiveWorkspace();
@@ -416,10 +431,12 @@ export class AppController {
           notice = `Could not open workspace "${removal.nextValid.name}": ${detail}`;
           this.emit(IPC_CHANNELS.EVENT_TREE_UPDATED, { files: [], folders: [] });
           this.emit(IPC_CHANNELS.EVENT_PROPOSALS_UPDATED, []);
+          this.emit(IPC_CHANNELS.EVENT_PROPOSAL_HISTORY_UPDATED, []);
         }
       } else {
         this.emit(IPC_CHANNELS.EVENT_TREE_UPDATED, { files: [], folders: [] });
         this.emit(IPC_CHANNELS.EVENT_PROPOSALS_UPDATED, []);
+        this.emit(IPC_CHANNELS.EVENT_PROPOSAL_HISTORY_UPDATED, []);
       }
     }
 
@@ -577,6 +594,7 @@ export class AppController {
       await nextWatcher.stop().catch(() => {});
       this.emit(IPC_CHANNELS.EVENT_TREE_UPDATED, { files: [], folders: [] });
       this.emit(IPC_CHANNELS.EVENT_PROPOSALS_UPDATED, []);
+      this.emit(IPC_CHANNELS.EVENT_PROPOSAL_HISTORY_UPDATED, []);
       throw err;
     }
 
@@ -604,6 +622,10 @@ export class AppController {
     const tree = nextState.listTree();
     this.emit(IPC_CHANNELS.EVENT_TREE_UPDATED, tree);
     this.emit(IPC_CHANNELS.EVENT_PROPOSALS_UPDATED, []);
+    this.emit(
+      IPC_CHANNELS.EVENT_PROPOSAL_HISTORY_UPDATED,
+      this.listProposalHistoryBestEffort(nextState.root),
+    );
 
     return {
       ...(meta ? { id: meta.id, name: meta.name, kind: meta.kind } : {}),
@@ -1169,10 +1191,10 @@ export class AppController {
     return this.workspaceState.listProposals();
   }
 
-  /** Accepts a pending proposal by ID and pushes updated tree/proposals when resolved. */
+  /** Accepts a pending proposal by ID and pushes updated tree/proposals/history when resolved. */
   acceptProposal(id: string, options?: AcceptProposalOptions): AcceptProposalResult {
     const state = this.requireWorkspace();
-    const result = state.acceptProposal(id, options);
+    const { result, historyRecord } = state.acceptProposalWithRecord(id, options);
     if (result.status === "accepted") {
       if (result.kind === "create_file" || result.kind === "create_folder") {
         this.emit(IPC_CHANNELS.EVENT_TREE_UPDATED, state.listTree());
@@ -1181,6 +1203,9 @@ export class AppController {
         this.clearAutoSaveTimer();
       }
       this.pushProposalsUpdated();
+      if (historyRecord) {
+        this.recordProposalHistoryBestEffort(state.root, [historyRecord]);
+      }
     }
     return result;
   }
@@ -1192,10 +1217,10 @@ export class AppController {
     this.pushProposalsUpdated();
   }
 
-  /** Accepts all non-conflicting pending proposals and pushes updated tree/proposals if any resolved. */
+  /** Accepts all non-conflicting pending proposals and pushes updated tree/proposals/history if any resolved. */
   acceptAllProposals(): AcceptAllProposalsResult {
     const state = this.requireWorkspace();
-    const result = state.acceptAllProposals();
+    const { result, historyRecords } = state.acceptAllProposalsWithRecords();
     if (result.accepted.length > 0) {
       if (
         result.accepted.some(
@@ -1208,8 +1233,76 @@ export class AppController {
         this.clearAutoSaveTimer();
       }
       this.pushProposalsUpdated();
+      if (historyRecords.length > 0) {
+        this.recordProposalHistoryBestEffort(state.root, historyRecords);
+      }
     }
     return result;
+  }
+
+  /** Lists accepted proposal history summaries for the active workspace, newest first. */
+  listProposalHistory(options?: ListProposalHistoryOptions): ProposalHistorySummary[] {
+    if (!this.workspaceState || !this.proposalHistoryStore) {
+      return [];
+    }
+    return this.proposalHistoryStore.list(this.workspaceState.root, options);
+  }
+
+  /** Loads a full accepted proposal history entry (with computed diff lines) by ID. */
+  getProposalHistoryEntry(id: string): ProposalHistoryEntry | null {
+    if (!this.workspaceState || !this.proposalHistoryStore) {
+      return null;
+    }
+    return this.proposalHistoryStore.get(this.workspaceState.root, id);
+  }
+
+  /** Clears all accepted proposal history for the active workspace and notifies the renderer. */
+  clearProposalHistory(): void {
+    this.assertNotDisposed();
+    if (!this.workspaceState || !this.proposalHistoryStore) {
+      return;
+    }
+    this.proposalHistoryStore.clear(this.workspaceState.root);
+    this.emit(IPC_CHANNELS.EVENT_PROPOSAL_HISTORY_UPDATED, []);
+  }
+
+  private recordProposalHistoryBestEffort(
+    workspaceRoot: string,
+    records: readonly ProposalHistoryRecord[],
+  ): void {
+    if (!this.proposalHistoryStore || records.length === 0) {
+      return;
+    }
+    try {
+      const summaries = this.proposalHistoryStore.append(workspaceRoot, records);
+      this.emit(IPC_CHANNELS.EVENT_PROPOSAL_HISTORY_UPDATED, summaries);
+    } catch (err) {
+      // Never fail an already-applied proposal accept due to auxiliary history I/O errors.
+      this.onHistoryError?.(err instanceof Error ? err : new Error(String(err)));
+    }
+  }
+
+  private listProposalHistoryBestEffort(workspaceRoot: string): ProposalHistorySummary[] {
+    if (!this.proposalHistoryStore) {
+      return [];
+    }
+    try {
+      return this.proposalHistoryStore.list(workspaceRoot);
+    } catch (err) {
+      this.onHistoryError?.(err instanceof Error ? err : new Error(String(err)));
+      return [];
+    }
+  }
+
+  private deleteWorkspaceHistoryBestEffort(workspaceRoot: string): void {
+    if (!this.proposalHistoryStore) {
+      return;
+    }
+    try {
+      this.proposalHistoryStore.deleteForWorkspace(workspaceRoot);
+    } catch (err) {
+      this.onHistoryError?.(err instanceof Error ? err : new Error(String(err)));
+    }
   }
 
   /** Returns the current MCP server runtime status, configured port, and any startup error. */

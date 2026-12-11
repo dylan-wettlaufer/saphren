@@ -84,7 +84,10 @@ function sendRawHttpRequest(options: {
   });
 }
 
-async function connectClient(status: McpServerStatus): Promise<ConnectedClient> {
+async function connectClient(
+  status: McpServerStatus,
+  clientInfo: { name: string; version: string } = { name: "saphren-test-client", version: "0.1.0" },
+): Promise<ConnectedClient> {
   if (!status.url) {
     throw new Error("Server status URL is null");
   }
@@ -95,7 +98,7 @@ async function connectClient(status: McpServerStatus): Promise<ConnectedClient> 
       },
     },
   });
-  const client = new Client({ name: "saphren-test-client", version: "0.1.0" });
+  const client = new Client(clientInfo);
   await client.connect(transport);
   return { client, transport };
 }
@@ -939,6 +942,74 @@ describe("SaphrenMcpServer", () => {
         }),
       );
       expect(nonMdErr).toContain("UnsupportedFileType");
+    });
+
+    it("binds per-session clientInfo actor independently across concurrent clients and defaults when omitted", async () => {
+      const wsDir = makeTempDir("saphren-mcp-actor-");
+      tempDirs.push(wsDir);
+      writeFile(wsDir, "a.md", "# A\n");
+      writeFile(wsDir, "b.md", "# B\n");
+      const state = WorkspaceState.open(wsDir);
+
+      const server = new SaphrenMcpServer({
+        getWorkspaceState: () => state,
+        port: 0,
+      });
+      servers.push(server);
+      const status = await server.start();
+
+      // Connect two concurrent MCP clients with distinct clientInfo identities.
+      const claudeConn = await connectClient(status, { name: "claude-code", version: "1.2.0" });
+      clients.push(claudeConn);
+      const cursorConn = await connectClient(status, { name: "cursor", version: "2.4.1" });
+      clients.push(cursorConn);
+
+      // Client 1 proposes AFTER Client 2 initialized to ensure no singleton overwrite occurs.
+      const editA = parseToolJson<{ id: string }>(
+        await claudeConn.client.callTool({
+          name: "propose_edit",
+          arguments: { path: "a.md", newContent: "# A updated\n", reason: "Claude edit" },
+        }),
+      );
+      const editB = parseToolJson<{ id: string }>(
+        await cursorConn.client.callTool({
+          name: "propose_edit",
+          arguments: { path: "b.md", newContent: "# B updated\n", reason: "Cursor edit" },
+        }),
+      );
+      const createFolder = parseToolJson<{ id: string }>(
+        await claudeConn.client.callTool({
+          name: "propose_create_folder",
+          arguments: { path: "notes", reason: "Claude folder" },
+        }),
+      );
+
+      expect(state.getProposal(editA.id)?.source).toBe("mcp");
+      expect(state.getProposal(editA.id)?.actor).toEqual({
+        name: "claude-code",
+        version: "1.2.0",
+      });
+      expect(state.getProposal(editB.id)?.source).toBe("mcp");
+      expect(state.getProposal(editB.id)?.actor).toEqual({
+        name: "cursor",
+        version: "2.4.1",
+      });
+      expect(state.getProposal(createFolder.id)?.actor).toEqual({
+        name: "claude-code",
+        version: "1.2.0",
+      });
+
+      // Raw initialize request with blank clientInfo.name defaults actor to { name: "unknown" }.
+      const anonConn = await connectClient(status, { name: "   ", version: "" });
+      clients.push(anonConn);
+      const anonCreate = parseToolJson<{ id: string }>(
+        await anonConn.client.callTool({
+          name: "propose_create_file",
+          arguments: { path: "anon.md", content: "hi\n", reason: "Anon create" },
+        }),
+      );
+      expect(state.getProposal(anonCreate.id)?.source).toBe("mcp");
+      expect(state.getProposal(anonCreate.id)?.actor).toEqual({ name: "unknown" });
     });
   });
 });

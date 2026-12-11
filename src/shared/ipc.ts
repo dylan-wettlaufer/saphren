@@ -5,14 +5,20 @@ import type {
   CloseActiveFileOptions,
   DeleteEntryKind,
   DiffLine,
+  ListProposalHistoryOptions,
   McpAgentStatus,
   McpAgentsSnapshot,
   McpInstallableAgentId,
   OpenFileBuffer,
   OpenFileOptions,
   PendingChange,
+  ProposalActor,
   ProposalConflictReason,
+  ProposalHistoryEntry,
+  ProposalHistoryKind,
+  ProposalHistorySummary,
   ProposalKind,
+  ProposalSource,
   SaveActiveFileOptions,
   SaveActiveFileResult,
   WorkspaceKind,
@@ -31,14 +37,20 @@ export type {
   CloseActiveFileOptions,
   DeleteEntryKind,
   DiffLine,
+  ListProposalHistoryOptions,
   McpAgentStatus,
   McpAgentsSnapshot,
   McpInstallableAgentId,
   OpenFileBuffer,
   OpenFileOptions,
   PendingChange,
+  ProposalActor,
   ProposalConflictReason,
+  ProposalHistoryEntry,
+  ProposalHistoryKind,
+  ProposalHistorySummary,
   ProposalKind,
+  ProposalSource,
   SaveActiveFileOptions,
   SaveActiveFileResult,
   WorkspaceListItem,
@@ -84,6 +96,10 @@ export const IPC_CHANNELS = {
   PROPOSALS_REJECT: "proposals:reject",
   PROPOSALS_ACCEPT_ALL: "proposals:accept-all",
 
+  HISTORY_LIST: "proposal-history:list",
+  HISTORY_GET: "proposal-history:get",
+  HISTORY_CLEAR: "proposal-history:clear",
+
   MCP_START: "mcp:start",
   MCP_STOP: "mcp:stop",
   MCP_GET_STATUS: "mcp:get-status",
@@ -100,6 +116,7 @@ export const IPC_CHANNELS = {
   EVENT_FILE_RELOADED: "file:reloaded",
   EVENT_EXTERNAL_CONFLICT: "file:external-conflict",
   EVENT_PROPOSALS_UPDATED: "proposals:updated",
+  EVENT_PROPOSAL_HISTORY_UPDATED: "proposal-history:updated",
   EVENT_MCP_STATUS_CHANGED: "mcp:status-changed",
 } as const;
 
@@ -299,6 +316,7 @@ export interface IpcEventPayloadMap {
   readonly [IPC_CHANNELS.EVENT_FILE_RELOADED]: OpenFileBuffer;
   readonly [IPC_CHANNELS.EVENT_EXTERNAL_CONFLICT]: OpenFileBuffer;
   readonly [IPC_CHANNELS.EVENT_PROPOSALS_UPDATED]: readonly PendingChange[];
+  readonly [IPC_CHANNELS.EVENT_PROPOSAL_HISTORY_UPDATED]: readonly ProposalHistorySummary[];
   readonly [IPC_CHANNELS.EVENT_MCP_STATUS_CHANGED]: McpStatus;
 }
 
@@ -355,6 +373,11 @@ export interface SaphrenApi {
     reject: (id: string) => Promise<void>;
     acceptAll: () => Promise<AcceptAllProposalsResult>;
   };
+  history: {
+    list: (options?: ListProposalHistoryOptions) => Promise<ProposalHistorySummary[]>;
+    get: (id: string) => Promise<ProposalHistoryEntry | null>;
+    clear: () => Promise<void>;
+  };
   mcp: {
     start: () => Promise<McpStatus>;
     stop: () => Promise<McpStatus>;
@@ -373,5 +396,6 @@ export interface SaphrenApi {
   onFileReloaded: (listener: (buffer: OpenFileBuffer) => void) => Unsubscribe;
   onExternalConflict: (listener: (buffer: OpenFileBuffer) => void) => Unsubscribe;
   onProposalsUpdated: (listener: (proposals: PendingChange[]) => void) => Unsubscribe;
+  onProposalHistoryUpdated: (listener: (entries: ProposalHistorySummary[]) => void) => Unsubscribe;
   onMcpStatusChanged: (listener: (status: McpStatus) => void) => Unsubscribe;
 }
