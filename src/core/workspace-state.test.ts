@@ -1618,4 +1618,217 @@ describe("WorkspaceState proposals", () => {
       expect(extConflict.conflict.canForceOverwrite).toBe(false);
     }
   });
+
+  it("reverts edit, force-overwritten create_file, move, and delete history records with conflict guards", () => {
+    const dir = makeTempDir();
+    fs.mkdirSync(path.join(dir, "docs/sub"), { recursive: true });
+    fs.writeFileSync(path.join(dir, "notes.md"), "v1\n");
+    fs.writeFileSync(path.join(dir, "docs/sub/guide.md"), "# Guide\n");
+    fs.writeFileSync(path.join(dir, "trash.md"), "# Trashed\n");
+
+    const state = WorkspaceState.open(dir);
+
+    // 1. Edit revert: updates disk and active buffer, detects hash_mismatch & external_conflict,
+    // supports force restore after deletion, and blocks already_reverted.
+    state.openFile("notes.md");
+    const editProp = state.proposeEdit("notes.md", "v2\n", "Update notes");
+    const { historyRecord: editRecord } = state.acceptProposalWithRecord(editProp.id);
+    expect(editRecord).not.toBeNull();
+    expect(state.activeFile?.content).toBe("v2\n");
+
+    // Diverging buffer triggers hash_mismatch with canForceRevert: true.
+    state.updateBuffer("notes.md", "user edited v3\n");
+    const editConflict = state.revertHistoryRecord(editRecord!);
+    expect(editConflict).toMatchObject({
+      status: "conflict",
+      conflictReason: "hash_mismatch",
+      canForceRevert: true,
+    });
+
+    // Reverting cleanly after restoring matching content updates disk and active buffer.
+    state.updateBuffer("notes.md", "v2\n");
+    const revertedEdit = state.revertHistoryRecord(editRecord!);
+    expect(revertedEdit.status).toBe("reverted");
+    if (revertedEdit.status === "reverted") {
+      expect(revertedEdit.openFile?.content).toBe("v1\n");
+      expect(revertedEdit.openFile?.isDirty).toBe(false);
+    }
+    expect(fs.readFileSync(path.join(dir, "notes.md"), "utf8")).toBe("v1\n");
+
+    // Already reverted record cannot be reverted twice.
+    const alreadyReverted = state.revertHistoryRecord({
+      ...editRecord!,
+      revertedAt: "2026-12-10T22:00:00.000Z",
+    });
+    expect(alreadyReverted).toMatchObject({
+      status: "conflict",
+      conflictReason: "already_reverted",
+      canForceRevert: false,
+    });
+
+    // Deleted file can still be force-reverted back to beforeContent.
+    state.closeActiveFile();
+    fs.rmSync(path.join(dir, "notes.md"));
+    const deletedRevertConflict = state.revertHistoryRecord(editRecord!);
+    expect(deletedRevertConflict).toMatchObject({
+      status: "conflict",
+      conflictReason: "hash_mismatch",
+      currentHash: null,
+      canForceRevert: true,
+    });
+    const forcedRestore = state.revertHistoryRecord(editRecord!, { force: true });
+    expect(forcedRestore.status).toBe("reverted");
+    expect(fs.readFileSync(path.join(dir, "notes.md"), "utf8")).toBe("v1\n");
+
+    // 2. Force-overwritten create_file (beforeContent !== null) restores prior file content.
+    const createOver = state.proposeCreateFile("overwrite.md", "replaced\n", "Replace");
+    fs.writeFileSync(path.join(dir, "overwrite.md"), "existing\n");
+    const { historyRecord: overRecord } = state.acceptProposalWithRecord(createOver.id, {
+      force: true,
+    });
+    expect(overRecord?.beforeContent).toBe("existing\n");
+    const revertedOver = state.revertHistoryRecord(overRecord!);
+    expect(revertedOver.status).toBe("reverted");
+    expect(fs.readFileSync(path.join(dir, "overwrite.md"), "utf8")).toBe("existing\n");
+
+    // 3. Move revert for folder moves back to previousPath, remaps active buffer and pending proposals.
+    state.openFile("docs/sub/guide.md");
+    const folderMove = state.proposeMove("docs", "archive/docs", "Archive docs");
+    const { historyRecord: moveRecord } = state.acceptProposalWithRecord(folderMove.id);
+    expect(moveRecord?.entryKind).toBe("folder");
+    expect(moveRecord?.previousPath).toBe("docs");
+    const childEdit = state.proposeEdit("archive/docs/sub/guide.md", "# Guide v2\n", "Edit child");
+
+    // Occupied original path blocks move revert with already_exists.
+    fs.mkdirSync(path.join(dir, "docs"), { recursive: true });
+    expect(state.revertHistoryRecord(moveRecord!)).toMatchObject({
+      status: "conflict",
+      conflictReason: "already_exists",
+      canForceRevert: false,
+    });
+    fs.rmSync(path.join(dir, "docs"), { recursive: true, force: true });
+
+    const revertedMove = state.revertHistoryRecord(moveRecord!);
+    expect(revertedMove).toMatchObject({
+      status: "reverted",
+      kind: "move",
+      path: "archive/docs",
+      restoredPath: "docs",
+      entryKind: "folder",
+    });
+    expect(state.activeFile?.path).toBe("docs/sub/guide.md");
+    expect(state.getProposal(childEdit.id)?.path).toBe("docs/sub/guide.md");
+    expect(fs.existsSync(path.join(dir, "archive/docs"))).toBe(false);
+
+    // 4. Delete revert restores file content and detects already_exists unless forced.
+    const delProp = state.proposeDelete("trash.md", "Remove");
+    const preparedDel = state.prepareDeleteProposal(delProp.id);
+    expect(preparedDel.status).toBe("ready");
+    if (preparedDel.status === "ready") {
+      fs.rmSync(path.join(dir, "trash.md"));
+      const { historyRecord: delRecord } = state.completeDeleteProposalWithRecord(
+        delProp.id,
+        preparedDel.impact,
+        preparedDel.beforeContent,
+      );
+      expect(delRecord?.entryKind).toBe("file");
+      expect(delRecord?.beforeContent).toBe("# Trashed\n");
+
+      const restoredDel = state.revertHistoryRecord(delRecord!);
+      expect(restoredDel.status).toBe("reverted");
+      expect(fs.readFileSync(path.join(dir, "trash.md"), "utf8")).toBe("# Trashed\n");
+
+      // Re-reverting a copy (without revertedAt) hits already_exists and supports force: true.
+      fs.writeFileSync(path.join(dir, "trash.md"), "# User replacement\n");
+      expect(state.revertHistoryRecord(delRecord!)).toMatchObject({
+        status: "conflict",
+        conflictReason: "already_exists",
+        canForceRevert: true,
+      });
+      expect(state.revertHistoryRecord(delRecord!, { force: true }).status).toBe("reverted");
+      expect(fs.readFileSync(path.join(dir, "trash.md"), "utf8")).toBe("# Trashed\n");
+    }
+
+    // Deleted folder record (beforeContent === null) returns unsupported.
+    expect(
+      state.revertHistoryRecord({
+        id: "del-folder-hist",
+        proposalId: "p-del-dir",
+        kind: "delete",
+        path: "old-dir",
+        entryKind: "folder",
+        source: "mcp",
+        actor: { name: "claude-code" },
+        reason: "Remove dir",
+        proposedAt: "2026-12-10T21:00:00.000Z",
+        acceptedAt: "2026-12-10T21:01:00.000Z",
+        forceOverwritten: false,
+        baseHash: null,
+        resultHash: null,
+        addedLines: 0,
+        removedLines: 0,
+        beforeContent: null,
+        afterContent: null,
+      }),
+    ).toMatchObject({
+      status: "conflict",
+      conflictReason: "unsupported",
+      canForceRevert: false,
+    });
+  });
+
+  it("validates prepareTrashRevert for created files and folders across clean, modified, non-empty, and missing cases", () => {
+    const dir = makeTempDir();
+    const state = WorkspaceState.open(dir);
+
+    const createFileProp = state.proposeCreateFile("created.md", "# Created\n", "Create note");
+    const { historyRecord: fileRecord } = state.acceptProposalWithRecord(createFileProp.id);
+    expect(fileRecord?.beforeContent).toBeNull();
+
+    // Clean created file is ready for trash.
+    const cleanFile = state.prepareTrashRevert(fileRecord!);
+    expect(cleanFile.status).toBe("ready");
+
+    // Modified created file hits hash_mismatch until forced.
+    state.openFile("created.md");
+    state.updateBuffer("created.md", "# Modified\n");
+    const modConflict = state.prepareTrashRevert(fileRecord!);
+    expect(modConflict).toMatchObject({
+      status: "conflict",
+      conflict: { conflictReason: "hash_mismatch", canForceRevert: true },
+    });
+    expect(state.prepareTrashRevert(fileRecord!, { force: true }).status).toBe("ready");
+
+    // External conflict on active file blocks prepareTrashRevert.
+    fs.writeFileSync(path.join(dir, "created.md"), "# Disk changed\n");
+    state.syncActiveFileWithDisk();
+    expect(state.prepareTrashRevert(fileRecord!, { force: true })).toMatchObject({
+      status: "conflict",
+      conflict: { conflictReason: "external_conflict", canForceRevert: false },
+    });
+
+    // Created folder: empty is ready, non-empty yields folder_not_empty with counts and allows force.
+    const createFolderProp = state.proposeCreateFolder("new-dir", "Create dir");
+    const { historyRecord: folderRecord } = state.acceptProposalWithRecord(createFolderProp.id);
+    expect(state.prepareTrashRevert(folderRecord!).status).toBe("ready");
+
+    fs.writeFileSync(path.join(dir, "new-dir/added.md"), "# Added\n");
+    const nonEmpty = state.prepareTrashRevert(folderRecord!);
+    expect(nonEmpty).toMatchObject({
+      status: "conflict",
+      conflict: {
+        conflictReason: "folder_not_empty",
+        canForceRevert: true,
+        folderSummary: { fileCount: 1, folderCount: 0 },
+      },
+    });
+    expect(state.prepareTrashRevert(folderRecord!, { force: true }).status).toBe("ready");
+
+    // Missing target yields source_missing.
+    fs.rmSync(path.join(dir, "new-dir"), { recursive: true, force: true });
+    expect(state.prepareTrashRevert(folderRecord!)).toMatchObject({
+      status: "conflict",
+      conflict: { conflictReason: "source_missing", canForceRevert: false },
+    });
+  });
 });

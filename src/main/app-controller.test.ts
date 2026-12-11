@@ -2055,4 +2055,160 @@ describe("AppController", () => {
       vi.useRealTimers();
     }
   });
+
+  it("reverts accepted edit, create_file, create_folder, move, and delete history entries via AppController", async () => {
+    const base = createWorkspaceDir({});
+    const historyDir = path.join(base, "proposal-history");
+    const registryFilePath = path.join(base, "workspaces.json");
+    const defaultWorkspacesDir = path.join(base, "Saphren");
+    const workspaceDir = createWorkspaceDir({
+      "notes.md": "v1\n",
+      "remove.md": "bye\n",
+      "docs/guide.md": "# Guide\n",
+    });
+
+    const trashedPaths: string[] = [];
+    const historyStore = new ProposalHistoryStore({ historyDir });
+    const registry = new WorkspaceRegistry({ registryFilePath, defaultWorkspacesDir });
+    const { controller, events } = createController({
+      registry,
+      proposalHistoryStore: historyStore,
+      trashItem: async (targetPath) => {
+        trashedPaths.push(targetPath);
+        fs.rmSync(targetPath, { recursive: true, force: true });
+      },
+    });
+
+    await controller.openFolderPath(workspaceDir);
+    const mcpStatus = await controller.startMcp();
+    const conn = await connectMcpClient(mcpStatus, { name: "claude-code", version: "1.4.0" });
+    clients.push(conn);
+
+    // 1. Revert accepted edit: updates disk + active buffer, marks revertedAt, blocks second revert.
+    controller.openFile("notes.md");
+    const editProp = parseToolJson<{ id: string }>(
+      await conn.client.callTool({
+        name: "propose_edit",
+        arguments: { path: "notes.md", newContent: "v2\n", reason: "Update notes" },
+      }),
+    );
+    await controller.acceptProposal(editProp.id);
+    const editHistId = controller.listProposalHistory()[0]!.id;
+
+    // Modify buffer first to verify hash_mismatch conflict, then force: true succeeds.
+    controller.updateBuffer("v3 user edit\n");
+    const editConflict = await controller.revertProposalHistory(editHistId);
+    expect(editConflict).toMatchObject({
+      status: "conflict",
+      conflictReason: "hash_mismatch",
+      canForceRevert: true,
+    });
+
+    events.length = 0;
+    const revertedEdit = await controller.revertProposalHistory(editHistId, { force: true });
+    expect(revertedEdit.status).toBe("reverted");
+    expect(fs.readFileSync(path.join(workspaceDir, "notes.md"), "utf8")).toBe("v1\n");
+    expect(controller.getWorkspaceState()?.activeFile?.content).toBe("v1\n");
+    expect(controller.listProposalHistory()[0]).toMatchObject({
+      id: editHistId,
+      canRevert: false,
+    });
+    expect(controller.listProposalHistory()[0]?.revertedAt).toBeTruthy();
+    expect(events.some((e) => e.channel === IPC_CHANNELS.EVENT_PROPOSAL_HISTORY_UPDATED)).toBe(true);
+    expect(await controller.revertProposalHistory(editHistId)).toMatchObject({
+      status: "conflict",
+      conflictReason: "already_reverted",
+    });
+
+    // 2. Revert accepted create_file: closes active file if open, trashes file, updates tree.
+    const createFileProp = parseToolJson<{ id: string }>(
+      await conn.client.callTool({
+        name: "propose_create_file",
+        arguments: { path: "created.md", content: "# Created\n", reason: "Create note" },
+      }),
+    );
+    await controller.acceptProposal(createFileProp.id);
+    const createFileHistId = controller.listProposalHistory()[0]!.id;
+    controller.openFile("created.md");
+
+    events.length = 0;
+    const revertedCreateFile = await controller.revertProposalHistory(createFileHistId);
+    expect(revertedCreateFile).toMatchObject({
+      status: "reverted",
+      kind: "create_file",
+      path: "created.md",
+      closedActiveFile: true,
+    });
+    expect(fs.existsSync(path.join(workspaceDir, "created.md"))).toBe(false);
+    expect(controller.getWorkspaceState()?.activeFile).toBeNull();
+    expect(trashedPaths).toContain(path.join(controller.getWorkspaceState()!.root, "created.md"));
+    expect(events.some((e) => e.channel === IPC_CHANNELS.EVENT_TREE_UPDATED)).toBe(true);
+
+    // 3. Revert accepted create_folder: detects non-empty folder_not_empty and supports force: true.
+    const createDirProp = parseToolJson<{ id: string }>(
+      await conn.client.callTool({
+        name: "propose_create_folder",
+        arguments: { path: "scratch-dir", reason: "Create folder" },
+      }),
+    );
+    await controller.acceptProposal(createDirProp.id);
+    const createDirHistId = controller.listProposalHistory()[0]!.id;
+    fs.writeFileSync(path.join(workspaceDir, "scratch-dir/added.md"), "# Added\n");
+
+    const dirConflict = await controller.revertProposalHistory(createDirHistId);
+    expect(dirConflict).toMatchObject({
+      status: "conflict",
+      conflictReason: "folder_not_empty",
+      canForceRevert: true,
+      folderSummary: { fileCount: 1, folderCount: 0 },
+    });
+    const forcedDir = await controller.revertProposalHistory(createDirHistId, { force: true });
+    expect(forcedDir.status).toBe("reverted");
+    expect(fs.existsSync(path.join(workspaceDir, "scratch-dir"))).toBe(false);
+
+    // 4. Revert accepted move (folder): moves back to previousPath and updates active file.
+    controller.openFile("docs/guide.md");
+    const moveProp = parseToolJson<{ id: string }>(
+      await conn.client.callTool({
+        name: "propose_move",
+        arguments: { from: "docs", to: "archive/docs", reason: "Archive docs" },
+      }),
+    );
+    await controller.acceptProposal(moveProp.id);
+    expect(controller.getWorkspaceState()?.activeFile?.path).toBe("archive/docs/guide.md");
+    const moveHistId = controller.listProposalHistory()[0]!.id;
+
+    const revertedMove = await controller.revertProposalHistory(moveHistId);
+    expect(revertedMove).toMatchObject({
+      status: "reverted",
+      kind: "move",
+      path: "archive/docs",
+      restoredPath: "docs",
+      entryKind: "folder",
+    });
+    expect(controller.getWorkspaceState()?.activeFile?.path).toBe("docs/guide.md");
+    expect(fs.existsSync(path.join(workspaceDir, "docs/guide.md"))).toBe(true);
+
+    // 5. Revert accepted delete (file): restores deleted content and emits tree-updated.
+    const delProp = parseToolJson<{ id: string }>(
+      await conn.client.callTool({
+        name: "propose_delete",
+        arguments: { path: "remove.md", reason: "Delete note" },
+      }),
+    );
+    await controller.acceptProposal(delProp.id);
+    expect(fs.existsSync(path.join(workspaceDir, "remove.md"))).toBe(false);
+    const delHistId = controller.listProposalHistory()[0]!.id;
+
+    events.length = 0;
+    const revertedDel = await controller.revertProposalHistory(delHistId);
+    expect(revertedDel).toMatchObject({
+      status: "reverted",
+      kind: "delete",
+      path: "remove.md",
+      entryKind: "file",
+    });
+    expect(fs.readFileSync(path.join(workspaceDir, "remove.md"), "utf8")).toBe("bye\n");
+    expect(events.some((e) => e.channel === IPC_CHANNELS.EVENT_TREE_UPDATED)).toBe(true);
+  });
 });

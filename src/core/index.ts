@@ -11,6 +11,7 @@ export { WorkspaceError } from "./error";
 export { hashContent } from "./hash";
 export {
   ProposalHistoryStore,
+  toProposalHistorySummary,
   type ProposalHistoryRecord,
 } from "./proposal-history-store";
 export {

@@ -19,12 +19,14 @@ function makeRecord(overrides: Partial<ProposalHistoryRecord> = {}): ProposalHis
     proposalId: overrides.proposalId ?? "prop-1",
     kind: overrides.kind ?? "edit",
     path: overrides.path ?? "notes.md",
+    ...(overrides.entryKind !== undefined ? { entryKind: overrides.entryKind } : {}),
     ...(overrides.previousPath !== undefined ? { previousPath: overrides.previousPath } : {}),
     source: overrides.source ?? "mcp",
     actor: overrides.actor ?? { name: "claude-code", version: "1.0.0" },
     reason: overrides.reason ?? "Update notes",
     proposedAt: overrides.proposedAt ?? "2026-12-08T10:00:00.000Z",
     acceptedAt: overrides.acceptedAt ?? "2026-12-08T10:01:00.000Z",
+    ...(overrides.revertedAt !== undefined ? { revertedAt: overrides.revertedAt } : {}),
     forceOverwritten: overrides.forceOverwritten ?? false,
     ...(overrides.batchId !== undefined ? { batchId: overrides.batchId } : {}),
     baseHash:
@@ -253,5 +255,103 @@ describe("ProposalHistoryStore", () => {
     store.deleteForWorkspace(wsB);
     expect(store.list(wsB)).toEqual([]);
     expect(fs.existsSync(store.getHistoryFilePath(wsB))).toBe(false);
+  });
+
+  it("derives canRevert across kinds, persists entryKind/revertedAt, and updates via getRecord/markReverted", () => {
+    const historyDir = makeTempDir();
+    const workspaceRoot = makeTempDir();
+    const store = new ProposalHistoryStore({ historyDir });
+
+    store.append(workspaceRoot, [
+      makeRecord({ id: "r-edit", kind: "edit" }),
+      makeRecord({
+        id: "r-create-file",
+        kind: "create_file",
+        path: "new.md",
+        beforeContent: null,
+        baseHash: null,
+      }),
+      makeRecord({
+        id: "r-create-folder",
+        kind: "create_folder",
+        path: "docs",
+        beforeContent: null,
+        afterContent: null,
+        baseHash: null,
+        resultHash: null,
+      }),
+      makeRecord({
+        id: "r-move-ok",
+        kind: "move",
+        path: "dest.md",
+        previousPath: "src.md",
+        entryKind: "file",
+        beforeContent: null,
+        afterContent: null,
+        baseHash: null,
+        resultHash: null,
+      }),
+      makeRecord({
+        id: "r-move-missing-prev",
+        kind: "move",
+        path: "dest2.md",
+        beforeContent: null,
+        afterContent: null,
+        baseHash: null,
+        resultHash: null,
+      }),
+      makeRecord({
+        id: "r-del-file",
+        kind: "delete",
+        path: "trash.md",
+        entryKind: "file",
+        beforeContent: "saved\n",
+        afterContent: null,
+        resultHash: null,
+      }),
+      makeRecord({
+        id: "r-del-folder",
+        kind: "delete",
+        path: "old-dir",
+        entryKind: "folder",
+        beforeContent: null,
+        afterContent: null,
+        baseHash: null,
+        resultHash: null,
+      }),
+    ]);
+
+    const summaries = new Map(store.list(workspaceRoot).map((s) => [s.id, s]));
+    expect(summaries.get("r-edit")?.canRevert).toBe(true);
+    expect(summaries.get("r-create-file")?.canRevert).toBe(true);
+    expect(summaries.get("r-create-folder")?.canRevert).toBe(true);
+    expect(summaries.get("r-move-ok")?.canRevert).toBe(true);
+    expect(summaries.get("r-move-ok")?.entryKind).toBe("file");
+    expect(summaries.get("r-move-missing-prev")?.canRevert).toBe(false);
+    expect(summaries.get("r-del-file")?.canRevert).toBe(true);
+    expect(summaries.get("r-del-folder")?.canRevert).toBe(false);
+
+    expect(store.getRecord(workspaceRoot, "")).toBeNull();
+    expect(store.getRecord(workspaceRoot, "missing")).toBeNull();
+    expect(store.getRecord(workspaceRoot, "r-del-file")).toMatchObject({
+      id: "r-del-file",
+      entryKind: "file",
+      beforeContent: "saved\n",
+    });
+
+    expect(store.markReverted(workspaceRoot, "missing")).toBeNull();
+    const revertedAt = "2026-12-10T22:00:00.000Z";
+    const afterMark = store.markReverted(workspaceRoot, "r-edit", revertedAt);
+    expect(afterMark).not.toBeNull();
+    const editedSummary = afterMark!.find((s) => s.id === "r-edit");
+    expect(editedSummary?.revertedAt).toBe(revertedAt);
+    expect(editedSummary?.canRevert).toBe(false);
+
+    // Reload from a fresh store instance to confirm persistence on disk.
+    const reloaded = new ProposalHistoryStore({ historyDir });
+    const persistedRecord = reloaded.getRecord(workspaceRoot, "r-edit");
+    expect(persistedRecord?.revertedAt).toBe(revertedAt);
+    expect(persistedRecord).not.toHaveProperty("canRevert");
+    expect(reloaded.get(workspaceRoot, "r-edit")?.canRevert).toBe(false);
   });
 });

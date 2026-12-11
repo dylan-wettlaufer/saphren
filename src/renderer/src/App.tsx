@@ -12,6 +12,7 @@ import { NewWorkspaceModal } from "./components/NewWorkspaceModal";
 import { ProposalBanner } from "./components/ProposalBanner";
 import { ProposalHistoryBanner } from "./components/ProposalHistoryBanner";
 import { QuickSwitcherModal } from "./components/QuickSwitcherModal";
+import { RevertConflictDialog } from "./components/RevertConflictDialog";
 import { SettingsModal } from "./components/SettingsModal";
 import { Sidebar } from "./components/Sidebar";
 import { StatusBar } from "./components/StatusBar";
@@ -85,6 +86,7 @@ export default function App() {
     proposalViewMode,
     unsavedSwitchGuard,
     deleteConfirmGuard,
+    revertConflictGuard,
     proposalBusy,
     openFolder,
     createFile,
@@ -98,7 +100,7 @@ export default function App() {
 
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (unsavedSwitchGuard || deleteConfirmGuard || newWorkspaceModalOpen) {
+      if (unsavedSwitchGuard || deleteConfirmGuard || revertConflictGuard || newWorkspaceModalOpen) {
         return;
       }
 
@@ -243,6 +245,7 @@ export default function App() {
     proposalViewMode,
     unsavedSwitchGuard,
     deleteConfirmGuard,
+    revertConflictGuard,
     newWorkspaceModalOpen,
     quickSwitcherOpen,
     settingsModalOpen,
@@ -325,6 +328,7 @@ export default function App() {
             proposals={workspace.proposals}
             proposalHistory={workspace.proposalHistory}
             selectedHistoryId={workspace.selectedHistoryId}
+            revertingHistoryId={workspace.revertingHistoryId}
             activePath={workspace.openFile?.path ?? null}
             selectedProposalId={workspace.selectedProposalId}
             activeContentHash={workspace.openFile?.contentHash ?? null}
@@ -339,6 +343,7 @@ export default function App() {
             onSelectFile={(path) => void workspace.selectFile(path)}
             onSelectProposal={(id) => void workspace.selectProposal(id)}
             onSelectHistoryEntry={(id) => void workspace.selectHistoryEntry(id)}
+            onRevertHistoryEntry={(id) => void workspace.revertHistoryEntry(id)}
             onClearProposalHistory={workspace.clearProposalHistory}
             onSelectSearchMatch={(relPath, line, range) =>
               void workspace.openFileAtMatch(relPath, line, range)
@@ -467,7 +472,15 @@ export default function App() {
           {selectedHistoryEntry && (
             <ProposalHistoryBanner
               entry={selectedHistoryEntry}
-              fileExistsInWorkspace={workspace.files.includes(selectedHistoryEntry.path)}
+              fileExistsInWorkspace={workspace.files.includes(
+                selectedHistoryEntry.kind === "move" &&
+                  selectedHistoryEntry.revertedAt &&
+                  selectedHistoryEntry.previousPath
+                  ? selectedHistoryEntry.previousPath
+                  : selectedHistoryEntry.path,
+              )}
+              reverting={workspace.revertingHistoryId === selectedHistoryEntry.id}
+              onRevert={(id) => void workspace.revertHistoryEntry(id)}
               onOpenFile={(relPath) => void workspace.selectFile(relPath)}
               onClose={workspace.closeHistoryEntry}
             />
@@ -851,6 +864,16 @@ export default function App() {
           busy={workspace.deleteBusy}
           onCancel={workspace.cancelDeleteConfirm}
           onConfirm={(options) => void workspace.confirmDeleteEntry(options)}
+        />
+      )}
+
+      {workspace.revertConflictGuard && (
+        <RevertConflictDialog
+          key={`${workspace.revertConflictGuard.entry.id}:${workspace.revertConflictGuard.conflictReason}`}
+          conflict={workspace.revertConflictGuard}
+          busy={workspace.revertingHistoryId === workspace.revertConflictGuard.entry.id}
+          onCancel={workspace.cancelRevertConflict}
+          onConfirmForce={() => void workspace.confirmForceRevert()}
         />
       )}
     </div>

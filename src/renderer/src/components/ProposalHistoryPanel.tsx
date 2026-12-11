@@ -1,9 +1,13 @@
 import { useEffect, useMemo, useState } from "react";
+import Undo03Icon from "@hugeicons/core-free-icons/Undo03Icon";
+import { HugeiconsIcon } from "@hugeicons/react";
 import type { ProposalHistorySummary } from "@shared/ipc";
 import { splitRelativePath } from "@shared/quick-switcher";
 import type { HistoryFilterScope } from "../types";
 import {
+  formatExactTimestamp,
   formatHistoryKindLabel,
+  formatHistoryRevertTooltip,
   formatProposalOrigin,
   formatRelativeTime,
 } from "../utils/file-tree";
@@ -12,7 +16,9 @@ interface ProposalHistoryPanelProps {
   entries: readonly ProposalHistorySummary[];
   activePath: string | null;
   selectedHistoryId: string | null;
+  revertingHistoryId: string | null;
   onSelectEntry: (id: string) => void;
+  onRevertEntry: (id: string) => void;
   onClearHistory: () => Promise<void>;
 }
 
@@ -81,7 +87,9 @@ export function ProposalHistoryPanel({
   entries,
   activePath,
   selectedHistoryId,
+  revertingHistoryId,
   onSelectEntry,
+  onRevertEntry,
   onClearHistory,
 }: ProposalHistoryPanelProps) {
   const [scope, setScope] = useState<HistoryFilterScope>("all");
@@ -227,10 +235,13 @@ export function ProposalHistoryPanel({
                 </div>
                 {group.entries.map((entry) => {
                   const isSelected = selectedHistoryId === entry.id;
+                  const isReverted = entry.revertedAt !== undefined;
+                  const isReverting = revertingHistoryId === entry.id;
                   const { fileName, parentDir } = splitRelativePath(entry.path);
                   const kindLabels = formatHistoryKindLabel(entry.kind);
                   const origin = formatProposalOrigin(entry.source, entry.actor);
                   const relativeTime = formatRelativeTime(entry.acceptedAt, nowMs);
+                  const revertTooltip = formatHistoryRevertTooltip(entry);
                   const showDiffCounts =
                     entry.kind === "edit" ||
                     entry.kind === "create_file" ||
@@ -238,74 +249,105 @@ export function ProposalHistoryPanel({
                     entry.removedLines > 0;
 
                   return (
-                    <button
+                    <div
                       key={entry.id}
-                      type="button"
-                      onClick={() => onSelectEntry(entry.id)}
-                      aria-current={isSelected ? "true" : undefined}
                       className={
                         isSelected
-                          ? "flex w-full flex-col gap-1 rounded-[5px] bg-surface-selected px-2 py-2 text-left transition-colors duration-150"
-                          : "flex w-full flex-col gap-1 rounded-[5px] px-2 py-2 text-left transition-colors duration-150 hover:bg-surface-sidebar-hover"
+                          ? "group relative flex w-full rounded-[5px] bg-surface-selected transition-colors duration-150"
+                          : "group relative flex w-full rounded-[5px] transition-colors duration-150 hover:bg-surface-sidebar-hover"
                       }
                     >
-                      <div className="flex items-baseline justify-between gap-2">
-                        <span className="min-w-0 truncate text-xs/4 font-medium text-text-primary">
-                          {entry.kind === "create_folder" ? `${fileName}/` : fileName}
-                        </span>
-                        {relativeTime && (
-                          <span className="shrink-0 text-[10px]/4 text-text-muted">
-                            {relativeTime}
-                          </span>
-                        )}
-                      </div>
-
-                      {parentDir && (
-                        <div className="truncate font-mono text-[10px]/3.5 text-text-muted">
-                          {parentDir}/
-                        </div>
-                      )}
-
-                      <p className="line-clamp-2 text-[11px]/4 break-words text-text-reason">
-                        {entry.reason.trim() || "No reason provided."}
-                      </p>
-
-                      <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-[10px]/3.5">
-                        <span
+                      <button
+                        type="button"
+                        onClick={() => onSelectEntry(entry.id)}
+                        aria-current={isSelected ? "true" : undefined}
+                        className="flex min-w-0 grow flex-col gap-1 rounded-[5px] px-2 py-2 text-left focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent"
+                      >
+                        <div
                           className={
-                            entry.kind === "create_file" || entry.kind === "create_folder"
-                              ? "font-medium text-diff-add"
-                              : entry.kind === "delete"
-                                ? "font-medium text-diff-remove"
-                                : "text-text-secondary"
+                            !isReverted
+                              ? "flex items-baseline justify-between gap-2 pr-7"
+                              : "flex items-baseline justify-between gap-2"
                           }
                         >
-                          {kindLabels.compact}
-                        </span>
-                        <span
-                          title={origin.tooltip}
-                          className="max-w-36 truncate rounded bg-surface-elevated px-1 py-px text-text-muted"
-                        >
-                          {origin.badge}
-                        </span>
-                        {showDiffCounts && (
-                          <span className="flex items-center gap-1 font-mono">
-                            <span className="text-diff-add">+{entry.addedLines}</span>
-                            {entry.removedLines > 0 && (
-                              <span className="text-diff-remove">−{entry.removedLines}</span>
-                            )}
+                          <span className="min-w-0 truncate text-xs/4 font-medium text-text-primary">
+                            {entry.kind === "create_folder" ? `${fileName}/` : fileName}
                           </span>
+                          {relativeTime && (
+                            <span className="shrink-0 text-[10px]/4 text-text-muted">
+                              {relativeTime}
+                            </span>
+                          )}
+                        </div>
+
+                        {parentDir && (
+                          <div className="truncate font-mono text-[10px]/3.5 text-text-muted">
+                            {parentDir}/
+                          </div>
                         )}
-                        {entry.forceOverwritten && (
+
+                        <p className="line-clamp-2 text-[11px]/4 break-words text-text-reason">
+                          {entry.reason.trim() || "No reason provided."}
+                        </p>
+
+                        <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-[10px]/3.5">
                           <span
-                            title="Accepted by force-overwriting a conflict"
-                            className="rounded bg-conflict-bg px-1 py-px text-conflict-title"
+                            className={
+                              entry.kind === "create_file" || entry.kind === "create_folder"
+                                ? "font-medium text-diff-add"
+                                : entry.kind === "delete"
+                                  ? "font-medium text-diff-remove"
+                                  : "text-text-secondary"
+                            }
                           >
-                            Overwritten
+                            {kindLabels.compact}
                           </span>
-                        )}
-                      </div>
-                    </button>
+                          <span
+                            title={origin.tooltip}
+                            className="max-w-36 truncate rounded bg-surface-elevated px-1 py-px text-text-muted"
+                          >
+                            {origin.badge}
+                          </span>
+                          {showDiffCounts && (
+                            <span className="flex items-center gap-1 font-mono">
+                              <span className="text-diff-add">+{entry.addedLines}</span>
+                              {entry.removedLines > 0 && (
+                                <span className="text-diff-remove">−{entry.removedLines}</span>
+                              )}
+                            </span>
+                          )}
+                          {entry.forceOverwritten && (
+                            <span
+                              title="Accepted by force-overwriting a conflict"
+                              className="rounded bg-conflict-bg px-1 py-px text-conflict-title"
+                            >
+                              Overwritten
+                            </span>
+                          )}
+                          {isReverted && entry.revertedAt && (
+                            <span
+                              title={`Reverted ${formatExactTimestamp(entry.revertedAt)}`}
+                              className="rounded bg-surface-elevated px-1 py-px text-text-muted"
+                            >
+                              Reverted
+                            </span>
+                          )}
+                        </div>
+                      </button>
+
+                      {!isReverted && (
+                        <button
+                          type="button"
+                          disabled={!entry.canRevert || revertingHistoryId !== null}
+                          onClick={() => onRevertEntry(entry.id)}
+                          aria-label={`${revertTooltip}: ${entry.path}`}
+                          title={isReverting ? "Reverting…" : revertTooltip}
+                          className="absolute top-1.5 right-1.5 flex size-6 items-center justify-center rounded-[5px] text-text-muted transition-colors duration-150 hover:bg-surface-hover hover:text-text-primary focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent disabled:cursor-not-allowed disabled:opacity-40"
+                        >
+                          <HugeiconsIcon icon={Undo03Icon} size={13} strokeWidth={1.7} />
+                        </button>
+                      )}
+                    </div>
                   );
                 })}
               </section>

@@ -6,6 +6,7 @@ import {
   computeRenamedRelativePath,
   isSameWorkspacePath,
   ProposalHistoryStore,
+  toProposalHistorySummary,
   WorkspaceError,
   WorkspaceRegistry,
   WorkspaceState,
@@ -66,6 +67,8 @@ import {
   type RenameFileAtPathResult,
   type RenameFileResult,
   type RenameFolderResult,
+  type RevertProposalHistoryOptions,
+  type RevertProposalHistoryResult,
   type SaveActiveFileOptions,
   type SaveActiveFileResult,
   type WorkspaceRegistrySnapshot,
@@ -1329,36 +1332,8 @@ export class AppController {
       }
 
       const { impact, beforeContent } = prepared;
-      const generation = this.workspaceGeneration;
-      const watcher = this.watcher;
-
-      if (impact.affectsActiveFile) {
-        // Cancel any pending auto-save before trashing so it cannot recreate the file on disk.
-        this.clearAutoSaveTimer();
-      }
-      watcher?.suppressDelete(impact.path, impact.kind);
-      try {
-        await this.trashItemFn(impact.targetPath);
-      } catch (err) {
-        watcher?.clearSuppressedDelete(impact.path, impact.kind);
-        if (
-          impact.affectsActiveFile &&
-          !this.disposed &&
-          this.workspaceGeneration === generation &&
-          this.workspaceState === state &&
-          state.activeFile?.isDirty &&
-          !state.activeFile.hasExternalConflict
-        ) {
-          this.scheduleAutoSave();
-        }
-        throw err;
-      }
-
-      if (
-        this.disposed ||
-        this.workspaceGeneration !== generation ||
-        this.workspaceState !== state
-      ) {
+      const { stale } = await this.trashImpactEntry(state, impact);
+      if (stale) {
         return {
           result: {
             status: "accepted",
@@ -1469,6 +1444,231 @@ export class AppController {
     }
     this.proposalHistoryStore.clear(this.workspaceState.root);
     this.emit(IPC_CHANNELS.EVENT_PROPOSAL_HISTORY_UPDATED, []);
+  }
+
+  /**
+   * Reverts an accepted proposal history entry by ID, updating disk, active buffer,
+   * tree, proposals, and persisted history metadata.
+   */
+  async revertProposalHistory(
+    id: string,
+    options?: RevertProposalHistoryOptions,
+  ): Promise<RevertProposalHistoryResult> {
+    this.assertNotDisposed();
+    const state = this.requireWorkspace();
+    if (!this.proposalHistoryStore) {
+      throw new Error("Proposal history store is not configured");
+    }
+
+    const record = this.proposalHistoryStore.getRecord(state.root, id);
+    if (!record) {
+      throw WorkspaceError.notFound(id);
+    }
+
+    const needsTrash =
+      record.kind === "create_folder" ||
+      ((record.kind === "create_file" || record.kind === "edit") && record.beforeContent === null);
+
+    if (needsTrash) {
+      const prepared = state.prepareTrashRevert(record, options);
+      if (prepared.status === "conflict") {
+        return prepared.conflict;
+      }
+
+      if (!this.trashItemFn) {
+        throw new Error("OS trash handler is not configured");
+      }
+
+      const { impact } = prepared;
+      const { stale } = await this.trashImpactEntry(state, impact);
+      if (stale) {
+        return {
+          status: "reverted",
+          id: record.id,
+          kind: record.kind,
+          path: impact.path,
+          entryKind: impact.kind,
+          openFile: null,
+          closedActiveFile: false,
+          revertedAt: new Date().toISOString(),
+        };
+      }
+
+      const applied = state.applyDeleted(impact.path, impact.kind, impact.canonicalPath);
+      if (applied.closedActiveFile) {
+        this.clearAutoSaveTimer();
+        this.persistActiveFile(null);
+      }
+
+      const revertedAt = new Date().toISOString();
+      this.emit(IPC_CHANNELS.EVENT_TREE_UPDATED, state.listTree());
+      if (applied.droppedProposalIds.length > 0) {
+        this.pushProposalsUpdated();
+      }
+      this.markProposalHistoryRevertedBestEffort(state.root, record.id, revertedAt);
+
+      return {
+        status: "reverted",
+        id: record.id,
+        kind: record.kind,
+        path: applied.deletedPath,
+        entryKind: applied.kind,
+        openFile: null,
+        closedActiveFile: applied.closedActiveFile,
+        revertedAt,
+      };
+    }
+
+    if (record.kind === "move") {
+      let resolvedKind = record.entryKind;
+      if (!resolvedKind) {
+        try {
+          resolvedKind = state.workspace.inspectExistingEntry(record.path).kind;
+        } catch {
+          // Let `revertHistoryRecord` return the structured conflict below.
+        }
+      }
+
+      if (state.activeFile?.isDirty && resolvedKind) {
+        const flushResult = this.flushAutoSave();
+        if (
+          flushResult.status === "conflict" &&
+          state.isActiveFileAffectedByPath(record.path, resolvedKind)
+        ) {
+          return {
+            status: "conflict",
+            entry: toProposalHistorySummary(record),
+            currentHash: flushResult.buffer.contentHash,
+            conflictReason: "external_conflict",
+            canForceRevert: false,
+          };
+        }
+        if (
+          flushResult.status === "error" &&
+          state.isActiveFileAffectedByPath(record.path, resolvedKind)
+        ) {
+          throw new Error(
+            `Could not save "${flushResult.path}" before reverting move: ${flushResult.message}`,
+          );
+        }
+      }
+
+      const targetPath = record.previousPath ?? "";
+      const willChange =
+        record.revertedAt === undefined &&
+        targetPath.length > 0 &&
+        targetPath !== record.path &&
+        resolvedKind !== undefined;
+      if (willChange && resolvedKind) {
+        if (resolvedKind === "folder") {
+          this.watcher?.suppressFolderRename(record.path, targetPath);
+        } else {
+          this.watcher?.suppressRename(record.path, targetPath);
+        }
+      }
+
+      let outcome: RevertProposalHistoryResult;
+      try {
+        outcome = state.revertHistoryRecord(record, options);
+      } catch (err) {
+        if (willChange && resolvedKind) {
+          if (resolvedKind === "folder") {
+            this.watcher?.clearSuppressedFolderRename(record.path, targetPath);
+          } else {
+            this.watcher?.clearSuppressedRename(record.path, targetPath);
+          }
+        }
+        throw err;
+      }
+
+      if (outcome.status !== "reverted") {
+        if (willChange && resolvedKind) {
+          if (resolvedKind === "folder") {
+            this.watcher?.clearSuppressedFolderRename(record.path, targetPath);
+          } else {
+            this.watcher?.clearSuppressedRename(record.path, targetPath);
+          }
+        }
+        return outcome;
+      }
+
+      if (outcome.openFile) {
+        this.persistActiveFile(outcome.openFile.path);
+      }
+      this.emit(IPC_CHANNELS.EVENT_TREE_UPDATED, state.listTree());
+      this.pushProposalsUpdated();
+      this.markProposalHistoryRevertedBestEffort(state.root, record.id, outcome.revertedAt);
+      return outcome;
+    }
+
+    const result = state.revertHistoryRecord(record, options);
+    if (result.status === "reverted") {
+      if (result.openFile && !result.openFile.isDirty) {
+        this.clearAutoSaveTimer();
+      }
+      if (record.kind === "delete" || options?.force) {
+        this.emit(IPC_CHANNELS.EVENT_TREE_UPDATED, state.listTree());
+      }
+      this.markProposalHistoryRevertedBestEffort(state.root, record.id, result.revertedAt);
+    }
+    return result;
+  }
+
+  private async trashImpactEntry(
+    state: WorkspaceState,
+    impact: DeleteImpact,
+  ): Promise<{ readonly stale: boolean }> {
+    if (!this.trashItemFn) {
+      throw new Error("OS trash handler is not configured");
+    }
+
+    const generation = this.workspaceGeneration;
+    const watcher = this.watcher;
+
+    if (impact.affectsActiveFile) {
+      // Cancel any pending auto-save before trashing so it cannot recreate the file on disk.
+      this.clearAutoSaveTimer();
+    }
+    watcher?.suppressDelete(impact.path, impact.kind);
+    try {
+      await this.trashItemFn(impact.targetPath);
+    } catch (err) {
+      watcher?.clearSuppressedDelete(impact.path, impact.kind);
+      if (
+        impact.affectsActiveFile &&
+        !this.disposed &&
+        this.workspaceGeneration === generation &&
+        this.workspaceState === state &&
+        state.activeFile?.isDirty &&
+        !state.activeFile.hasExternalConflict
+      ) {
+        this.scheduleAutoSave();
+      }
+      throw err;
+    }
+
+    return {
+      stale:
+        this.disposed || this.workspaceGeneration !== generation || this.workspaceState !== state,
+    };
+  }
+
+  private markProposalHistoryRevertedBestEffort(
+    workspaceRoot: string,
+    id: string,
+    revertedAt: string,
+  ): void {
+    if (!this.proposalHistoryStore) {
+      return;
+    }
+    try {
+      const summaries = this.proposalHistoryStore.markReverted(workspaceRoot, id, revertedAt);
+      if (summaries) {
+        this.emit(IPC_CHANNELS.EVENT_PROPOSAL_HISTORY_UPDATED, summaries);
+      }
+    } catch (err) {
+      this.onHistoryError?.(err instanceof Error ? err : new Error(String(err)));
+    }
   }
 
   private recordProposalHistoryBestEffort(
