@@ -1,20 +1,33 @@
 import { useEffect, useState } from "react";
 import Plug01Icon from "@hugeicons/core-free-icons/Plug01Icon";
 import { HugeiconsIcon } from "@hugeicons/react";
-import type { McpAgentsSnapshot, McpInstallableAgentId, McpStatus } from "@shared/ipc";
+import type {
+  McpAgentsSnapshot,
+  McpInstallableAgentId,
+  McpStatus,
+  ThemeSource,
+} from "@shared/ipc";
+import type { ResolvedTheme } from "../hooks/useTheme";
 import type { InstallMcpAgentOutcome } from "../hooks/useWorkspace";
+import { AppearanceSettingsTab } from "./AppearanceSettingsTab";
 import { McpSettingsTab } from "./McpSettingsTab";
 
-type SettingsTabId = "mcp";
+type SettingsTabId = "appearance" | "mcp";
 
 interface SettingsTabMeta {
   readonly id: SettingsTabId;
   readonly label: string;
 }
 
-const SETTINGS_TABS: readonly SettingsTabMeta[] = [{ id: "mcp", label: "MCP" }];
+const SETTINGS_TABS: readonly SettingsTabMeta[] = [
+  { id: "appearance", label: "Appearance" },
+  { id: "mcp", label: "MCP" },
+];
 
 interface SettingsModalProps {
+  themePreference: ThemeSource;
+  systemTheme: ResolvedTheme;
+  onChangeTheme: (next: ThemeSource) => void;
   mcpStatus: McpStatus;
   mcpBusy: boolean;
   mcpAgents: McpAgentsSnapshot | null;
@@ -29,7 +42,36 @@ interface SettingsModalProps {
   onClose: () => void;
 }
 
+function AppearanceTabIcon() {
+  return (
+    <svg
+      width="16"
+      height="16"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.6"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <circle cx="12" cy="12" r="4" />
+      <path d="M12 2v2" />
+      <path d="M12 20v2" />
+      <path d="m4.93 4.93 1.41 1.41" />
+      <path d="m17.66 17.66 1.41 1.41" />
+      <path d="M2 12h2" />
+      <path d="M20 12h2" />
+      <path d="m6.34 17.66-1.41 1.41" />
+      <path d="m19.07 4.93-1.41 1.41" />
+    </svg>
+  );
+}
+
 export function SettingsModal({
+  themePreference,
+  systemTheme,
+  onChangeTheme,
   mcpStatus,
   mcpBusy,
   mcpAgents,
@@ -43,7 +85,7 @@ export function SettingsModal({
   onInstallAgent,
   onClose,
 }: SettingsModalProps) {
-  const [activeTab, setActiveTab] = useState<SettingsTabId>("mcp");
+  const [activeTab, setActiveTab] = useState<SettingsTabId>("appearance");
   const [copyError, setCopyError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -100,7 +142,7 @@ export function SettingsModal({
           <nav
             role="tablist"
             aria-label="Settings sections"
-            className="flex shrink-0 flex-row gap-1 overflow-x-auto border-b border-border p-2.5 sm:w-44 sm:flex-col sm:overflow-x-visible sm:overflow-y-auto sm:border-r sm:border-b-0"
+            className="flex shrink-0 flex-row gap-1 overflow-x-auto border-b border-border bg-surface-sidebar/60 p-2.5 sm:w-44 sm:flex-col sm:overflow-x-visible sm:overflow-y-auto sm:border-r sm:border-b-0"
           >
             {SETTINGS_TABS.map((tab) => {
               const isSelected = activeTab === tab.id;
@@ -129,7 +171,11 @@ export function SettingsModal({
                         : "flex size-4.5 shrink-0 items-center justify-center text-text-muted"
                     }
                   >
-                    <HugeiconsIcon icon={Plug01Icon} size={16} strokeWidth={1.6} />
+                    {tab.id === "appearance" ? (
+                      <AppearanceTabIcon />
+                    ) : (
+                      <HugeiconsIcon icon={Plug01Icon} size={16} strokeWidth={1.6} />
+                    )}
                   </span>
                   <span className="min-w-0 grow truncate">{tab.label}</span>
                 </button>
@@ -143,6 +189,14 @@ export function SettingsModal({
             aria-labelledby={`settings-tab-${activeTab}`}
             className="min-h-0 min-w-0 grow overflow-y-auto px-6 py-5"
           >
+            {activeTab === "appearance" && (
+              <AppearanceSettingsTab
+                themePreference={themePreference}
+                systemTheme={systemTheme}
+                onChangeTheme={onChangeTheme}
+              />
+            )}
+
             {activeTab === "mcp" && (
               <McpSettingsTab
                 mcpStatus={mcpStatus}
@@ -170,13 +224,15 @@ export function SettingsModal({
             </span>
           ) : (
             <span className="text-xs/4 text-text-muted">
-              Agent edits apply immediately and can be undone from History.
+              {activeTab === "appearance"
+                ? "Theme preference is saved automatically."
+                : "Agent edits apply immediately and can be undone from History."}
             </span>
           )}
           <button
             type="button"
             onClick={onClose}
-            className="h-8.5 rounded-[7px] bg-text-primary px-4 text-[13px]/4 font-medium text-surface transition-colors duration-150 hover:bg-white"
+            className="h-8.5 rounded-[7px] bg-text-primary px-4 text-[13px]/4 font-medium text-surface transition-opacity duration-150 hover:opacity-90"
           >
             Done
           </button>
