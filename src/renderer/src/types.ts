@@ -29,10 +29,7 @@ export interface SaveErrorState {
   readonly message: string;
 }
 
-/** Active right-side utility panel (Search or History) toggled from the editor header. */
-export type UtilityPanelMode = "search" | "history" | null;
-
-/** Filter scope for the edit history sidebar panel. */
+/** Filter scope for the edit history modal. */
 export type HistoryFilterScope = "all" | "current-file";
 
 /** Target location to reveal and select inside `MarkdownEditor` after clicking a search match. */

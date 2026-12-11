@@ -154,7 +154,7 @@ export function RevertConflictDialog({
       role="dialog"
       aria-modal="true"
       aria-labelledby="revert-conflict-dialog-title"
-      className="fixed inset-0 z-40 flex items-center justify-center bg-surface-scrim px-4"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-surface-scrim px-4"
     >
       <div className="w-full max-w-[520px] rounded-xl border border-border-control bg-surface-elevated p-6 shadow-2xl">
         <div className="flex items-start justify-between gap-4">

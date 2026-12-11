@@ -1,45 +1,33 @@
 import { Fragment, useEffect, useRef, useState } from "react";
 import type { OpenFileBuffer } from "@shared/ipc";
-import type { EditorMode, UtilityPanelMode } from "../types";
+import type { EditorMode } from "../types";
 import { formatWorkspaceRoot, isMacPlatform, stripMdExtension } from "../utils/file-tree";
-import {
-  HistoryClockSvg,
-  MoreHorizontalSvg,
-  PlusSvg,
-  SearchSvg,
-  SidebarToggleSvg,
-} from "./Icons";
+import { HistoryClockSvg, MoreHorizontalSvg, SearchSvg, SidebarToggleSvg } from "./Icons";
 
 interface TitlebarProps {
   workspaceRoot: string | null;
   workspaceName?: string | null;
   openFile: OpenFileBuffer | null;
-  historyPreviewPath?: string | null;
   saveError: string | null;
   sidebarOpen: boolean;
   editorMode: EditorMode;
-  activeUtilityPanel: UtilityPanelMode;
   onToggleSidebar: () => void;
-  onCreateFile: () => void;
-  onToggleUtilityPanel: (panel: Exclude<UtilityPanelMode, null>) => void;
+  onOpenSearch: () => void;
+  onOpenHistory: () => void;
   onToggleEditorMode: () => void;
-  onOpenQuickSwitcher: () => void;
 }
 
 export function Titlebar({
   workspaceRoot,
   workspaceName: explicitWorkspaceName,
   openFile,
-  historyPreviewPath = null,
   saveError,
   sidebarOpen,
   editorMode,
-  activeUtilityPanel,
   onToggleSidebar,
-  onCreateFile,
-  onToggleUtilityPanel,
+  onOpenSearch,
+  onOpenHistory,
   onToggleEditorMode,
-  onOpenQuickSwitcher,
 }: TitlebarProps) {
   const [menuOpen, setMenuOpen] = useState(false);
   const menuContainerRef = useRef<HTMLDivElement | null>(null);
@@ -47,7 +35,7 @@ export function Titlebar({
   const isMac = isMacPlatform();
   const workspaceName =
     explicitWorkspaceName ?? (workspaceRoot ? formatWorkspaceRoot(workspaceRoot).name : null);
-  const displayPath = historyPreviewPath ?? openFile?.path ?? null;
+  const displayPath = openFile?.path ?? null;
   const pathSegments = displayPath ? displayPath.split("/").filter(Boolean) : [];
   const hasWorkspace = workspaceRoot !== null;
   const needsMacTrafficLightPadding = isMac && (!hasWorkspace || !sidebarOpen);
@@ -92,7 +80,7 @@ export function Titlebar({
             onClick={onToggleSidebar}
             title="Expand sidebar"
             aria-label="Expand sidebar"
-            className="flex size-7 shrink-0 items-center justify-center rounded-[6px] text-text-secondary transition-colors duration-150 hover:bg-surface-hover hover:text-text-primary"
+            className="flex size-7 shrink-0 items-center justify-center rounded-[6px] text-text-muted transition-colors duration-150 hover:bg-surface-hover hover:text-text-primary"
           >
             <SidebarToggleSvg size={16} strokeWidth={1.6} />
           </button>
@@ -128,11 +116,7 @@ export function Titlebar({
                   </Fragment>
                 );
               })}
-              {historyPreviewPath ? (
-                <span className="ml-1 shrink-0 rounded bg-surface-selected px-1.5 py-0.5 text-[10px]/3 font-medium text-text-secondary">
-                  History
-                </span>
-              ) : openFile?.hasExternalConflict ? (
+              {openFile?.hasExternalConflict ? (
                 <span
                   title="External conflict"
                   className="ml-1 size-1.5 shrink-0 rounded-full bg-conflict"
@@ -148,45 +132,25 @@ export function Titlebar({
         </div>
       </div>
 
-      {/* Right: New Note (+), Search, History, Overflow (...) */}
+      {/* Right: floating Search, History, and Overflow (...) actions */}
       {hasWorkspace && (
         <div className="titlebar-no-drag flex shrink-0 items-center gap-1">
           <button
             type="button"
-            onClick={onCreateFile}
-            title={`New note (${isMac ? "⌘N" : "Ctrl+N"})`}
-            aria-label="New note"
-            className="flex size-7 items-center justify-center rounded-[6px] text-text-secondary transition-colors duration-150 hover:bg-surface-hover hover:text-text-primary"
-          >
-            <PlusSvg size={16} strokeWidth={1.7} />
-          </button>
-
-          <button
-            type="button"
-            onClick={() => onToggleUtilityPanel("search")}
-            aria-pressed={activeUtilityPanel === "search"}
-            title={`Search in notes (${isMac ? "⌘⇧F" : "Ctrl+Shift+F"})`}
-            aria-label="Search in notes"
-            className={
-              activeUtilityPanel === "search"
-                ? "flex size-7 items-center justify-center rounded-[6px] bg-surface-selected text-text-primary transition-colors duration-150"
-                : "flex size-7 items-center justify-center rounded-[6px] text-text-secondary transition-colors duration-150 hover:bg-surface-hover hover:text-text-primary"
-            }
+            onClick={onOpenSearch}
+            title={`Search notes (${isMac ? "⌘K" : "Ctrl+K"})`}
+            aria-label="Search notes"
+            className="flex size-7 items-center justify-center rounded-[6px] text-text-muted transition-colors duration-150 hover:bg-surface-hover hover:text-text-primary"
           >
             <SearchSvg size={15} strokeWidth={1.7} />
           </button>
 
           <button
             type="button"
-            onClick={() => onToggleUtilityPanel("history")}
-            aria-pressed={activeUtilityPanel === "history"}
+            onClick={onOpenHistory}
             title={`Edit history (${isMac ? "⌘⇧H" : "Ctrl+Shift+H"})`}
             aria-label="Edit history"
-            className={
-              activeUtilityPanel === "history"
-                ? "flex size-7 items-center justify-center rounded-[6px] bg-surface-selected text-text-primary transition-colors duration-150"
-                : "flex size-7 items-center justify-center rounded-[6px] text-text-secondary transition-colors duration-150 hover:bg-surface-hover hover:text-text-primary"
-            }
+            className="flex size-7 items-center justify-center rounded-[6px] text-text-muted transition-colors duration-150 hover:bg-surface-hover hover:text-text-primary"
           >
             <HistoryClockSvg size={15} strokeWidth={1.7} />
           </button>
@@ -201,8 +165,8 @@ export function Titlebar({
               aria-label="More options"
               className={
                 menuOpen
-                  ? "flex size-7 items-center justify-center rounded-[6px] bg-surface-selected text-text-primary transition-colors duration-150"
-                  : "flex size-7 items-center justify-center rounded-[6px] text-text-secondary transition-colors duration-150 hover:bg-surface-hover hover:text-text-primary"
+                  ? "flex size-7 items-center justify-center rounded-[6px] bg-surface-hover text-text-primary transition-colors duration-150"
+                  : "flex size-7 items-center justify-center rounded-[6px] text-text-muted transition-colors duration-150 hover:bg-surface-hover hover:text-text-primary"
               }
             >
               <MoreHorizontalSvg size={16} strokeWidth={1.8} />
@@ -297,12 +261,12 @@ export function Titlebar({
                   role="menuitem"
                   onClick={() => {
                     setMenuOpen(false);
-                    onOpenQuickSwitcher();
+                    onOpenSearch();
                   }}
                   className="flex h-8 items-center gap-2 rounded-[6px] px-2 text-left text-[13px]/[18px] text-text-primary transition-colors duration-150 hover:bg-surface-hover"
                 >
                   <span className="size-3.5 shrink-0" aria-hidden="true" />
-                  <span className="grow">Quick switcher…</span>
+                  <span className="grow">Search notes…</span>
                   <kbd className="font-mono text-[11px] text-text-muted">
                     {isMac ? "⌘K" : "Ctrl+K"}
                   </kbd>
