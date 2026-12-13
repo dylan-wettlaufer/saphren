@@ -130,7 +130,7 @@
   --diff-remove: #ef6b6b;
   --diff-remove-bg: rgba(239, 107, 107, 0.08);
   --diff-remove-line: #6e4447;
-  --diff-remove-text: #c79a9c;
+  --diff-remove-text: #e4b8ba;
 
   /* Conflict & error tokens */
   --conflict: #e5a93c;

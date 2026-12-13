@@ -70,7 +70,7 @@ export function DiffView({ diffLines, isNewFile = false, embedded = false }: Dif
             return (
               <div
                 key={row.key}
-                className="flex min-h-6 border-l-2 border-l-diff-remove bg-diff-remove-bg"
+                className="flex min-h-6 border-l-2 border-l-diff-remove/70 bg-diff-remove-bg"
               >
                 <span className="w-10 shrink-0 text-right text-xs/6 text-diff-remove-line select-none">
                   {row.lineNumber}
@@ -89,7 +89,7 @@ export function DiffView({ diffLines, isNewFile = false, embedded = false }: Dif
             return (
               <div
                 key={row.key}
-                className="flex min-h-6 border-l-2 border-l-diff-add bg-diff-add-bg"
+                className="flex min-h-6 border-l-2 border-l-diff-add/70 bg-diff-add-bg"
               >
                 <span className="w-10 shrink-0 text-right text-xs/6 text-diff-add-line select-none">
                   {row.lineNumber}
