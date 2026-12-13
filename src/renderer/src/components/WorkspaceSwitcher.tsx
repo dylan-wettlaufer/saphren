@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import type { WorkspaceListItem } from "@shared/ipc";
 import { formatWorkspaceRoot, isMacPlatform } from "../utils/file-tree";
 import { ChevronDownSvg } from "./Icons";
+import { Tooltip } from "./Tooltip";
 
 interface WorkspaceSwitcherProps {
   workspaceRoot: string | null;
@@ -154,15 +155,47 @@ export function WorkspaceSwitcher({
             }
           >
             {!isMissing && (
+              <Tooltip label={revealLabel} side="top">
+                <button
+                  type="button"
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    onRevealWorkspace(item.id);
+                  }}
+                  aria-label={`${revealLabel}: ${item.name}`}
+                  className="flex size-5 items-center justify-center rounded-[4px] text-text-muted transition-colors duration-150 hover:bg-surface-hover hover:text-text-primary"
+                >
+                  <svg
+                    width="11"
+                    height="11"
+                    viewBox="0 0 16 16"
+                    fill="none"
+                    xmlns="http://www.w3.org/2000/svg"
+                    aria-hidden="true"
+                  >
+                    <path
+                      d="M6.5 3.5H4a1.5 1.5 0 0 0-1.5 1.5v7A1.5 1.5 0 0 0 4 13.5h7a1.5 1.5 0 0 0 1.5-1.5V9.5M9.5 2.5h4v4M13.25 2.75 7.5 8.5"
+                      stroke="currentColor"
+                      strokeWidth="1.3"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                    />
+                  </svg>
+                </button>
+              </Tooltip>
+            )}
+            <Tooltip label="Remove from Saphren" side="top">
               <button
                 type="button"
                 onClick={(event) => {
                   event.stopPropagation();
-                  onRevealWorkspace(item.id);
+                  if (isActive) {
+                    setOpen(false);
+                  }
+                  onRemoveWorkspace(item.id);
                 }}
-                title={revealLabel}
-                aria-label={`${revealLabel}: ${item.name}`}
-                className="flex size-5 items-center justify-center rounded-[4px] text-text-muted transition-colors duration-150 hover:bg-surface-hover hover:text-text-primary"
+                aria-label={`Remove ${item.name} from Saphren`}
+                className="flex size-5 items-center justify-center rounded-[4px] text-text-muted transition-colors duration-150 hover:bg-danger-bg hover:text-danger"
               >
                 <svg
                   width="11"
@@ -173,44 +206,14 @@ export function WorkspaceSwitcher({
                   aria-hidden="true"
                 >
                   <path
-                    d="M6.5 3.5H4a1.5 1.5 0 0 0-1.5 1.5v7A1.5 1.5 0 0 0 4 13.5h7a1.5 1.5 0 0 0 1.5-1.5V9.5M9.5 2.5h4v4M13.25 2.75 7.5 8.5"
+                    d="M4.5 4.5l7 7M11.5 4.5l-7 7"
                     stroke="currentColor"
-                    strokeWidth="1.3"
+                    strokeWidth="1.4"
                     strokeLinecap="round"
-                    strokeLinejoin="round"
                   />
                 </svg>
               </button>
-            )}
-            <button
-              type="button"
-              onClick={(event) => {
-                event.stopPropagation();
-                if (isActive) {
-                  setOpen(false);
-                }
-                onRemoveWorkspace(item.id);
-              }}
-              title="Remove from Saphren (keeps files on disk)"
-              aria-label={`Remove ${item.name} from Saphren`}
-              className="flex size-5 items-center justify-center rounded-[4px] text-text-muted transition-colors duration-150 hover:bg-danger-bg hover:text-danger"
-            >
-              <svg
-                width="11"
-                height="11"
-                viewBox="0 0 16 16"
-                fill="none"
-                xmlns="http://www.w3.org/2000/svg"
-                aria-hidden="true"
-              >
-                <path
-                  d="M4.5 4.5l7 7M11.5 4.5l-7 7"
-                  stroke="currentColor"
-                  strokeWidth="1.4"
-                  strokeLinecap="round"
-                />
-              </svg>
-            </button>
+            </Tooltip>
           </div>
         </div>
       );

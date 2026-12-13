@@ -1,5 +1,6 @@
 import type { WorkspaceListItem } from "@shared/ipc";
 import { formatWorkspaceRoot, isMacPlatform } from "../utils/file-tree";
+import { Tooltip } from "./Tooltip";
 
 interface EmptyWorkspaceProps {
   readonly workspaces: readonly WorkspaceListItem[];
@@ -89,29 +90,30 @@ export function EmptyWorkspace({
                         {formatted.displayPath}
                       </span>
                     </button>
-                    <button
-                      type="button"
-                      onClick={() => onRemoveWorkspace(item.id)}
-                      title="Remove from Saphren (keeps files on disk)"
-                      aria-label={`Remove ${item.name} from Saphren`}
-                      className="flex size-6 shrink-0 items-center justify-center rounded-[4px] text-text-muted transition-colors duration-150 hover:bg-danger-bg hover:text-danger"
-                    >
-                      <svg
-                        width="12"
-                        height="12"
-                        viewBox="0 0 16 16"
-                        fill="none"
-                        xmlns="http://www.w3.org/2000/svg"
-                        aria-hidden="true"
+                    <Tooltip label="Remove from Saphren" side="top">
+                      <button
+                        type="button"
+                        onClick={() => onRemoveWorkspace(item.id)}
+                        aria-label={`Remove ${item.name} from Saphren`}
+                        className="flex size-6 shrink-0 items-center justify-center rounded-[4px] text-text-muted transition-colors duration-150 hover:bg-danger-bg hover:text-danger"
                       >
-                        <path
-                          d="M4.5 4.5l7 7M11.5 4.5l-7 7"
-                          stroke="currentColor"
-                          strokeWidth="1.4"
-                          strokeLinecap="round"
-                        />
-                      </svg>
-                    </button>
+                        <svg
+                          width="12"
+                          height="12"
+                          viewBox="0 0 16 16"
+                          fill="none"
+                          xmlns="http://www.w3.org/2000/svg"
+                          aria-hidden="true"
+                        >
+                          <path
+                            d="M4.5 4.5l7 7M11.5 4.5l-7 7"
+                            stroke="currentColor"
+                            strokeWidth="1.4"
+                            strokeLinecap="round"
+                          />
+                        </svg>
+                      </button>
+                    </Tooltip>
                   </div>
                 );
               })}

@@ -11,6 +11,7 @@ import { SearchModal } from "./components/SearchModal";
 import { SettingsModal } from "./components/SettingsModal";
 import { Sidebar } from "./components/Sidebar";
 import { Titlebar } from "./components/Titlebar";
+import { Tooltip } from "./components/Tooltip";
 import { UnsavedChangesDialog } from "./components/UnsavedChangesDialog";
 import { useSidebarWidth } from "./hooks/useSidebarWidth";
 import { useTheme } from "./hooks/useTheme";
@@ -327,14 +328,16 @@ export default function App() {
                 >
                   {workspace.mcpBusy ? "Retrying…" : "Retry"}
                 </button>
-                <button
-                  type="button"
-                  onClick={() => setDismissedMcpError(workspace.mcpStatus.error)}
-                  aria-label="Dismiss MCP notice"
-                  className="rounded px-1.5 py-0.5 text-conflict-title transition-colors duration-150 hover:bg-surface-hover"
-                >
-                  ×
-                </button>
+                <Tooltip label="Dismiss">
+                  <button
+                    type="button"
+                    onClick={() => setDismissedMcpError(workspace.mcpStatus.error)}
+                    aria-label="Dismiss MCP notice"
+                    className="rounded px-1.5 py-0.5 text-conflict-title transition-colors duration-150 hover:bg-surface-hover"
+                  >
+                    ×
+                  </button>
+                </Tooltip>
               </div>
             </div>
           )}
@@ -345,14 +348,16 @@ export default function App() {
               className="flex shrink-0 items-center justify-between gap-3 border-b border-border bg-conflict-bg px-4 py-2 text-xs/4 text-conflict-text sm:px-6"
             >
               <span>{workspace.workspaceNotice}</span>
-              <button
-                type="button"
-                onClick={workspace.dismissWorkspaceNotice}
-                aria-label="Dismiss notice"
-                className="rounded px-1.5 py-0.5 text-conflict-title transition-colors duration-150 hover:bg-surface-hover"
-              >
-                ×
-              </button>
+              <Tooltip label="Dismiss">
+                <button
+                  type="button"
+                  onClick={workspace.dismissWorkspaceNotice}
+                  aria-label="Dismiss notice"
+                  className="rounded px-1.5 py-0.5 text-conflict-title transition-colors duration-150 hover:bg-surface-hover"
+                >
+                  ×
+                </button>
+              </Tooltip>
             </div>
           )}
 
@@ -362,14 +367,16 @@ export default function App() {
               className="flex shrink-0 items-center justify-between gap-3 border-b border-border bg-danger-bg px-4 py-2 text-xs/4 text-danger-text sm:px-6"
             >
               <span>{workspace.errorMessage}</span>
-              <button
-                type="button"
-                onClick={workspace.clearError}
-                aria-label="Dismiss error"
-                className="rounded px-1.5 py-0.5 text-danger transition-colors duration-150 hover:bg-danger-bg-hover"
-              >
-                ×
-              </button>
+              <Tooltip label="Dismiss">
+                <button
+                  type="button"
+                  onClick={workspace.clearError}
+                  aria-label="Dismiss error"
+                  className="rounded px-1.5 py-0.5 text-danger transition-colors duration-150 hover:bg-danger-bg-hover"
+                >
+                  ×
+                </button>
+              </Tooltip>
             </div>
           )}
 

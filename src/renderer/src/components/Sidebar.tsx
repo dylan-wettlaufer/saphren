@@ -25,6 +25,7 @@ import {
   SettingsGearSvg,
   SidebarToggleSvg,
 } from "./Icons";
+import { Tooltip } from "./Tooltip";
 import { WorkspaceSwitcher } from "./WorkspaceSwitcher";
 
 const TREE_ITEM_MIME = "application/x-saphren-tree-item";
@@ -826,37 +827,41 @@ export function Sidebar({
           isMac ? "pl-[72px]" : "pl-1"
         }`}
       >
-        <button
-          type="button"
-          onClick={() => void handleCreateFileInDir(selectedFolderPath ?? undefined)}
-          title={
-            selectedFolderPath
-              ? `New note in ${selectedFolderPath} (${isMac ? "⌘N" : "Ctrl+N"})`
-              : `New note (${isMac ? "⌘N" : "Ctrl+N"})`
-          }
-          aria-label="New note"
-          className="titlebar-no-drag flex size-7 shrink-0 items-center justify-center rounded-[6px] text-text-muted transition-colors duration-150 hover:bg-surface-sidebar-hover hover:text-text-primary"
+        <Tooltip
+          label={selectedFolderPath ? `New note in ${selectedFolderPath}` : "New note"}
+          shortcut={isMac ? "⌘N" : "Ctrl+N"}
         >
-          <PlusSvg size={16} strokeWidth={1.6} />
-        </button>
-        <button
-          type="button"
-          onClick={() => void handleCreateFolderClick()}
-          title={selectedFolderPath ? `New folder in ${selectedFolderPath}` : "New folder"}
-          aria-label="New folder"
-          className="titlebar-no-drag flex size-7 shrink-0 items-center justify-center rounded-[6px] text-text-muted transition-colors duration-150 hover:bg-surface-sidebar-hover hover:text-text-primary"
+          <button
+            type="button"
+            onClick={() => void handleCreateFileInDir(selectedFolderPath ?? undefined)}
+            aria-label="New note"
+            className="titlebar-no-drag flex size-7 shrink-0 items-center justify-center rounded-[6px] text-text-muted transition-colors duration-150 hover:bg-surface-sidebar-hover hover:text-text-primary"
+          >
+            <PlusSvg size={16} strokeWidth={1.6} />
+          </button>
+        </Tooltip>
+        <Tooltip
+          label={selectedFolderPath ? `New folder in ${selectedFolderPath}` : "New folder"}
         >
-          <FolderPlusSvg size={16} strokeWidth={1.6} />
-        </button>
-        <button
-          type="button"
-          onClick={onToggleSidebar}
-          title="Collapse sidebar"
-          aria-label="Collapse sidebar"
-          className="titlebar-no-drag flex size-7 shrink-0 items-center justify-center rounded-[6px] text-text-muted transition-colors duration-150 hover:bg-surface-sidebar-hover hover:text-text-primary"
-        >
-          <SidebarToggleSvg size={16} strokeWidth={1.6} />
-        </button>
+          <button
+            type="button"
+            onClick={() => void handleCreateFolderClick()}
+            aria-label="New folder"
+            className="titlebar-no-drag flex size-7 shrink-0 items-center justify-center rounded-[6px] text-text-muted transition-colors duration-150 hover:bg-surface-sidebar-hover hover:text-text-primary"
+          >
+            <FolderPlusSvg size={16} strokeWidth={1.6} />
+          </button>
+        </Tooltip>
+        <Tooltip label="Collapse sidebar">
+          <button
+            type="button"
+            onClick={onToggleSidebar}
+            aria-label="Collapse sidebar"
+            className="titlebar-no-drag flex size-7 shrink-0 items-center justify-center rounded-[6px] text-text-muted transition-colors duration-150 hover:bg-surface-sidebar-hover hover:text-text-primary"
+          >
+            <SidebarToggleSvg size={16} strokeWidth={1.6} />
+          </button>
+        </Tooltip>
       </div>
 
       {/* Borderless workspace switcher at top of sidebar */}

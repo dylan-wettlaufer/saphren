@@ -14,6 +14,7 @@ import {
 } from "../utils/file-tree";
 import { DiffView } from "./DiffView";
 import { HistoryClockSvg } from "./Icons";
+import { Tooltip } from "./Tooltip";
 
 interface HistoryModalProps {
   entries: readonly ProposalHistorySummary[];
@@ -491,15 +492,16 @@ export function HistoryModal({
     >
       <div className="relative flex h-[min(740px,86vh)] w-full max-w-[1040px] flex-col overflow-hidden rounded-xl border border-border-control bg-surface-elevated shadow-2xl md:flex-row">
         {/* Desktop top-right close button */}
-        <button
-          type="button"
-          onClick={onClose}
-          aria-label="Close history modal"
-          title="Close (Esc)"
-          className="absolute top-3 right-3 z-10 hidden size-7 items-center justify-center rounded-md text-text-muted transition-colors duration-150 hover:bg-surface-hover hover:text-text-primary md:flex"
-        >
-          <CloseIcon />
-        </button>
+        <Tooltip label="Close" shortcut="Esc">
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Close history modal"
+            className="absolute top-3 right-3 z-10 hidden size-7 items-center justify-center rounded-md text-text-muted transition-colors duration-150 hover:bg-surface-hover hover:text-text-primary md:flex"
+          >
+            <CloseIcon />
+          </button>
+        </Tooltip>
 
         {/* Left history list pane */}
         <div className="flex max-h-[38vh] shrink-0 flex-col border-b border-border-subtle bg-surface-sidebar select-none md:max-h-none md:w-[320px] md:border-r md:border-b-0">
@@ -521,14 +523,16 @@ export function HistoryModal({
                     Clear
                   </button>
                 )}
-                <button
-                  type="button"
-                  onClick={onClose}
-                  aria-label="Close history modal"
-                  className="flex size-7 items-center justify-center rounded-md text-text-muted transition-colors duration-150 hover:bg-surface-sidebar-hover hover:text-text-primary md:hidden"
-                >
-                  <CloseIcon />
-                </button>
+                <Tooltip label="Close" shortcut="Esc">
+                  <button
+                    type="button"
+                    onClick={onClose}
+                    aria-label="Close history modal"
+                    className="flex size-7 items-center justify-center rounded-md text-text-muted transition-colors duration-150 hover:bg-surface-sidebar-hover hover:text-text-primary md:hidden"
+                  >
+                    <CloseIcon />
+                  </button>
+                </Tooltip>
               </div>
             </div>
 

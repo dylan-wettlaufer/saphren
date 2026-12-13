@@ -11,6 +11,7 @@ import {
 } from "@shared/quick-switcher";
 import { stripMdExtension } from "../utils/file-tree";
 import { FileDocSvg, SearchSvg } from "./Icons";
+import { Tooltip } from "./Tooltip";
 
 const SEARCH_DEBOUNCE_MS = 140;
 const SNIPPET_LEAD_THRESHOLD = 44;
@@ -586,36 +587,38 @@ export function SearchModal({
             className="min-w-0 grow bg-transparent text-[15px]/6 text-text-primary placeholder:text-text-faint focus:outline-none"
           />
           {query.length > 0 && (
+            <Tooltip label="Clear search">
+              <button
+                type="button"
+                onClick={() => {
+                  updateQuery("");
+                  inputRef.current?.focus();
+                }}
+                aria-label="Clear search"
+                className="flex size-6 shrink-0 items-center justify-center rounded-[5px] text-sm text-text-muted transition-colors duration-150 hover:bg-surface-hover hover:text-text-primary"
+              >
+                ×
+              </button>
+            </Tooltip>
+          )}
+          <Tooltip label={caseSensitive ? "Match case (on)" : "Match case"}>
             <button
               type="button"
+              aria-pressed={caseSensitive}
               onClick={() => {
-                updateQuery("");
+                onCaseSensitiveChange(!caseSensitive);
                 inputRef.current?.focus();
               }}
-              title="Clear search"
-              aria-label="Clear search"
-              className="flex size-6 shrink-0 items-center justify-center rounded-[5px] text-sm text-text-muted transition-colors duration-150 hover:bg-surface-hover hover:text-text-primary"
+              aria-label="Match case"
+              className={
+                caseSensitive
+                  ? "flex h-6 shrink-0 items-center justify-center rounded-[5px] border border-accent/50 bg-accent/15 px-1.5 font-mono text-[11px]/4 font-medium text-accent transition-colors duration-150"
+                  : "flex h-6 shrink-0 items-center justify-center rounded-[5px] border border-transparent px-1.5 font-mono text-[11px]/4 text-text-muted transition-colors duration-150 hover:bg-surface-hover hover:text-text-primary"
+              }
             >
-              ×
+              Aa
             </button>
-          )}
-          <button
-            type="button"
-            aria-pressed={caseSensitive}
-            onClick={() => {
-              onCaseSensitiveChange(!caseSensitive);
-              inputRef.current?.focus();
-            }}
-            title={caseSensitive ? "Match case (on)" : "Match case (off)"}
-            aria-label="Match case"
-            className={
-              caseSensitive
-                ? "flex h-6 shrink-0 items-center justify-center rounded-[5px] border border-accent/50 bg-accent/15 px-1.5 font-mono text-[11px]/4 font-medium text-accent transition-colors duration-150"
-                : "flex h-6 shrink-0 items-center justify-center rounded-[5px] border border-transparent px-1.5 font-mono text-[11px]/4 text-text-muted transition-colors duration-150 hover:bg-surface-hover hover:text-text-primary"
-            }
-          >
-            Aa
-          </button>
+          </Tooltip>
         </div>
 
         {/* Unified results list */}

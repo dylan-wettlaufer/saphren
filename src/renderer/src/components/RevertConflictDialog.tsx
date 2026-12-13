@@ -1,5 +1,6 @@
 import { useEffect } from "react";
 import type { ConflictedRevertHistoryResult } from "@shared/ipc";
+import { Tooltip } from "./Tooltip";
 
 interface RevertConflictDialogProps {
   conflict: ConflictedRevertHistoryResult;
@@ -164,29 +165,31 @@ export function RevertConflictDialog({
           >
             {details.title}
           </h2>
-          <button
-            type="button"
-            disabled={busy}
-            onClick={onCancel}
-            aria-label="Close"
-            className="-mt-1 -mr-1.5 flex size-7 items-center justify-center rounded-md text-text-muted transition-colors duration-150 hover:bg-surface-sidebar-hover hover:text-text-primary disabled:cursor-not-allowed disabled:opacity-50"
-          >
-            <svg
-              width="14"
-              height="14"
-              viewBox="0 0 16 16"
-              fill="none"
-              xmlns="http://www.w3.org/2000/svg"
-              aria-hidden="true"
+          <Tooltip label="Close" shortcut="Esc" disabled={busy}>
+            <button
+              type="button"
+              disabled={busy}
+              onClick={onCancel}
+              aria-label="Close"
+              className="-mt-1 -mr-1.5 flex size-7 items-center justify-center rounded-md text-text-muted transition-colors duration-150 hover:bg-surface-sidebar-hover hover:text-text-primary disabled:cursor-not-allowed disabled:opacity-50"
             >
-              <path
-                d="M4 4l8 8M12 4l-8 8"
-                stroke="currentColor"
-                strokeWidth="1.5"
-                strokeLinecap="round"
-              />
-            </svg>
-          </button>
+              <svg
+                width="14"
+                height="14"
+                viewBox="0 0 16 16"
+                fill="none"
+                xmlns="http://www.w3.org/2000/svg"
+                aria-hidden="true"
+              >
+                <path
+                  d="M4 4l8 8M12 4l-8 8"
+                  stroke="currentColor"
+                  strokeWidth="1.5"
+                  strokeLinecap="round"
+                />
+              </svg>
+            </button>
+          </Tooltip>
         </div>
 
         <div className="mt-4 flex flex-col gap-3 text-sm/6 text-text-body">

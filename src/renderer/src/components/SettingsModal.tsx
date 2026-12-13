@@ -10,6 +10,7 @@ import type {
 import type { InstallMcpAgentOutcome } from "../hooks/useWorkspace";
 import { AppearanceSettingsTab } from "./AppearanceSettingsTab";
 import { McpSettingsTab } from "./McpSettingsTab";
+import { Tooltip } from "./Tooltip";
 
 type SettingsTabId = "appearance" | "mcp";
 
@@ -121,22 +122,23 @@ export function SettingsModal({
             >
               Settings
             </h2>
-            <button
-              type="button"
-              onClick={onClose}
-              aria-label="Close settings modal"
-              title="Close (Esc)"
-              className="flex size-8 shrink-0 items-center justify-center rounded-md text-text-muted transition-colors duration-150 hover:bg-surface-sidebar-hover hover:text-text-primary sm:hidden"
-            >
-              <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-                <path
-                  d="M3.5 3.5l9 9M12.5 3.5l-9 9"
-                  stroke="currentColor"
-                  strokeWidth="1.7"
-                  strokeLinecap="round"
-                />
-              </svg>
-            </button>
+            <Tooltip label="Close" shortcut="Esc">
+              <button
+                type="button"
+                onClick={onClose}
+                aria-label="Close settings modal"
+                className="flex size-8 shrink-0 items-center justify-center rounded-md text-text-muted transition-colors duration-150 hover:bg-surface-sidebar-hover hover:text-text-primary sm:hidden"
+              >
+                <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                  <path
+                    d="M3.5 3.5l9 9M12.5 3.5l-9 9"
+                    stroke="currentColor"
+                    strokeWidth="1.7"
+                    strokeLinecap="round"
+                  />
+                </svg>
+              </button>
+            </Tooltip>
           </div>
 
           <nav
@@ -187,22 +189,23 @@ export function SettingsModal({
         {/* Right main Settings panel */}
         <div className="flex min-h-0 min-w-0 flex-1 flex-col bg-surface-elevated">
           <div className="hidden shrink-0 justify-end px-3.5 pt-3 pb-0 sm:flex">
-            <button
-              type="button"
-              onClick={onClose}
-              aria-label="Close settings modal"
-              title="Close (Esc)"
-              className="flex size-8 shrink-0 items-center justify-center rounded-md text-text-muted transition-colors duration-150 hover:bg-surface-hover hover:text-text-primary"
-            >
-              <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-                <path
-                  d="M3.5 3.5l9 9M12.5 3.5l-9 9"
-                  stroke="currentColor"
-                  strokeWidth="1.7"
-                  strokeLinecap="round"
-                />
-              </svg>
-            </button>
+            <Tooltip label="Close" shortcut="Esc">
+              <button
+                type="button"
+                onClick={onClose}
+                aria-label="Close settings modal"
+                className="flex size-8 shrink-0 items-center justify-center rounded-md text-text-muted transition-colors duration-150 hover:bg-surface-hover hover:text-text-primary"
+              >
+                <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                  <path
+                    d="M3.5 3.5l9 9M12.5 3.5l-9 9"
+                    stroke="currentColor"
+                    strokeWidth="1.7"
+                    strokeLinecap="round"
+                  />
+                </svg>
+              </button>
+            </Tooltip>
           </div>
 
           <div

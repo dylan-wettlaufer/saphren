@@ -3,6 +3,7 @@ import type { OpenFileBuffer } from "@shared/ipc";
 import type { EditorMode } from "../types";
 import { formatWorkspaceRoot, isMacPlatform, stripMdExtension } from "../utils/file-tree";
 import { HistoryClockSvg, MoreHorizontalSvg, SearchSvg, SidebarToggleSvg } from "./Icons";
+import { Tooltip } from "./Tooltip";
 
 interface TitlebarProps {
   workspaceRoot: string | null;
@@ -75,15 +76,16 @@ export function Titlebar({
       {/* Left: optional sidebar reopen button + borderless breadcrumbs */}
       <div className="titlebar-no-drag flex min-w-0 items-center gap-2 overflow-hidden">
         {hasWorkspace && !sidebarOpen && (
-          <button
-            type="button"
-            onClick={onToggleSidebar}
-            title="Expand sidebar"
-            aria-label="Expand sidebar"
-            className="flex size-7 shrink-0 items-center justify-center rounded-[6px] text-text-muted transition-colors duration-150 hover:bg-surface-hover hover:text-text-primary"
-          >
-            <SidebarToggleSvg size={16} strokeWidth={1.6} />
-          </button>
+          <Tooltip label="Expand sidebar">
+            <button
+              type="button"
+              onClick={onToggleSidebar}
+              aria-label="Expand sidebar"
+              className="flex size-7 shrink-0 items-center justify-center rounded-[6px] text-text-muted transition-colors duration-150 hover:bg-surface-hover hover:text-text-primary"
+            >
+              <SidebarToggleSvg size={16} strokeWidth={1.6} />
+            </button>
+          </Tooltip>
         )}
 
         <div className="flex min-w-0 items-center gap-1.5 overflow-hidden text-[13px]/[18px]">
@@ -135,42 +137,45 @@ export function Titlebar({
       {/* Right: floating Search, History, and Overflow (...) actions */}
       {hasWorkspace && (
         <div className="titlebar-no-drag flex shrink-0 items-center gap-1">
-          <button
-            type="button"
-            onClick={onOpenSearch}
-            title={`Search notes (${isMac ? "⌘K" : "Ctrl+K"})`}
-            aria-label="Search notes"
-            className="flex size-7 items-center justify-center rounded-[6px] text-text-muted transition-colors duration-150 hover:bg-surface-hover hover:text-text-primary"
-          >
-            <SearchSvg size={15} strokeWidth={1.7} />
-          </button>
-
-          <button
-            type="button"
-            onClick={onOpenHistory}
-            title={`Edit history (${isMac ? "⌘⇧H" : "Ctrl+Shift+H"})`}
-            aria-label="Edit history"
-            className="flex size-7 items-center justify-center rounded-[6px] text-text-muted transition-colors duration-150 hover:bg-surface-hover hover:text-text-primary"
-          >
-            <HistoryClockSvg size={15} strokeWidth={1.7} />
-          </button>
-
-          <div ref={menuContainerRef} className="relative">
+          <Tooltip label="Search notes" shortcut={isMac ? "⌘K" : "Ctrl+K"}>
             <button
               type="button"
-              onClick={() => setMenuOpen((prev) => !prev)}
-              aria-expanded={menuOpen}
-              aria-haspopup="menu"
-              title="More options"
-              aria-label="More options"
-              className={
-                menuOpen
-                  ? "flex size-7 items-center justify-center rounded-[6px] bg-surface-hover text-text-primary transition-colors duration-150"
-                  : "flex size-7 items-center justify-center rounded-[6px] text-text-muted transition-colors duration-150 hover:bg-surface-hover hover:text-text-primary"
-              }
+              onClick={onOpenSearch}
+              aria-label="Search notes"
+              className="flex size-7 items-center justify-center rounded-[6px] text-text-muted transition-colors duration-150 hover:bg-surface-hover hover:text-text-primary"
             >
-              <MoreHorizontalSvg size={16} strokeWidth={1.8} />
+              <SearchSvg size={15} strokeWidth={1.7} />
             </button>
+          </Tooltip>
+
+          <Tooltip label="Edit history" shortcut={isMac ? "⌘⇧H" : "Ctrl+Shift+H"}>
+            <button
+              type="button"
+              onClick={onOpenHistory}
+              aria-label="Edit history"
+              className="flex size-7 items-center justify-center rounded-[6px] text-text-muted transition-colors duration-150 hover:bg-surface-hover hover:text-text-primary"
+            >
+              <HistoryClockSvg size={15} strokeWidth={1.7} />
+            </button>
+          </Tooltip>
+
+          <div ref={menuContainerRef} className="relative">
+            <Tooltip label="More options" disabled={menuOpen}>
+              <button
+                type="button"
+                onClick={() => setMenuOpen((prev) => !prev)}
+                aria-expanded={menuOpen}
+                aria-haspopup="menu"
+                aria-label="More options"
+                className={
+                  menuOpen
+                    ? "flex size-7 items-center justify-center rounded-[6px] bg-surface-hover text-text-primary transition-colors duration-150"
+                    : "flex size-7 items-center justify-center rounded-[6px] text-text-muted transition-colors duration-150 hover:bg-surface-hover hover:text-text-primary"
+                }
+              >
+                <MoreHorizontalSvg size={16} strokeWidth={1.8} />
+              </button>
+            </Tooltip>
 
             {menuOpen && (
               <div

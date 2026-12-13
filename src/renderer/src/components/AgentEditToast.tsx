@@ -2,6 +2,7 @@ import Undo03Icon from "@hugeicons/core-free-icons/Undo03Icon";
 import { HugeiconsIcon } from "@hugeicons/react";
 import type { AgentEditAppliedEvent } from "@shared/ipc";
 import { splitRelativePath } from "@shared/quick-switcher";
+import { Tooltip } from "./Tooltip";
 
 interface AgentEditToastProps {
   toasts: readonly AgentEditAppliedEvent[];
@@ -90,15 +91,17 @@ export function AgentEditToast({
                 </button>
               )}
 
-              <button
-                type="button"
-                disabled={isUndoing}
-                onClick={() => onDismiss(toast.entryId)}
-                aria-label="Dismiss notification"
-                className="flex size-6 items-center justify-center rounded-[5px] text-text-muted transition-colors duration-150 hover:bg-surface-hover hover:text-text-primary disabled:cursor-not-allowed disabled:opacity-50"
-              >
-                ×
-              </button>
+              <Tooltip label="Dismiss" side="top" disabled={isUndoing}>
+                <button
+                  type="button"
+                  disabled={isUndoing}
+                  onClick={() => onDismiss(toast.entryId)}
+                  aria-label="Dismiss notification"
+                  className="flex size-6 items-center justify-center rounded-[5px] text-text-muted transition-colors duration-150 hover:bg-surface-hover hover:text-text-primary disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                  ×
+                </button>
+              </Tooltip>
             </div>
           </div>
         );
