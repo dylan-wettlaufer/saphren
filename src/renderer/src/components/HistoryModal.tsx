@@ -10,6 +10,7 @@ import {
   formatHistoryRevertTooltip,
   formatProposalOrigin,
   formatRelativeTime,
+  stripMdExtension,
 } from "../utils/file-tree";
 import { DiffView } from "./DiffView";
 import { HistoryClockSvg } from "./Icons";
@@ -268,6 +269,7 @@ export function HistoryModal({
     }
 
     const entry = visibleSelectedEntry;
+    const trimmedReason = entry.reason.trim();
     const kindLabels = formatHistoryKindLabel(entry.kind);
     const origin = formatProposalOrigin(entry.source, entry.actor);
     const relativeTime = formatRelativeTime(entry.acceptedAt, nowMs);
@@ -289,7 +291,7 @@ export function HistoryModal({
     return (
       <>
         {/* Entry inspection header */}
-        <div className="flex shrink-0 flex-col gap-2.5 border-b border-border-subtle px-5 py-3.5">
+        <div className="flex shrink-0 flex-col gap-2 border-b border-border-subtle px-5 py-3.5">
           <div className="flex flex-wrap items-center justify-between gap-3 pr-8">
             <div className="flex min-w-0 flex-col gap-1">
               <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
@@ -369,19 +371,20 @@ export function HistoryModal({
             </div>
           </div>
 
-          <div className="flex items-start gap-2.5 text-xs/5">
-            <span className="shrink-0 font-medium text-text-muted">Reason</span>
+          {(trimmedReason || entry.previousPath) && (
             <div className="flex min-w-0 flex-col gap-1">
-              <p className="break-words whitespace-pre-wrap text-text-reason">
-                {entry.reason.trim() || "No reason provided."}
-              </p>
+              {trimmedReason && (
+                <p className="text-xs/5 break-words whitespace-pre-wrap text-text-reason">
+                  {trimmedReason}
+                </p>
+              )}
               {entry.previousPath && (
                 <p className="font-mono text-[11px]/4 text-text-muted">
                   Previous path: {entry.previousPath}
                 </p>
               )}
             </div>
-          </div>
+          )}
         </div>
 
         {/* Diff or structural operation summary */}
@@ -615,8 +618,11 @@ export function HistoryModal({
                       const isSelected = selectedHistoryId === entry.id;
                       const isReverted = entry.revertedAt !== undefined;
                       const { fileName, parentDir } = splitRelativePath(entry.path);
+                      const displayName =
+                        entry.kind === "create_folder"
+                          ? `${fileName}/`
+                          : stripMdExtension(fileName);
                       const kindLabels = formatHistoryKindLabel(entry.kind);
-                      const origin = formatProposalOrigin(entry.source, entry.actor);
                       const relativeTime = formatRelativeTime(entry.acceptedAt, nowMs);
                       const showDiffCounts =
                         entry.kind === "edit" ||
@@ -632,13 +638,23 @@ export function HistoryModal({
                           aria-current={isSelected ? "true" : undefined}
                           className={
                             isSelected
-                              ? "flex w-full flex-col gap-1 rounded-[7px] bg-surface-selected px-2.5 py-2 text-left transition-colors duration-150 focus-visible:ring-1 focus-visible:ring-accent focus-visible:outline-none"
-                              : "flex w-full flex-col gap-1 rounded-[7px] px-2.5 py-2 text-left transition-colors duration-150 hover:bg-surface-sidebar-hover focus-visible:ring-1 focus-visible:ring-accent focus-visible:outline-none"
+                              ? "flex w-full flex-col gap-1 rounded-[7px] bg-surface-selected px-2.5 py-1.5 text-left transition-colors duration-150 focus-visible:ring-1 focus-visible:ring-accent focus-visible:outline-none"
+                              : "flex w-full flex-col gap-1 rounded-[7px] px-2.5 py-1.5 text-left transition-colors duration-150 hover:bg-surface-sidebar-hover focus-visible:ring-1 focus-visible:ring-accent focus-visible:outline-none"
                           }
                         >
                           <div className="flex items-baseline justify-between gap-2">
-                            <span className="min-w-0 truncate text-xs/4 font-medium text-text-primary">
-                              {entry.kind === "create_folder" ? `${fileName}/` : fileName}
+                            <span
+                              title={entry.path}
+                              className="flex min-w-0 items-baseline gap-1.5 overflow-hidden"
+                            >
+                              <span className="max-w-full shrink-0 truncate text-xs/4 font-medium text-text-primary">
+                                {displayName}
+                              </span>
+                              {parentDir && (
+                                <span className="min-w-0 truncate text-[10px]/4 text-text-muted">
+                                  {parentDir}
+                                </span>
+                              )}
                             </span>
                             {relativeTime && (
                               <span className="shrink-0 text-[10px]/4 text-text-muted">
@@ -647,17 +663,7 @@ export function HistoryModal({
                             )}
                           </div>
 
-                          {parentDir && (
-                            <div className="truncate font-mono text-[10px]/3.5 text-text-muted">
-                              {parentDir}/
-                            </div>
-                          )}
-
-                          <p className="line-clamp-2 text-[11px]/4 break-words text-text-reason">
-                            {entry.reason.trim() || "No reason provided."}
-                          </p>
-
-                          <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-[10px]/3.5">
+                          <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[10px]/3.5">
                             <span
                               className={
                                 entry.kind === "create_file" || entry.kind === "create_folder"
@@ -668,12 +674,6 @@ export function HistoryModal({
                               }
                             >
                               {kindLabels.compact}
-                            </span>
-                            <span
-                              title={origin.tooltip}
-                              className="max-w-36 truncate rounded bg-surface-elevated px-1 py-px text-text-muted"
-                            >
-                              {origin.badge}
                             </span>
                             {showDiffCounts && (
                               <span className="flex items-center gap-1 font-mono">
