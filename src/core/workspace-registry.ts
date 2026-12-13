@@ -22,18 +22,16 @@ export const DEFAULT_WORKSPACE_NAME = "Personal";
 export const WELCOME_FILE_NAME = "Welcome.md";
 
 /** Starter Markdown content written to `Welcome.md` on initial first-launch bootstrap. */
-const WELCOME_FILE_CONTENT = `# Welcome to Saphren
-
-Saphren is your local-first Markdown workspace for writing alongside AI agents.
+const WELCOME_FILE_CONTENT = `Saphren is your local-first Markdown workspace for writing alongside AI agents.
 
 ## Your Personal Workspace
 
 This folder is a plain Markdown directory on your machine—no lock-in, no hidden metadata inside your notes.
 
-- **Edit directly** in Live Preview or toggle Source mode with \`Cmd/Ctrl+E\`.
-- **Save changes** with \`Cmd/Ctrl+S\`.
-- **Switch or create workspaces** from the workspace switcher at the bottom of the sidebar, or open any existing folder with \`Cmd/Ctrl+O\`.
-- **Collaborate with AI agents** by enabling the local MCP server in the status bar—agent edits arrive as proposals for you to review and accept or reject.
+- **Write in Live Preview** or switch to Source mode with \`Cmd/Ctrl+E\` (or the \`···\` menu in the top right). Changes save automatically, or anytime with \`Cmd/Ctrl+S\`.
+- **Search and jump** across notes with \`Cmd/Ctrl+K\` or the search icon in the top right.
+- **Switch or create workspaces** from the workspace switcher at the top of the sidebar, or open any existing folder with \`Cmd/Ctrl+O\`.
+- **Collaborate with AI agents** by opening **Settings → MCP** at the bottom of the sidebar (\`Cmd/Ctrl+,\`) to connect your agent. Agent edits apply directly with an instant **Undo** toast and a full diff log in **History** (\`Cmd/Ctrl+Shift+H\` or the clock icon in the top right).
 `;
 
 export type { WorkspaceKind };

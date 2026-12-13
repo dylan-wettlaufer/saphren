@@ -78,6 +78,11 @@ describe("WorkspaceRegistry", () => {
     const workspaceEntries = fs.readdirSync(plan.target!.path);
     expect(workspaceEntries).toEqual([WELCOME_FILE_NAME]);
 
+    const welcomeContent = fs.readFileSync(path.join(plan.target!.path, WELCOME_FILE_NAME), "utf8");
+    expect(welcomeContent.startsWith("# ")).toBe(false);
+    expect(welcomeContent).toContain("Settings → MCP");
+    expect(welcomeContent).toContain("top of the sidebar");
+
     const persisted = JSON.parse(fs.readFileSync(registryFilePath, "utf8")) as WorkspaceRegistryFile;
     expect(persisted.version).toBe(WORKSPACE_REGISTRY_VERSION);
     expect(persisted.bootstrapped).toBe(true);
