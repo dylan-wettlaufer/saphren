@@ -493,23 +493,6 @@ export function SearchModal({
   const activeOptionId =
     selectableItems.length > 0 ? `search-modal-option-${selectedIndex}` : undefined;
 
-  const matchCountLabel = result.truncated
-    ? `${result.matches.length}+ matches`
-    : `${result.matches.length} ${result.matches.length === 1 ? "match" : "matches"}`;
-  const fileCountLabel = `${result.totalFilesMatched} ${
-    result.totalFilesMatched === 1 ? "file" : "files"
-  }`;
-
-  const footerStatus = !hasQuery
-    ? `${files.length} ${files.length === 1 ? "note" : "notes"}`
-    : searching && !hasCompletedSearch
-      ? "Searching notes…"
-      : result.matches.length > 0
-        ? `${matchCountLabel} in ${fileCountLabel}`
-        : allNoteResults.length > 0
-          ? `${allNoteResults.length} matching ${allNoteResults.length === 1 ? "note" : "notes"}`
-          : "No matches";
-
   const renderNoteRow = (item: QuickSwitcherItem) => {
     const index = itemIndexByKey.get(`note:${item.path}`) ?? 0;
     const isHighlighted = index === selectedIndex;
@@ -745,25 +728,6 @@ export function SearchModal({
               ) : null}
             </div>
           )}
-        </div>
-
-        {/* Subtle keyboard hint footer */}
-        <div className="flex h-8 shrink-0 items-center justify-between gap-3 border-t border-border-subtle bg-surface-sidebar/60 px-3.5 text-[11px]/4 text-text-muted select-none">
-          <span className="truncate tabular-nums">{footerStatus}</span>
-          <div className="hidden shrink-0 items-center gap-3 sm:flex">
-            <span className="flex items-center gap-1">
-              <kbd className="font-mono text-[10px] text-text-secondary">↑↓</kbd>
-              <span>Navigate</span>
-            </span>
-            <span className="flex items-center gap-1">
-              <kbd className="font-mono text-[10px] text-text-secondary">↵</kbd>
-              <span>Open</span>
-            </span>
-            <span className="flex items-center gap-1">
-              <kbd className="font-mono text-[10px] text-text-secondary">Esc</kbd>
-              <span>Close</span>
-            </span>
-          </div>
         </div>
       </div>
     </div>
