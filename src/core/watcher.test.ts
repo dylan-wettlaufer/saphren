@@ -114,6 +114,7 @@ describe("WorkspaceWatcher", () => {
     const reloaded = await reloadedPromise;
     expect(reloaded).toEqual({
       path: "notes.md",
+      kind: "markdown",
       content: "# Updated externally\nSecond line\n",
       contentHash: hashContent("# Updated externally\nSecond line\n"),
       diskHash: hashContent("# Updated externally\nSecond line\n"),
