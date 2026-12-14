@@ -761,12 +761,12 @@ export class WorkspaceState {
     };
   }
 
-  /** Lists all `.md` files and directories (including empty directories) under the workspace. */
+  /** Lists all supported workspace files (`.md` and `.excalidraw`) and directories (including empty directories). */
   listTree(subpath?: string): WorkspaceTree {
     return this.workspace.listTree(subpath);
   }
 
-  /** Lists all `.md` files under the workspace or an optional `subpath`. */
+  /** Lists all supported workspace files (`.md` and `.excalidraw`) under the workspace or an optional `subpath`. */
   listFiles(subpath?: string): string[] {
     return this.workspace.listFiles(subpath);
   }
@@ -810,6 +810,9 @@ export class WorkspaceState {
     let matchedActive = false;
 
     for (const relPath of this.workspace.listFiles()) {
+      if (!sandbox.isMarkdownPath(relPath)) {
+        continue;
+      }
       let resolved: string;
       try {
         resolved = sandbox.resolveExisting(this.workspace.root, relPath);
@@ -851,7 +854,7 @@ export class WorkspaceState {
     }
 
     // Include an externally-deleted open buffer that is still held in memory.
-    if (this.activeBuffer && !matchedActive) {
+    if (this.activeBuffer && !matchedActive && sandbox.isMarkdownPath(this.activeBuffer.path)) {
       const extraMatches: SearchMatch[] = [];
       matchContentLines(this.activeBuffer.path, this.activeBuffer.content, needle, extraMatches);
       if (extraMatches.length > 0) {
@@ -883,12 +886,13 @@ export class WorkspaceState {
         : Math.max(1, Math.floor(rawLimit));
     const needleLower = query.toLowerCase();
 
-    const files = this.workspace.listFiles();
+    const files = this.workspace.listFiles().filter((relPath) => sandbox.isMarkdownPath(relPath));
     const activeBuffer = this.activeBuffer;
 
     // Include an externally-deleted open buffer in sorted path order so truncation stays deterministic.
     if (
       activeBuffer &&
+      sandbox.isMarkdownPath(activeBuffer.path) &&
       !files.includes(activeBuffer.path) &&
       !fs.existsSync(activeBuffer.canonicalPath)
     ) {
@@ -1010,8 +1014,7 @@ export class WorkspaceState {
     },
   ): AppliedAgentEditResult {
     const { normalized, resolved } = this.validatePathInSandbox(relPath);
-    sandbox.ensureMarkdownPath(relPath, relPath);
-    sandbox.ensureMarkdownPath(resolved, relPath);
+    sandbox.ensureMatchingSupportedFilePaths(relPath, resolved, relPath);
 
     const current = this.readFile(relPath);
     if (

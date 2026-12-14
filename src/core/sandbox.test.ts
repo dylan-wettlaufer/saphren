@@ -4,7 +4,10 @@ import { WorkspaceError } from "./error";
 import {
   computeRenamedFolderRelativePath,
   computeRenamedRelativePath,
+  getFileKind,
+  isExcalidrawPath,
   isMarkdownPath,
+  isSupportedFilePath,
   normalizeRelative,
   validateFolderName,
   validateNewFilePath,
@@ -37,7 +40,7 @@ describe("sandbox path utilities", () => {
     expectErrorCode(() => normalizeRelative("/etc/passwd"), "PathOutsideRoot");
   });
 
-  it("matches .md extensions case-insensitively", () => {
+  it("matches .md and .excalidraw extensions case-insensitively and classifies file kinds", () => {
     expect(isMarkdownPath("notes.md")).toBe(true);
     expect(isMarkdownPath("dir/NOTES.MD")).toBe(true);
     expect(isMarkdownPath("ReadMe.Md")).toBe(true);
@@ -45,12 +48,37 @@ describe("sandbox path utilities", () => {
     expect(isMarkdownPath("notes.markdown")).toBe(false);
     expect(isMarkdownPath("README")).toBe(false);
     expect(isMarkdownPath(".md")).toBe(false);
+    expect(isMarkdownPath("board.excalidraw")).toBe(false);
+
+    expect(isExcalidrawPath("board.excalidraw")).toBe(true);
+    expect(isExcalidrawPath("dir/ARCH.EXCALIDRAW")).toBe(true);
+    expect(isExcalidrawPath("Diagram.Excalidraw")).toBe(true);
+    expect(isExcalidrawPath("notes.md")).toBe(false);
+    expect(isExcalidrawPath(".excalidraw")).toBe(false);
+    expect(isExcalidrawPath("board.excalidraw.tmp")).toBe(false);
+
+    expect(getFileKind("notes.md")).toBe("markdown");
+    expect(getFileKind("dir/NOTES.MD")).toBe("markdown");
+    expect(getFileKind("board.excalidraw")).toBe("board");
+    expect(getFileKind("dir/ARCH.EXCALIDRAW")).toBe("board");
+    expect(getFileKind("notes.excalidraw.md")).toBe("markdown");
+    expect(getFileKind("notes.md.excalidraw")).toBe("board");
+    expect(getFileKind(".md")).toBeNull();
+    expect(getFileKind(".excalidraw")).toBeNull();
+    expect(getFileKind("notes.txt")).toBeNull();
+
+    expect(isSupportedFilePath("notes.md")).toBe(true);
+    expect(isSupportedFilePath("board.excalidraw")).toBe(true);
+    expect(isSupportedFilePath("board.excalidraw.tmp")).toBe(false);
+    expect(isSupportedFilePath(".excalidraw")).toBe(false);
   });
 
   it("validates single-segment rename filenames and rejects invalid or unsafe names", () => {
     expect(validateRenameFileName("notes.md")).toBe("notes.md");
     expect(validateRenameFileName("  saphren-v0.2-spec.md  ")).toBe("saphren-v0.2-spec.md");
     expect(validateRenameFileName("My Notes (Draft).md")).toBe("My Notes (Draft).md");
+    expect(validateRenameFileName("architecture.excalidraw")).toBe("architecture.excalidraw");
+    expect(validateRenameFileName("  System Diagram.EXCALIDRAW  ")).toBe("System Diagram.EXCALIDRAW");
 
     expectErrorCode(() => validateRenameFileName(""), "InvalidFileName");
     expectErrorCode(() => validateRenameFileName("   "), "InvalidFileName");
@@ -58,6 +86,8 @@ describe("sandbox path utilities", () => {
     expectErrorCode(() => validateRenameFileName(".."), "InvalidFileName");
     expectErrorCode(() => validateRenameFileName(".md"), "InvalidFileName");
     expectErrorCode(() => validateRenameFileName(".hidden.md"), "InvalidFileName");
+    expectErrorCode(() => validateRenameFileName(".excalidraw"), "InvalidFileName");
+    expectErrorCode(() => validateRenameFileName(".hidden.excalidraw"), "InvalidFileName");
     expectErrorCode(() => validateRenameFileName("sub/file.md"), "InvalidFileName");
     expectErrorCode(() => validateRenameFileName("sub\\file.md"), "InvalidFileName");
     expectErrorCode(() => validateRenameFileName("../escape.md"), "InvalidFileName");
@@ -65,10 +95,14 @@ describe("sandbox path utilities", () => {
     expectErrorCode(() => validateRenameFileName("bad\0name.md"), "InvalidFileName");
     expectErrorCode(() => validateRenameFileName("bad\nname.md"), "InvalidFileName");
     expectErrorCode(() => validateRenameFileName("notes.txt"), "UnsupportedFileType");
+    expectErrorCode(() => validateRenameFileName("board.excalidraw.tmp"), "UnsupportedFileType");
     expectErrorCode(() => validateRenameFileName("README"), "UnsupportedFileType");
 
     expect(computeRenamedRelativePath("notes.md", "plan.md")).toBe("plan.md");
     expect(computeRenamedRelativePath("docs/sub/notes.md", "plan.md")).toBe("docs/sub/plan.md");
+    expect(computeRenamedRelativePath("boards/draft.excalidraw", "final.excalidraw")).toBe(
+      "boards/final.excalidraw",
+    );
   });
 
   it("validates single-segment folder names and computes renamed folder paths", () => {
@@ -97,6 +131,9 @@ describe("sandbox path utilities", () => {
     expect(validateNewFilePath("notes.md")).toBe("notes.md");
     expect(validateNewFilePath("./projects/q4/plan.md")).toBe("projects/q4/plan.md");
     expect(validateNewFilePath("a/b/../c/SPEC.MD")).toBe("a/c/SPEC.MD");
+    expect(validateNewFilePath("boards/architecture.excalidraw")).toBe(
+      "boards/architecture.excalidraw",
+    );
 
     expectErrorCode(() => validateNewFilePath(""), "InvalidFileName");
     expectErrorCode(() => validateNewFilePath("."), "InvalidFileName");

@@ -3,6 +3,44 @@
  * Zero Node, Electron, or React dependencies.
  */
 
+/** Supported document kind for files discovered in a Saphren workspace. */
+export type WorkspaceFileKind = "markdown" | "board";
+
+/** A discovered workspace file with its workspace-relative path and document kind. */
+export interface WorkspaceFileNode {
+  /** Forward-slash path relative to the workspace root. */
+  readonly path: string;
+  /** Document kind derived from the file extension (`.md` → `"markdown"`, `.excalidraw` → `"board"`). */
+  readonly kind: WorkspaceFileKind;
+}
+
+/** Derives the workspace file kind from a path or filename, or `null` if unsupported. */
+export function getWorkspaceFileKind(filePath: string): WorkspaceFileKind | null {
+  const normalized = filePath.replace(/\\/g, "/");
+  const slashIndex = normalized.lastIndexOf("/");
+  const baseName = slashIndex === -1 ? normalized : normalized.slice(slashIndex + 1);
+  const lower = baseName.toLowerCase();
+  if (lower.length > 3 && lower.endsWith(".md")) {
+    return "markdown";
+  }
+  if (lower.length > 11 && lower.endsWith(".excalidraw")) {
+    return "board";
+  }
+  return null;
+}
+
+/** Strips a trailing `.md` or `.excalidraw` extension for display while preserving the real filename on disk. */
+export function stripWorkspaceFileExtension(name: string): string {
+  const kind = getWorkspaceFileKind(name);
+  if (kind === "markdown") {
+    return name.slice(0, -3);
+  }
+  if (kind === "board") {
+    return name.slice(0, -11);
+  }
+  return name;
+}
+
 type DiffLineType = "context" | "added" | "removed";
 
 /** A single line in a unified-style line diff produced by `computeLineDiff`. */

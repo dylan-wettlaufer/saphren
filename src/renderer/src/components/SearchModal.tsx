@@ -152,7 +152,8 @@ function HighlightedFileName({
   fileName: string;
   matches: readonly number[];
 }) {
-  if (!fileName.toLowerCase().endsWith(".md") || fileName.length <= 3) {
+  const stem = stripMdExtension(fileName);
+  if (stem.length === fileName.length) {
     return (
       <HighlightedText
         text={fileName}
@@ -162,9 +163,7 @@ function HighlightedFileName({
     );
   }
 
-  const stemLength = fileName.length - 3;
-  const stem = fileName.slice(0, stemLength);
-  const stemMatches = matches.filter((idx) => idx < stemLength);
+  const stemMatches = matches.filter((idx) => idx < stem.length);
 
   return (
     <HighlightedText

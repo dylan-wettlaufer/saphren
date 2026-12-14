@@ -274,6 +274,7 @@ export default function App() {
           workspaces={workspace.workspaces}
           files={workspace.files}
           folders={workspace.folders}
+          fileNodes={workspace.fileNodes}
           activePath={workspace.openFile?.path ?? null}
           selectedFolderPath={selectedFolderPath}
           sidebarResize={sidebarResize}

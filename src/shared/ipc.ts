@@ -19,6 +19,8 @@ import type {
   RevertProposalHistoryResult,
   SaveActiveFileOptions,
   SaveActiveFileResult,
+  WorkspaceFileKind,
+  WorkspaceFileNode,
   WorkspaceKind,
   WorkspaceListItem,
   WorkspaceRegistrySnapshot,
@@ -27,6 +29,8 @@ import type {
   WorkspaceSearchOptions,
   WorkspaceSearchResult,
 } from "./workspace-types";
+
+export { getWorkspaceFileKind, stripWorkspaceFileExtension } from "./workspace-types";
 
 export type {
   AgentEditAppliedEvent,
@@ -49,6 +53,8 @@ export type {
   RevertProposalHistoryResult,
   SaveActiveFileOptions,
   SaveActiveFileResult,
+  WorkspaceFileKind,
+  WorkspaceFileNode,
   WorkspaceListItem,
   WorkspaceRegistrySnapshot,
   WorkspaceSearchMatch,
@@ -121,6 +127,7 @@ export interface WorkspaceSnapshot {
   readonly root: string;
   readonly files: readonly string[];
   readonly folders: readonly string[];
+  readonly fileNodes: readonly WorkspaceFileNode[];
   /** Restored open file buffer when switching/opening a workspace with a remembered file. */
   readonly openFile?: OpenFileBuffer | null;
 }
@@ -154,6 +161,7 @@ export interface RenameFileResult {
   readonly buffer: OpenFileBuffer;
   readonly files: readonly string[];
   readonly folders: readonly string[];
+  readonly fileNodes: readonly WorkspaceFileNode[];
 }
 
 /** Outcome returned by `file.renameAtPath` (renaming any file in the sidebar). */
@@ -163,6 +171,7 @@ export interface RenameFileAtPathResult {
   readonly activeFile: OpenFileBuffer | null;
   readonly files: readonly string[];
   readonly folders: readonly string[];
+  readonly fileNodes: readonly WorkspaceFileNode[];
   readonly changed: boolean;
 }
 
@@ -180,6 +189,7 @@ export interface CreateFileResult {
   readonly buffer: OpenFileBuffer;
   readonly files: readonly string[];
   readonly folders: readonly string[];
+  readonly fileNodes: readonly WorkspaceFileNode[];
 }
 
 /** Outcome returned by `folder.create`. */
@@ -187,6 +197,7 @@ export interface CreateFolderResult {
   readonly path: string;
   readonly files: readonly string[];
   readonly folders: readonly string[];
+  readonly fileNodes: readonly WorkspaceFileNode[];
 }
 
 /** Outcome returned by `folder.rename`. */
@@ -196,6 +207,7 @@ export interface RenameFolderResult {
   readonly activeFile: OpenFileBuffer | null;
   readonly files: readonly string[];
   readonly folders: readonly string[];
+  readonly fileNodes: readonly WorkspaceFileNode[];
 }
 
 /** Outcome returned by `file.move`. */
@@ -205,6 +217,7 @@ export interface MoveFileResult {
   readonly activeFile: OpenFileBuffer | null;
   readonly files: readonly string[];
   readonly folders: readonly string[];
+  readonly fileNodes: readonly WorkspaceFileNode[];
   readonly changed: boolean;
 }
 
@@ -215,6 +228,7 @@ export interface MoveFolderResult {
   readonly activeFile: OpenFileBuffer | null;
   readonly files: readonly string[];
   readonly folders: readonly string[];
+  readonly fileNodes: readonly WorkspaceFileNode[];
   readonly changed: boolean;
 }
 
@@ -249,6 +263,7 @@ export type DeleteEntryResult =
       readonly closedActiveFile: boolean;
       readonly files: readonly string[];
       readonly folders: readonly string[];
+      readonly fileNodes: readonly WorkspaceFileNode[];
     };
 
 /** Structured startup error surfaced when the local MCP server fails to bind. */
@@ -285,6 +300,7 @@ export interface McpInstallAgentResult {
 export interface TreeUpdatedEvent {
   readonly files: readonly string[];
   readonly folders: readonly string[];
+  readonly fileNodes: readonly WorkspaceFileNode[];
 }
 
 /** Payload pushed on `file:auto-save-error` when a background auto-save fails to write to disk. */

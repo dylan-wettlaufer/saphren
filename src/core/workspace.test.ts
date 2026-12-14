@@ -326,7 +326,7 @@ describe("Workspace", () => {
     },
   );
 
-  it("lists empty folders and files via listTree while skipping hidden dirs, node_modules, and outside symlinks", () => {
+  it("lists empty folders and .md/.excalidraw files with kinds via listTree while skipping hidden dirs, node_modules, and outside symlinks", () => {
     const dir = makeTempDir();
     const outside = makeTempDir();
     fs.mkdirSync(path.join(dir, "EmptyFolder"), { recursive: true });
@@ -334,17 +334,80 @@ describe("Workspace", () => {
     fs.mkdirSync(path.join(dir, ".hidden-dir"), { recursive: true });
     fs.mkdirSync(path.join(dir, "node_modules/pkg"), { recursive: true });
     fs.writeFileSync(path.join(dir, "Projects/readme.md"), "# Hi\n");
+    fs.writeFileSync(path.join(dir, "Projects/diagram.excalidraw"), '{"type":"excalidraw"}');
+    fs.writeFileSync(path.join(dir, "BOARD.EXCALIDRAW"), '{"type":"excalidraw"}');
+    fs.writeFileSync(path.join(dir, ".hidden.excalidraw"), '{"type":"excalidraw"}');
+    fs.writeFileSync(path.join(dir, "board.excalidraw.tmp"), "temp");
     fs.writeFileSync(path.join(dir, "node_modules/pkg/README.md"), "# Ignored\n");
+    fs.writeFileSync(path.join(dir, "node_modules/pkg/dep.excalidraw"), '{"type":"excalidraw"}');
     if (process.platform !== "win32") {
       fs.symlinkSync(outside, path.join(dir, "escape_dir"));
       fs.symlinkSync(dir, path.join(dir, "Projects/loop_root"));
+      fs.symlinkSync(
+        path.join(dir, "Projects/diagram.excalidraw"),
+        path.join(dir, "mismatched.md"),
+      );
+      fs.symlinkSync(
+        path.join(dir, "Projects/readme.md"),
+        path.join(dir, "mismatched.excalidraw"),
+      );
     }
 
     const ws = Workspace.open(dir);
     expect(ws.listTree()).toEqual({
-      files: ["Projects/readme.md"],
+      files: ["BOARD.EXCALIDRAW", "Projects/diagram.excalidraw", "Projects/readme.md"],
       folders: ["EmptyFolder", "Projects", "Projects/SubEmpty"],
+      fileNodes: [
+        { path: "BOARD.EXCALIDRAW", kind: "board" },
+        { path: "Projects/diagram.excalidraw", kind: "board" },
+        { path: "Projects/readme.md", kind: "markdown" },
+      ],
     });
+    expect(ws.listTree("EmptyFolder")).toEqual({
+      files: [],
+      folders: [],
+      fileNodes: [],
+    });
+
+    if (process.platform !== "win32") {
+      expectErrorCode(() => ws.readFile("mismatched.md"), "UnsupportedFileType");
+      expectErrorCode(() => ws.readFile("mismatched.excalidraw"), "UnsupportedFileType");
+    }
+  });
+
+  it("supports reading, saving, renaming, moving, and skipping .excalidraw files in markdown text search", () => {
+    const dir = makeTempDir();
+    fs.mkdirSync(path.join(dir, "boards"), { recursive: true });
+    fs.writeFileSync(path.join(dir, "notes.md"), "TODO: draw diagram\n");
+    const boardJson = JSON.stringify({
+      type: "excalidraw",
+      version: 2,
+      elements: [{ type: "text", text: "TODO: should not match markdown search" }],
+    });
+    fs.writeFileSync(path.join(dir, "sketch.excalidraw"), boardJson);
+
+    const ws = Workspace.open(dir);
+
+    expect(ws.readFile("sketch.excalidraw")).toBe(boardJson);
+    expect(ws.searchFiles("todo")).toEqual([
+      { path: "notes.md", line: 1, snippet: "TODO: draw diagram" },
+    ]);
+
+    const updatedJson = JSON.stringify({ type: "excalidraw", version: 2, elements: [] });
+    ws.saveFile("sketch.excalidraw", updatedJson);
+    expect(ws.readFile("sketch.excalidraw")).toBe(updatedJson);
+
+    const renamed = ws.renameFile("sketch.excalidraw", "architecture.excalidraw");
+    expect(renamed.changed).toBe(true);
+    expect(renamed.newPath).toBe("architecture.excalidraw");
+
+    const moved = ws.moveFile("architecture.excalidraw", "boards");
+    expect(moved.changed).toBe(true);
+    expect(moved.newPath).toBe("boards/architecture.excalidraw");
+    expect(ws.listTree().fileNodes).toEqual([
+      { path: "boards/architecture.excalidraw", kind: "board" },
+      { path: "notes.md", kind: "markdown" },
+    ]);
   });
 
   it("creates untitled files and folders with case-insensitive collision increments and sandbox checks", () => {

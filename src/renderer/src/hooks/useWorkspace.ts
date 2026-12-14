@@ -1,19 +1,21 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type {
-  AgentEditAppliedEvent,
-  ConflictedRevertHistoryResult,
-  DeleteEntryKind,
-  DeleteEntryResult,
-  McpAgentsSnapshot,
-  McpInstallAgentResult,
-  McpInstallableAgentId,
-  McpStatus,
-  OpenFileBuffer,
-  ProposalHistoryEntry,
-  ProposalHistorySummary,
-  WorkspaceListItem,
-  WorkspaceSearchMatchRange,
-  WorkspaceSnapshot,
+import {
+  getWorkspaceFileKind,
+  type AgentEditAppliedEvent,
+  type ConflictedRevertHistoryResult,
+  type DeleteEntryKind,
+  type DeleteEntryResult,
+  type McpAgentsSnapshot,
+  type McpInstallAgentResult,
+  type McpInstallableAgentId,
+  type McpStatus,
+  type OpenFileBuffer,
+  type ProposalHistoryEntry,
+  type ProposalHistorySummary,
+  type WorkspaceFileNode,
+  type WorkspaceListItem,
+  type WorkspaceSearchMatchRange,
+  type WorkspaceSnapshot,
 } from "@shared/ipc";
 import {
   MAX_RECENT_FILES,
@@ -125,6 +127,22 @@ function isUnsavedChangesError(err: unknown): boolean {
   return /unsaved changes|UnsavedChanges/i.test(getErrorMessage(err));
 }
 
+function normalizeRenameTargetFileName(
+  oldPath: string,
+  rawName: string,
+): { readonly ok: true; readonly fileName: string } | { readonly ok: false; readonly error: string } {
+  const trimmed = rawName.trim();
+  if (trimmed.length === 0) {
+    return { ok: false, error: "File name cannot be empty." };
+  }
+  const ext = getWorkspaceFileKind(oldPath) === "board" ? ".excalidraw" : ".md";
+  const stem = trimmed.toLowerCase().endsWith(ext) ? trimmed.slice(0, -ext.length).trim() : trimmed;
+  if (stem.length === 0) {
+    return { ok: false, error: "File name cannot be empty." };
+  }
+  return { ok: true, fileName: `${stem}${ext}` };
+}
+
 function isSameDisplayPath(a: string | null, b: string): boolean {
   if (!a) {
     return false;
@@ -167,6 +185,7 @@ export interface UseWorkspaceResult {
   dismissWorkspaceNotice: () => void;
   files: readonly string[];
   folders: readonly string[];
+  fileNodes: readonly WorkspaceFileNode[];
   recentFiles: readonly string[];
   openFile: OpenFileBuffer | null;
   documentId: number;
@@ -251,6 +270,7 @@ export function useWorkspace(): UseWorkspaceResult {
   const [workspaceNotice, setWorkspaceNotice] = useState<string | null>(null);
   const [files, setFiles] = useState<readonly string[]>([]);
   const [folders, setFolders] = useState<readonly string[]>([]);
+  const [fileNodes, setFileNodes] = useState<readonly WorkspaceFileNode[]>([]);
   const [recentFiles, setRecentFiles] = useState<readonly string[]>([]);
   const [openFile, setOpenFile] = useState<OpenFileBuffer | null>(null);
   const [documentId, setDocumentId] = useState(0);
@@ -405,6 +425,7 @@ export function useWorkspace(): UseWorkspaceResult {
       );
       setFiles(snapshot?.files ?? []);
       setFolders(snapshot?.folders ?? []);
+      setFileNodes(snapshot?.fileNodes ?? []);
       if (snapshot) {
         const stored = loadRecentFiles(snapshot.root);
         const nextRecent = initialOpenFile
@@ -506,6 +527,7 @@ export function useWorkspace(): UseWorkspaceResult {
     const unsubTree = api.onTreeUpdated((event) => {
       setFiles(event.files);
       setFolders(event.folders);
+      setFileNodes(event.fileNodes);
       const current = openFileRef.current;
       if (current && !event.files.includes(current.path)) {
         // Ignore the transient gap while our own file or folder rename IPC is still resolving.
@@ -1101,6 +1123,7 @@ export function useWorkspace(): UseWorkspaceResult {
         clearSelectedHistory();
         setFiles(result.files);
         setFolders(result.folders);
+        setFileNodes(result.fileNodes);
         setOpenFile(result.buffer);
         setRecentFiles((prev) => {
           const next = recordRecentFile(prev, result.buffer.path);
@@ -1139,6 +1162,7 @@ export function useWorkspace(): UseWorkspaceResult {
       filesRef.current = result.files;
       setFiles(result.files);
       setFolders(result.folders);
+      setFileNodes(result.fileNodes);
       return result.path;
     } catch (err) {
       setErrorMessage(getErrorMessage(err));
@@ -1238,17 +1262,11 @@ export function useWorkspace(): UseWorkspaceResult {
       return { ok: false, error: "No file is currently open." };
     }
 
-    const trimmed = rawName.trim();
-    if (trimmed.length === 0) {
-      return { ok: false, error: "File name cannot be empty." };
+    const normalized = normalizeRenameTargetFileName(current.path, rawName);
+    if (!normalized.ok) {
+      return normalized;
     }
-
-    // Normalize any `.md` / `.MD` suffix to lowercase `.md` so renderer and core agree.
-    const stem = trimmed.replace(/\.md$/i, "").trim();
-    if (stem.length === 0) {
-      return { ok: false, error: "File name cannot be empty." };
-    }
-    const targetFileName = `${stem}.md`;
+    const targetFileName = normalized.fileName;
 
     if (targetFileName === splitRelativePath(current.path).fileName) {
       return { ok: true };
@@ -1269,6 +1287,7 @@ export function useWorkspace(): UseWorkspaceResult {
         setAutoFocusTitle(false);
         setFiles(result.files);
         setFolders(result.folders);
+        setFileNodes(result.fileNodes);
         setRecentFiles((prev) => {
           const next = remapRecentFilesOnFileRename(prev, result.oldPath, result.buffer.path);
           saveRecentFiles(workspaceRootRef.current, next);
@@ -1309,16 +1328,11 @@ export function useWorkspace(): UseWorkspaceResult {
         await inFlightRenamePromiseRef.current.promise;
       }
 
-      const trimmed = rawName.trim();
-      if (trimmed.length === 0) {
-        return { ok: false, error: "File name cannot be empty." };
+      const normalized = normalizeRenameTargetFileName(oldPath, rawName);
+      if (!normalized.ok) {
+        return normalized;
       }
-
-      const stem = trimmed.replace(/\.md$/i, "").trim();
-      if (stem.length === 0) {
-        return { ok: false, error: "File name cannot be empty." };
-      }
-      const targetFileName = `${stem}.md`;
+      const targetFileName = normalized.fileName;
 
       if (targetFileName === splitRelativePath(oldPath).fileName) {
         return { ok: true };
@@ -1333,6 +1347,7 @@ export function useWorkspace(): UseWorkspaceResult {
         filesRef.current = result.files;
         setFiles(result.files);
         setFolders(result.folders);
+        setFileNodes(result.fileNodes);
 
         if (!result.changed) {
           return { ok: true };
@@ -1401,6 +1416,7 @@ export function useWorkspace(): UseWorkspaceResult {
         filesRef.current = result.files;
         setFiles(result.files);
         setFolders(result.folders);
+        setFileNodes(result.fileNodes);
         setRecentFiles((prev) => {
           const next = remapRecentFilesOnFolderRename(prev, result.oldPath, result.newPath);
           saveRecentFiles(workspaceRootRef.current, next);
@@ -1452,6 +1468,7 @@ export function useWorkspace(): UseWorkspaceResult {
         filesRef.current = result.files;
         setFiles(result.files);
         setFolders(result.folders);
+        setFileNodes(result.fileNodes);
 
         if (!result.changed) {
           return { ok: true, newPath: result.newPath, changed: false };
@@ -1508,6 +1525,7 @@ export function useWorkspace(): UseWorkspaceResult {
         filesRef.current = result.files;
         setFiles(result.files);
         setFolders(result.folders);
+        setFileNodes(result.fileNodes);
 
         if (!result.changed) {
           return { ok: true, newPath: result.newPath, changed: false };
@@ -1562,6 +1580,7 @@ export function useWorkspace(): UseWorkspaceResult {
       filesRef.current = result.files;
       setFiles(result.files);
       setFolders(result.folders);
+      setFileNodes(result.fileNodes);
 
       if (result.closedActiveFile) {
         bufferSyncSeqRef.current += 1;
@@ -2050,6 +2069,7 @@ export function useWorkspace(): UseWorkspaceResult {
     dismissWorkspaceNotice,
     files,
     folders,
+    fileNodes,
     recentFiles,
     openFile,
     documentId,

@@ -1,5 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import type { DeleteEntryKind, WorkspaceListItem } from "@shared/ipc";
+import {
+  getWorkspaceFileKind,
+  type DeleteEntryKind,
+  type WorkspaceFileNode,
+  type WorkspaceListItem,
+} from "@shared/ipc";
 import { splitRelativePath } from "@shared/quick-switcher";
 import type { SidebarResizeState } from "../hooks/useSidebarWidth";
 import type {
@@ -48,6 +53,7 @@ interface SidebarProps {
   workspaces: readonly WorkspaceListItem[];
   files: readonly string[];
   folders: readonly string[];
+  fileNodes: readonly WorkspaceFileNode[];
   activePath: string | null;
   selectedFolderPath: string | null;
   sidebarResize: SidebarResizeState;
@@ -141,6 +147,7 @@ export function Sidebar({
   workspaces,
   files,
   folders,
+  fileNodes,
   activePath,
   selectedFolderPath,
   sidebarResize,
@@ -164,7 +171,7 @@ export function Sidebar({
   onError,
 }: SidebarProps) {
   const isMac = isMacPlatform();
-  const tree = useMemo(() => buildFileTree(files, folders), [files, folders]);
+  const tree = useMemo(() => buildFileTree(files, folders, fileNodes), [files, folders, fileNodes]);
   const [expandedFolders, setExpandedFolders] = useState<Set<string>>(() => {
     const initial = new Set<string>();
     collectAllFolderPaths(tree, initial);
@@ -241,7 +248,7 @@ export function Sidebar({
     });
   }, [activePath]);
 
-  // Focus and select text (stem only for `.md` files) whenever an entry enters inline rename mode.
+  // Focus and select text (stem only for supported workspace files) whenever an entry enters inline rename mode.
   useEffect(() => {
     if (!renamingEntry) {
       return;
@@ -252,8 +259,15 @@ export function Sidebar({
         return;
       }
       input.focus();
-      if (renamingEntry.kind === "file" && /\.md$/i.test(input.value)) {
-        input.setSelectionRange(0, input.value.length - 3);
+      if (renamingEntry.kind === "file") {
+        const fileKind = getWorkspaceFileKind(input.value);
+        if (fileKind === "markdown") {
+          input.setSelectionRange(0, input.value.length - 3);
+        } else if (fileKind === "board") {
+          input.setSelectionRange(0, input.value.length - 11);
+        } else {
+          input.select();
+        }
       } else {
         input.select();
       }
@@ -328,7 +342,10 @@ export function Sidebar({
     }
 
     if (kind === "file") {
-      const stem = trimmed.replace(/\.md$/i, "").trim();
+      const ext = getWorkspaceFileKind(oldPath) === "board" ? ".excalidraw" : ".md";
+      const stem = trimmed.toLowerCase().endsWith(ext)
+        ? trimmed.slice(0, -ext.length).trim()
+        : trimmed;
       if (stem.length === 0) {
         if (options.revertIfBlank) {
           cancelEntryRename();
@@ -337,7 +354,7 @@ export function Sidebar({
         }
         return;
       }
-      if (`${stem}.md` === currentName) {
+      if (`${stem}${ext}` === currentName) {
         cancelEntryRename();
         return;
       }

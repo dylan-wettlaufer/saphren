@@ -364,6 +364,7 @@ describe("AppController", () => {
       root: fs.realpathSync(folderA),
       files: ["alpha.md"],
       folders: [],
+      fileNodes: [{ path: "alpha.md", kind: "markdown" }],
     });
 
     const watcherA = controller.getWatcher();
@@ -403,6 +404,10 @@ describe("AppController", () => {
       root: fs.realpathSync(folderB),
       files: ["beta.md", "nested/gamma.md"],
       folders: ["nested"],
+      fileNodes: [
+        { path: "beta.md", kind: "markdown" },
+        { path: "nested/gamma.md", kind: "markdown" },
+      ],
     });
 
     const watcherB = controller.getWatcher();
@@ -418,6 +423,10 @@ describe("AppController", () => {
         payload: {
           files: ["beta.md", "nested/gamma.md"],
           folders: ["nested"],
+          fileNodes: [
+            { path: "beta.md", kind: "markdown" },
+            { path: "nested/gamma.md", kind: "markdown" },
+          ],
         } satisfies TreeUpdatedEvent,
       },
       {
@@ -1178,6 +1187,7 @@ describe("AppController", () => {
     expect(folderTreeEvent?.payload).toEqual({
       files: ["notes.md"],
       folders: ["Archive", "Archive/2026"],
+      fileNodes: [{ path: "notes.md", kind: "markdown" }],
     });
     expect(
       events.some(
@@ -1205,6 +1215,10 @@ describe("AppController", () => {
     expect(fileTreeEvent?.payload).toEqual({
       files: ["Specs/design.md", "notes.md"],
       folders: ["Archive", "Archive/2026", "Specs"],
+      fileNodes: [
+        { path: "Specs/design.md", kind: "markdown" },
+        { path: "notes.md", kind: "markdown" },
+      ],
     });
   });
 
@@ -2156,5 +2170,47 @@ describe("AppController", () => {
     });
     expect(fs.readFileSync(path.join(workspaceDir, "remove.md"), "utf8")).toBe("bye\n");
     expect(events.some((e) => e.channel === IPC_CHANNELS.EVENT_TREE_UPDATED)).toBe(true);
+  });
+
+  it("discovers .md and .excalidraw files with fileNodes and emits board updates from the watcher", async () => {
+    const workspaceDir = createWorkspaceDir({
+      "notes.md": "# Notes\n",
+      "boards/arch.excalidraw": JSON.stringify({ type: "excalidraw", version: 2, elements: [] }),
+      "ignore.txt": "ignored",
+    });
+
+    const { controller, events } = createController();
+    const snapshot = await controller.openFolderPath(workspaceDir);
+
+    expect(snapshot.files).toEqual(["boards/arch.excalidraw", "notes.md"]);
+    expect(snapshot.folders).toEqual(["boards"]);
+    expect(snapshot.fileNodes).toEqual([
+      { path: "boards/arch.excalidraw", kind: "board" },
+      { path: "notes.md", kind: "markdown" },
+    ]);
+
+    events.length = 0;
+    writeFile(
+      workspaceDir,
+      "sketch.excalidraw",
+      JSON.stringify({ type: "excalidraw", version: 2, elements: [] }),
+    );
+
+    const treeEvent = await waitFor(() =>
+      events.find(
+        (e) =>
+          e.channel === IPC_CHANNELS.EVENT_TREE_UPDATED &&
+          (e.payload as TreeUpdatedEvent).files.includes("sketch.excalidraw"),
+      ),
+    );
+    expect(treeEvent.payload).toEqual({
+      files: ["boards/arch.excalidraw", "notes.md", "sketch.excalidraw"],
+      folders: ["boards"],
+      fileNodes: [
+        { path: "boards/arch.excalidraw", kind: "board" },
+        { path: "notes.md", kind: "markdown" },
+        { path: "sketch.excalidraw", kind: "board" },
+      ],
+    });
   });
 });

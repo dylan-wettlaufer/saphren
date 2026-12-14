@@ -1,13 +1,17 @@
-import type {
-  ProposalActor,
-  ProposalHistoryKind,
-  ProposalHistorySummary,
-  ProposalSource,
+import {
+  getWorkspaceFileKind,
+  stripWorkspaceFileExtension,
+  type ProposalActor,
+  type ProposalHistoryKind,
+  type ProposalHistorySummary,
+  type ProposalSource,
+  type WorkspaceFileKind,
+  type WorkspaceFileNode,
 } from "@shared/ipc";
 import type { FileTreeNode } from "../types";
 
 interface MutableFileEntry {
-  readonly kind: "file";
+  readonly kind: WorkspaceFileKind;
   readonly name: string;
   readonly path: string;
 }
@@ -43,7 +47,7 @@ function finalizeFolder(folder: MutableFolderNode): readonly FileTreeNode[] {
   const sortedFiles: FileTreeNode[] = Array.from(folder.files.values())
     .sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: "base" }))
     .map((file) => ({
-      kind: "file",
+      kind: file.kind,
       name: file.name,
       path: file.path,
     }));
@@ -53,13 +57,20 @@ function finalizeFolder(folder: MutableFolderNode): readonly FileTreeNode[] {
 
 /**
  * Converts flat forward-slash relative file and folder paths into a sorted nested tree,
- * preserving empty folders.
+ * preserving empty folders and attaching each file's document kind (`"markdown"` or `"board"`).
  */
 export function buildFileTree(
   files: readonly string[],
   folders: readonly string[] = [],
+  fileNodes?: readonly WorkspaceFileNode[],
 ): readonly FileTreeNode[] {
   const root = createFolderNode("", "");
+  const kindByPath = new Map<string, WorkspaceFileKind>();
+  if (fileNodes) {
+    for (const node of fileNodes) {
+      kindByPath.set(node.path, node.kind);
+    }
+  }
 
   const ensureFolder = (segments: readonly string[]): MutableFolderNode => {
     let current = root;
@@ -91,8 +102,9 @@ export function buildFileTree(
 
     const parent = ensureFolder(segments.slice(0, -1));
     const fileName = segments[segments.length - 1]!;
+    const fileKind = kindByPath.get(relPath) ?? getWorkspaceFileKind(relPath) ?? "markdown";
     parent.files.set(fileName, {
-      kind: "file",
+      kind: fileKind,
       name: fileName,
       path: relPath,
     });
@@ -101,9 +113,9 @@ export function buildFileTree(
   return finalizeFolder(root);
 }
 
-/** Strips a trailing `.md` extension for display only while keeping the real filename on disk. */
+/** Strips a trailing `.md` or `.excalidraw` extension for display while keeping the real filename on disk. */
 export function stripMdExtension(name: string): string {
-  return name.replace(/\.md$/i, "");
+  return stripWorkspaceFileExtension(name);
 }
 
 /** Collects all ancestor folder paths for a relative file path (e.g. `"a/b/c.md"` -> `["a", "a/b"]`). */

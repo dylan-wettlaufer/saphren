@@ -556,6 +556,10 @@ describe("WorkspaceState", () => {
     fs.writeFileSync(path.join(dir, "alpha.md"), "Alpha and alpha on line 1\nSecond line\n");
     fs.writeFileSync(path.join(dir, "docs/beta.md"), "beta Alpha BETA\nalpha again\n");
     fs.writeFileSync(path.join(dir, "gamma.md"), Buffer.from([0xff, 0xfe, 0x00, 0x61]));
+    fs.writeFileSync(
+      path.join(dir, "board.excalidraw"),
+      JSON.stringify({ type: "excalidraw", elements: [{ text: "alpha inside board json" }] }),
+    );
 
     const state = WorkspaceState.open(dir);
 

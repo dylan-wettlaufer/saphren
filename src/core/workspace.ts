@@ -3,6 +3,7 @@ import * as path from "node:path";
 import type {
   DeleteEntryKind,
   FolderContentSummary,
+  WorkspaceFileNode,
   WorkspaceSearchMatch,
   WorkspaceSearchMatchRange,
 } from "@shared/workspace-types";
@@ -30,10 +31,11 @@ export interface SearchMatch {
   snippet: string;
 }
 
-/** Sorted workspace-relative `.md` files and directories (including empty directories). */
+/** Sorted workspace-relative files (`.md` and `.excalidraw`) and directories (including empty directories). */
 export interface WorkspaceTree {
   readonly files: string[];
   readonly folders: string[];
+  readonly fileNodes: WorkspaceFileNode[];
 }
 
 /** Result returned by `Workspace.createUntitledFile`. */
@@ -328,9 +330,17 @@ export class Workspace {
     const folders = new Set<string>();
     this.walkTree(startDir, visitedDirs, files, folders);
 
+    const sortedFiles = Array.from(files).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+    const sortedFolders = Array.from(folders).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+    const fileNodes: WorkspaceFileNode[] = sortedFiles.map((filePath) => ({
+      path: filePath,
+      kind: sandbox.getFileKind(filePath) ?? "markdown",
+    }));
+
     return {
-      files: Array.from(files).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0)),
-      folders: Array.from(folders).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0)),
+      files: sortedFiles,
+      folders: sortedFolders,
+      fileNodes,
     };
   }
 
@@ -352,6 +362,9 @@ export class Workspace {
     const matches: SearchMatch[] = [];
 
     for (const relPath of this.listFiles()) {
+      if (!sandbox.isMarkdownPath(relPath)) {
+        continue;
+      }
       let resolved: string;
       try {
         resolved = sandbox.resolveExisting(this.root, relPath);
@@ -386,14 +399,13 @@ export class Workspace {
     return matches;
   }
 
-  /** Reads a `.md` file from disk inside the workspace sandbox. */
+  /** Reads a supported workspace file (`.md` or `.excalidraw`) from disk inside the workspace sandbox. */
   readFile(relPath: string): string {
     const canonical = sandbox.resolveExisting(this.root, relPath);
     if (!fs.statSync(canonical).isFile()) {
       throw WorkspaceError.notAFile(relPath);
     }
-    sandbox.ensureMarkdownPath(relPath, relPath);
-    sandbox.ensureMarkdownPath(canonical, relPath);
+    sandbox.ensureMatchingSupportedFilePaths(relPath, canonical, relPath);
 
     try {
       return fs.readFileSync(canonical, "utf8");
@@ -403,8 +415,8 @@ export class Workspace {
   }
 
   /**
-   * Atomically writes a `.md` file inside the workspace sandbox, creating
-   * missing parent directories within the workspace if needed.
+   * Atomically writes a supported workspace file (`.md` or `.excalidraw`) inside the
+   * workspace sandbox, creating missing parent directories within the workspace if needed.
    *
    * Intended for user-initiated saves and approved proposals only; MCP tools
    * must never call this directly.
@@ -422,8 +434,7 @@ export class Workspace {
       throw WorkspaceError.io(target, err);
     }
 
-    sandbox.ensureMarkdownPath(relPath, relPath);
-    sandbox.ensureMarkdownPath(target, relPath);
+    sandbox.ensureMatchingSupportedFilePaths(relPath, target, relPath);
 
     const parent = path.dirname(target);
     if (!parent || parent === target) {
@@ -477,8 +488,7 @@ export class Workspace {
     if (!fs.statSync(canonicalSource).isFile()) {
       throw WorkspaceError.notAFile(oldRelPath);
     }
-    sandbox.ensureMarkdownPath(oldRelPath, oldRelPath);
-    sandbox.ensureMarkdownPath(canonicalSource, oldRelPath);
+    sandbox.ensureMatchingSupportedFilePaths(oldRelPath, canonicalSource, oldRelPath);
 
     const validatedName = sandbox.validateRenameFileName(newFileName);
     const slashIndex = normalizedOld.lastIndexOf("/");
@@ -923,8 +933,7 @@ export class Workspace {
     if (!fs.statSync(canonicalSource).isFile()) {
       throw WorkspaceError.notAFile(oldRelPath);
     }
-    sandbox.ensureMarkdownPath(oldRelPath, oldRelPath);
-    sandbox.ensureMarkdownPath(canonicalSource, oldRelPath);
+    sandbox.ensureMatchingSupportedFilePaths(oldRelPath, canonicalSource, oldRelPath);
 
     const { parentRel: destDirRel, canonicalParent: canonicalDestParent } =
       this.resolveParentDirectory(destParentDir);
@@ -1067,8 +1076,7 @@ export class Workspace {
       if (!stat.isFile()) {
         throw WorkspaceError.notAFile(relPath);
       }
-      sandbox.ensureMarkdownPath(relPath, relPath);
-      sandbox.ensureMarkdownPath(canonicalPath, relPath);
+      sandbox.ensureMatchingSupportedFilePaths(relPath, canonicalPath, relPath);
     } else if (!stat.isDirectory()) {
       throw WorkspaceError.notADirectory(relPath);
     }
@@ -1128,8 +1136,7 @@ export class Workspace {
       return { normalizedPath, canonicalPath, kind: "folder" };
     }
     if (stat.isFile()) {
-      sandbox.ensureMarkdownPath(normalizedPath, relPath);
-      sandbox.ensureMarkdownPath(canonicalPath, relPath);
+      sandbox.ensureMatchingSupportedFilePaths(normalizedPath, canonicalPath, relPath);
       return { normalizedPath, canonicalPath, kind: "file" };
     }
     throw WorkspaceError.notAFile(relPath);
@@ -1226,8 +1233,7 @@ export class Workspace {
       if (!canonicalStat.isFile()) {
         throw WorkspaceError.notAFile(fromRelPath);
       }
-      sandbox.ensureMarkdownPath(normalizedFrom, fromRelPath);
-      sandbox.ensureMarkdownPath(canonicalSource, fromRelPath);
+      sandbox.ensureMatchingSupportedFilePaths(normalizedFrom, canonicalSource, fromRelPath);
     } else if (!canonicalStat.isDirectory()) {
       throw WorkspaceError.notADirectory(fromRelPath);
     }
@@ -1519,8 +1525,9 @@ export class Workspace {
         }
       } else if (
         stat.isFile() &&
-        sandbox.isMarkdownPath(entryPath) &&
-        sandbox.isMarkdownPath(canonical)
+        sandbox.isSupportedFilePath(entryPath) &&
+        sandbox.isSupportedFilePath(canonical) &&
+        sandbox.getFileKind(entryPath) === sandbox.getFileKind(canonical)
       ) {
         const rel = sandbox.toRelativeString(this.root, entryPath);
         if (rel !== null) {

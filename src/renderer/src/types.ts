@@ -1,6 +1,6 @@
-import type { DeleteImpactView } from "@shared/ipc";
+import type { DeleteImpactView, WorkspaceFileKind } from "@shared/ipc";
 
-/** Node in the nested workspace file tree built from flat relative Markdown paths and folders. */
+/** Node in the nested workspace file tree built from flat relative workspace paths and folders. */
 export type FileTreeNode =
   | {
       readonly kind: "folder";
@@ -9,7 +9,7 @@ export type FileTreeNode =
       readonly children: readonly FileTreeNode[];
     }
   | {
-      readonly kind: "file";
+      readonly kind: WorkspaceFileKind;
       readonly name: string;
       readonly path: string;
     };
