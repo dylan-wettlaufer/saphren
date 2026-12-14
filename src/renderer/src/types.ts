@@ -56,6 +56,7 @@ export type UnsavedSwitchGuard =
     }
   | {
       readonly kind: "create-file";
+      readonly fileKind?: WorkspaceFileKind;
       readonly parentDir?: string;
       readonly reason: UnsavedBlockReason;
     }

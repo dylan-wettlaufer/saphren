@@ -1,8 +1,9 @@
 import { Fragment, useEffect, useMemo, useRef, useState } from "react";
-import type {
-  WorkspaceSearchMatch,
-  WorkspaceSearchMatchRange,
-  WorkspaceSearchResult,
+import {
+  getWorkspaceFileKind,
+  type WorkspaceSearchMatch,
+  type WorkspaceSearchMatchRange,
+  type WorkspaceSearchResult,
 } from "@shared/ipc";
 import {
   rankQuickSwitcherFiles,
@@ -10,7 +11,7 @@ import {
   type QuickSwitcherItem,
 } from "@shared/quick-switcher";
 import { stripMdExtension } from "../utils/file-tree";
-import { FileDocSvg, SearchSvg } from "./Icons";
+import { BoardSvg, FileDocSvg, SearchSvg } from "./Icons";
 import { Tooltip } from "./Tooltip";
 
 const SEARCH_DEBOUNCE_MS = 140;
@@ -523,7 +524,11 @@ export function SearchModal({
                 : "flex size-4 shrink-0 items-center justify-center text-text-muted"
             }
           >
-            <FileDocSvg size={14} />
+            {getWorkspaceFileKind(item.path) === "board" ? (
+              <BoardSvg size={14} />
+            ) : (
+              <FileDocSvg size={14} />
+            )}
           </span>
           <span
             className={

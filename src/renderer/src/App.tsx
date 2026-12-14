@@ -283,6 +283,7 @@ export default function App() {
           onSelectFile={(path) => void workspace.selectFile(path)}
           onSelectFolder={setSelectedFolderPath}
           onCreateFile={(parentDir) => workspace.createFile(parentDir)}
+          onCreateBoard={(parentDir) => workspace.createFile(parentDir, { kind: "board" })}
           onCreateFolder={(parentDir) => workspace.createFolder(parentDir)}
           onRenameFileAtPath={workspace.renameFileAtPath}
           onRenameFolder={workspace.renameFolder}

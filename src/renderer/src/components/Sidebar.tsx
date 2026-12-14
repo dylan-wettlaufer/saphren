@@ -20,9 +20,11 @@ import {
   stripMdExtension,
 } from "../utils/file-tree";
 import {
+  BoardSvg,
   ChevronDownSvg,
   ChevronRightSvg,
   FileDocSvg,
+  FilePlusSvg,
   FolderClosedSvg,
   FolderOpenSvg,
   FolderPlusSvg,
@@ -62,6 +64,7 @@ interface SidebarProps {
   onSelectFile: (relPath: string) => void;
   onSelectFolder: (folderPath: string | null) => void;
   onCreateFile: (parentDir?: string) => Promise<string | null>;
+  onCreateBoard: (parentDir?: string) => Promise<string | null>;
   onCreateFolder: (parentDir?: string) => Promise<string | null>;
   onRenameFileAtPath: (oldPath: string, newName: string) => Promise<RenameFileOutcome>;
   onRenameFolder: (oldPath: string, newName: string) => Promise<RenameFolderOutcome>;
@@ -156,6 +159,7 @@ export function Sidebar({
   onSelectFile,
   onSelectFolder,
   onCreateFile,
+  onCreateBoard,
   onCreateFolder,
   onRenameFileAtPath,
   onRenameFolder,
@@ -182,9 +186,13 @@ export function Sidebar({
   const [renameError, setRenameError] = useState<string | null>(null);
   const [renameSubmitting, setRenameSubmitting] = useState(false);
   const [contextMenuTargetPath, setContextMenuTargetPath] = useState<string | null>(null);
+  const [createMenuOpen, setCreateMenuOpen] = useState(false);
   const [draggedItem, setDraggedItem] = useState<DraggedTreeItem | null>(null);
   const [dropTargetDir, setDropTargetDir] = useState<string | null>(null);
 
+  const createMenuContainerRef = useRef<HTMLDivElement | null>(null);
+  const createMenuButtonRef = useRef<HTMLButtonElement | null>(null);
+  const createMenuItemRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const renameInputRef = useRef<HTMLInputElement | null>(null);
   const committingRenameRef = useRef(false);
   const skipNextBlurRef = useRef(false);
@@ -206,6 +214,36 @@ export function Sidebar({
       clearHoverExpandTimer();
     };
   }, []);
+
+  useEffect(() => {
+    if (!createMenuOpen) {
+      return;
+    }
+
+    const handlePointerDown = (event: MouseEvent) => {
+      if (
+        createMenuContainerRef.current &&
+        !createMenuContainerRef.current.contains(event.target as Node)
+      ) {
+        setCreateMenuOpen(false);
+      }
+    };
+
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        setCreateMenuOpen(false);
+        createMenuButtonRef.current?.focus();
+      }
+    };
+
+    document.addEventListener("mousedown", handlePointerDown);
+    window.addEventListener("keydown", handleKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", handlePointerDown);
+      window.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [createMenuOpen]);
 
   // Clear selected or renaming entry if it disappears from the tree.
   useEffect(() => {
@@ -412,6 +450,14 @@ export function Sidebar({
     }
   };
 
+  const handleCreateBoardInDir = async (parentDir?: string) => {
+    const createdPath = await onCreateBoard(parentDir);
+    if (createdPath) {
+      expandAncestors(createdPath);
+      onSelectFolder(null);
+    }
+  };
+
   const handleCreateFolderInDir = async (parentDir?: string) => {
     const createdPath = await onCreateFolder(parentDir);
     if (createdPath) {
@@ -443,6 +489,9 @@ export function Sidebar({
       switch (action) {
         case "new-file":
           void handleCreateFileInDir(relPath);
+          break;
+        case "new-board":
+          void handleCreateBoardInDir(relPath);
           break;
         case "new-folder":
           void handleCreateFolderInDir(relPath);
@@ -741,7 +790,7 @@ export function Sidebar({
               }`}
             >
               <span className="flex size-4 shrink-0 items-center justify-center text-text-primary">
-                <FileDocSvg size={15} />
+                {node.kind === "board" ? <BoardSvg size={15} /> : <FileDocSvg size={15} />}
               </span>
               <input
                 ref={renameInputRef}
@@ -829,7 +878,7 @@ export function Sidebar({
                 : "flex size-4 shrink-0 items-center justify-center text-text-muted"
             }
           >
-            <FileDocSvg size={15} />
+            {node.kind === "board" ? <BoardSvg size={15} /> : <FileDocSvg size={15} />}
           </span>
           <span className="min-w-0 grow truncate">{displayName}</span>
         </button>
@@ -838,37 +887,137 @@ export function Sidebar({
 
   return (
     <aside className="relative flex h-full w-(--sidebar-width) shrink-0 flex-col border-r border-border-subtle bg-surface-sidebar px-2.5 pb-3 select-none max-sm:absolute max-sm:inset-y-0 max-sm:left-0 max-sm:z-20 max-sm:max-w-[calc(100vw-2rem)] max-sm:shadow-xl">
-      {/* Top window controls row: traffic-light clearance left, new-note, new-folder & sidebar toggle right */}
+      {/* Top window controls row: traffic-light clearance left, create menu & sidebar toggle right */}
       <div
         className={`titlebar-drag flex h-10 shrink-0 items-center justify-end gap-1 pr-0.5 ${
           isMac ? "pl-[72px]" : "pl-1"
         }`}
       >
-        <Tooltip
-          label={selectedFolderPath ? `New note in ${selectedFolderPath}` : "New note"}
-          shortcut={isMac ? "⌘N" : "Ctrl+N"}
-        >
-          <button
-            type="button"
-            onClick={() => void handleCreateFileInDir(selectedFolderPath ?? undefined)}
-            aria-label="New note"
-            className="titlebar-no-drag flex size-7 shrink-0 items-center justify-center rounded-[6px] text-text-muted transition-colors duration-150 hover:bg-surface-sidebar-hover hover:text-text-primary"
+        <div ref={createMenuContainerRef} className="titlebar-no-drag relative">
+          <Tooltip
+            label={selectedFolderPath ? `New in ${selectedFolderPath}` : "New"}
+            disabled={createMenuOpen}
           >
-            <PlusSvg size={16} strokeWidth={1.6} />
-          </button>
-        </Tooltip>
-        <Tooltip
-          label={selectedFolderPath ? `New folder in ${selectedFolderPath}` : "New folder"}
-        >
-          <button
-            type="button"
-            onClick={() => void handleCreateFolderClick()}
-            aria-label="New folder"
-            className="titlebar-no-drag flex size-7 shrink-0 items-center justify-center rounded-[6px] text-text-muted transition-colors duration-150 hover:bg-surface-sidebar-hover hover:text-text-primary"
-          >
-            <FolderPlusSvg size={16} strokeWidth={1.6} />
-          </button>
-        </Tooltip>
+            <button
+              ref={createMenuButtonRef}
+              type="button"
+              onClick={() => setCreateMenuOpen((prev) => !prev)}
+              onKeyDown={(event) => {
+                if (event.key === "ArrowDown") {
+                  event.preventDefault();
+                  setCreateMenuOpen(true);
+                  window.requestAnimationFrame(() => {
+                    createMenuItemRefs.current[0]?.focus();
+                  });
+                }
+              }}
+              aria-expanded={createMenuOpen}
+              aria-haspopup="menu"
+              aria-label="New"
+              className={
+                createMenuOpen
+                  ? "flex size-7 shrink-0 items-center justify-center rounded-[6px] bg-surface-sidebar-hover text-text-primary transition-colors duration-150"
+                  : "flex size-7 shrink-0 items-center justify-center rounded-[6px] text-text-muted transition-colors duration-150 hover:bg-surface-sidebar-hover hover:text-text-primary"
+              }
+            >
+              <PlusSvg size={16} strokeWidth={1.6} />
+            </button>
+          </Tooltip>
+
+          {createMenuOpen && (
+            <div
+              role="menu"
+              aria-label={selectedFolderPath ? `Create in ${selectedFolderPath}` : "Create"}
+              onKeyDown={(event) => {
+                if (event.key !== "ArrowDown" && event.key !== "ArrowUp") {
+                  return;
+                }
+                event.preventDefault();
+                const items = createMenuItemRefs.current.filter(
+                  (el): el is HTMLButtonElement => el !== null,
+                );
+                if (items.length === 0) {
+                  return;
+                }
+                const currentIdx = items.indexOf(document.activeElement as HTMLButtonElement);
+                const delta = event.key === "ArrowDown" ? 1 : -1;
+                const nextIdx =
+                  currentIdx === -1
+                    ? delta > 0
+                      ? 0
+                      : items.length - 1
+                    : (currentIdx + delta + items.length) % items.length;
+                items[nextIdx]?.focus();
+              }}
+              className="absolute top-full right-0 z-30 mt-1.5 flex w-44 flex-col gap-0.5 rounded-lg border border-border-control bg-surface-elevated p-1 shadow-xl"
+            >
+              {selectedFolderPath && (
+                <div
+                  title={selectedFolderPath}
+                  className="truncate px-2 py-1 text-[11px]/4 text-text-muted"
+                >
+                  In {selectedFolderPath}
+                </div>
+              )}
+              <button
+                ref={(el) => {
+                  createMenuItemRefs.current[0] = el;
+                }}
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  setCreateMenuOpen(false);
+                  void handleCreateFileInDir(selectedFolderPath ?? undefined);
+                }}
+                className="flex h-8 items-center gap-2 rounded-[6px] px-2 text-left text-[13px]/[18px] text-text-primary transition-colors duration-150 hover:bg-surface-hover focus-visible:bg-surface-hover focus-visible:outline-none"
+              >
+                <span className="flex size-4 shrink-0 items-center justify-center text-text-muted">
+                  <FilePlusSvg size={15} strokeWidth={1.6} />
+                </span>
+                <span className="grow">New note</span>
+                <kbd className="font-mono text-[11px] text-text-muted">
+                  {isMac ? "⌘N" : "Ctrl+N"}
+                </kbd>
+              </button>
+
+              <button
+                ref={(el) => {
+                  createMenuItemRefs.current[1] = el;
+                }}
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  setCreateMenuOpen(false);
+                  void handleCreateBoardInDir(selectedFolderPath ?? undefined);
+                }}
+                className="flex h-8 items-center gap-2 rounded-[6px] px-2 text-left text-[13px]/[18px] text-text-primary transition-colors duration-150 hover:bg-surface-hover focus-visible:bg-surface-hover focus-visible:outline-none"
+              >
+                <span className="flex size-4 shrink-0 items-center justify-center text-text-muted">
+                  <BoardSvg size={15} strokeWidth={1.6} />
+                </span>
+                <span className="grow">New board</span>
+              </button>
+
+              <button
+                ref={(el) => {
+                  createMenuItemRefs.current[2] = el;
+                }}
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  setCreateMenuOpen(false);
+                  void handleCreateFolderClick();
+                }}
+                className="flex h-8 items-center gap-2 rounded-[6px] px-2 text-left text-[13px]/[18px] text-text-primary transition-colors duration-150 hover:bg-surface-hover focus-visible:bg-surface-hover focus-visible:outline-none"
+              >
+                <span className="flex size-4 shrink-0 items-center justify-center text-text-muted">
+                  <FolderPlusSvg size={15} strokeWidth={1.6} />
+                </span>
+                <span className="grow">New folder</span>
+              </button>
+            </div>
+          )}
+        </div>
         <Tooltip label="Collapse sidebar">
           <button
             type="button"
@@ -922,8 +1071,8 @@ export function Sidebar({
           </div>
         ) : tree.length === 0 ? (
           <div className="px-2 py-6 text-xs/5 text-text-muted">
-            No notes yet. Click <span className="font-medium text-text-secondary">+</span> above to
-            create one.
+            No notes or boards yet. Click{" "}
+            <span className="font-medium text-text-secondary">+</span> above to create one.
           </div>
         ) : (
           <>

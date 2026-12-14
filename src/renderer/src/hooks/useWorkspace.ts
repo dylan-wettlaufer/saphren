@@ -12,6 +12,7 @@ import {
   type OpenFileBuffer,
   type ProposalHistoryEntry,
   type ProposalHistorySummary,
+  type WorkspaceFileKind,
   type WorkspaceFileNode,
   type WorkspaceListItem,
   type WorkspaceSearchMatchRange,
@@ -237,7 +238,10 @@ export interface UseWorkspaceResult {
     line: number,
     range?: WorkspaceSearchMatchRange,
   ) => Promise<void>;
-  createFile: (parentDir?: string, options?: { discardDirty?: boolean }) => Promise<string | null>;
+  createFile: (
+    parentDir?: string,
+    options?: { kind?: WorkspaceFileKind; discardDirty?: boolean },
+  ) => Promise<string | null>;
   createFolder: (parentDir?: string) => Promise<string | null>;
   updateContent: (content: string) => void;
   saveFile: (options?: { force?: boolean }) => Promise<boolean>;
@@ -1098,7 +1102,7 @@ export function useWorkspace(): UseWorkspaceResult {
   const createFile = useCallback(
     async (
       parentDir?: string,
-      options?: { discardDirty?: boolean },
+      options?: { kind?: WorkspaceFileKind; discardDirty?: boolean },
     ): Promise<string | null> => {
       if (inFlightRenamePromiseRef.current) {
         await inFlightRenamePromiseRef.current.promise;
@@ -1106,7 +1110,12 @@ export function useWorkspace(): UseWorkspaceResult {
       if (!options?.discardDirty) {
         const flush = await flushBeforeTransition();
         if (!flush.ok) {
-          setUnsavedSwitchGuard({ kind: "create-file", parentDir, reason: flush.reason });
+          setUnsavedSwitchGuard({
+            kind: "create-file",
+            fileKind: options?.kind,
+            parentDir,
+            reason: flush.reason,
+          });
           return null;
         }
       }
@@ -1115,6 +1124,7 @@ export function useWorkspace(): UseWorkspaceResult {
       try {
         bufferSyncSeqRef.current += 1;
         const result = await window.saphren.file.create({
+          kind: options?.kind,
           parentDir,
           discardDirty: options?.discardDirty,
         });
@@ -1131,7 +1141,7 @@ export function useWorkspace(): UseWorkspaceResult {
           return next;
         });
         setDocumentId((id) => id + 1);
-        setAutoFocusTitle(true);
+        setAutoFocusTitle(options?.kind !== "board");
         setUnsavedSwitchGuard(null);
         setExternalConflict(null);
         setSaveError(null);
@@ -1140,6 +1150,7 @@ export function useWorkspace(): UseWorkspaceResult {
         if (isUnsavedChangesError(err)) {
           setUnsavedSwitchGuard({
             kind: "create-file",
+            fileKind: options?.kind,
             parentDir,
             reason: openFileRef.current?.hasExternalConflict ? "conflict" : "save-error",
           });
@@ -1718,7 +1729,7 @@ export function useWorkspace(): UseWorkspaceResult {
           });
           return;
         case "create-file":
-          await createFile(guard.parentDir, { discardDirty: true });
+          await createFile(guard.parentDir, { kind: guard.fileKind, discardDirty: true });
           return;
         case "workspace-switch":
           await executeSwitchWorkspace(guard.workspaceId);
