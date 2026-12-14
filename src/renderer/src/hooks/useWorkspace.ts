@@ -1141,7 +1141,7 @@ export function useWorkspace(): UseWorkspaceResult {
           return next;
         });
         setDocumentId((id) => id + 1);
-        setAutoFocusTitle(options?.kind !== "board");
+        setAutoFocusTitle(true);
         setUnsavedSwitchGuard(null);
         setExternalConflict(null);
         setSaveError(null);

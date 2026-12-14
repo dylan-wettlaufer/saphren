@@ -1,4 +1,9 @@
 import { useEffect, useRef, useState } from "react";
+import {
+  getWorkspaceFileKind,
+  stripWorkspaceFileExtension,
+  type WorkspaceFileKind,
+} from "@shared/ipc";
 import { splitRelativePath } from "@shared/quick-switcher";
 import type { EditorMode } from "../types";
 
@@ -9,28 +14,33 @@ export interface RenameOutcome {
 
 interface InlineFileTitleProps {
   readonly filePath: string;
+  readonly fileKind?: WorkspaceFileKind;
   readonly documentId: number;
-  readonly mode: EditorMode;
+  readonly mode?: EditorMode;
   readonly autoFocusTitle?: boolean;
   readonly disabled?: boolean;
   readonly disabledReason?: string;
   readonly onRename: (newName: string) => Promise<RenameOutcome>;
-  readonly onFocusEditor: () => void;
+  readonly onFocusEditor?: () => void;
 }
 
 export function InlineFileTitle({
   filePath,
+  fileKind,
   documentId,
-  mode,
+  mode = "live-preview",
   autoFocusTitle = false,
   disabled = false,
   disabledReason,
   onRename,
   onFocusEditor,
 }: InlineFileTitleProps) {
+  const resolvedKind: WorkspaceFileKind = fileKind ?? getWorkspaceFileKind(filePath) ?? "markdown";
+  const isBoard = resolvedKind === "board";
+  const canonicalExt = isBoard ? ".excalidraw" : ".md";
   const currentFileName = splitRelativePath(filePath).fileName;
-  const currentStem = currentFileName.replace(/\.md$/i, "");
-  const currentExt = currentFileName.match(/\.md$/i)?.[0] ?? ".md";
+  const currentStem = stripWorkspaceFileExtension(currentFileName);
+  const currentExt = currentFileName.slice(currentStem.length);
 
   const [draft, setDraft] = useState(currentStem);
   const [inlineError, setInlineError] = useState<string | null>(null);
@@ -60,6 +70,14 @@ export function InlineFileTitle({
     setInlineError(null);
   };
 
+  const focusContent = () => {
+    if (onFocusEditor) {
+      onFocusEditor();
+    } else {
+      inputRef.current?.blur();
+    }
+  };
+
   const commit = async (options: { focusEditorOnSuccess: boolean; revertIfBlank: boolean }) => {
     if (committingRef.current || disabled) {
       return;
@@ -75,7 +93,9 @@ export function InlineFileTitle({
       return;
     }
 
-    const normalizedStem = trimmed.replace(/\.md$/i, "").trim();
+    const normalizedStem = trimmed.toLowerCase().endsWith(canonicalExt)
+      ? trimmed.slice(0, -canonicalExt.length).trim()
+      : trimmed;
     if (normalizedStem.length === 0) {
       if (options.revertIfBlank) {
         revert();
@@ -86,14 +106,14 @@ export function InlineFileTitle({
     }
 
     // No-op when both stem and extension casing are unchanged.
-    if (normalizedStem === currentStem && currentExt === ".md") {
+    if (normalizedStem === currentStem && currentExt === canonicalExt) {
       setDraft(currentStem);
       setInlineError(null);
       if (options.focusEditorOnSuccess) {
         if (document.activeElement === inputRef.current) {
           skipNextBlurRef.current = true;
         }
-        onFocusEditor();
+        focusContent();
       }
       return;
     }
@@ -108,7 +128,7 @@ export function InlineFileTitle({
           if (document.activeElement === inputRef.current) {
             skipNextBlurRef.current = true;
           }
-          onFocusEditor();
+          focusContent();
         }
       } else {
         setInlineError(outcome.error ?? "Could not rename file.");
@@ -132,13 +152,13 @@ export function InlineFileTitle({
         skipNextBlurRef.current = true;
       }
       revert();
-      onFocusEditor();
+      focusContent();
       return;
     }
 
     if (event.key === "ArrowDown" && draft.trim() === currentStem && !inlineError) {
       event.preventDefault();
-      onFocusEditor();
+      focusContent();
     }
   };
 
@@ -150,17 +170,24 @@ export function InlineFileTitle({
     void commit({ focusEditorOnSuccess: false, revertIfBlank: true });
   };
 
-  const isLivePreview = mode === "live-preview";
+  const isLivePreview = isBoard || mode === "live-preview";
   const borderClass = inlineError
     ? "border-danger-border"
     : isLivePreview
       ? "border-transparent focus-within:border-border-control"
       : "border-border-subtle hover:border-border-control focus-within:border-border-control-hover";
 
+  const containerClass = isBoard ? "" : isLivePreview ? "mb-5" : "mb-4 pl-16";
+  const inputClass = isBoard
+    ? "min-w-0 grow bg-transparent font-sans text-lg/[1.35] font-medium tracking-[-0.015em] text-text-primary placeholder:text-text-muted focus:outline-none disabled:cursor-not-allowed disabled:opacity-60"
+    : isLivePreview
+      ? "min-w-0 grow bg-transparent font-sans text-[2.25rem]/[1.2] font-bold tracking-[-0.025em] text-text-primary placeholder:text-text-muted focus:outline-none disabled:cursor-not-allowed disabled:opacity-60"
+      : "min-w-0 grow bg-transparent font-mono text-[15px]/6 font-medium text-text-primary placeholder:text-text-muted focus:outline-none disabled:cursor-not-allowed disabled:opacity-60";
+
   return (
-    <div className={isLivePreview ? "mb-5" : "mb-4 pl-16"}>
+    <div className={containerClass}>
       <div
-        className={`group flex items-baseline gap-1 border-b pb-1.5 transition-colors duration-150 ${borderClass}`}
+        className={`group flex items-baseline gap-1 border-b ${isBoard ? "pb-0.5" : "pb-1.5"} transition-colors duration-150 ${borderClass}`}
       >
         <input
           ref={inputRef}
@@ -168,8 +195,8 @@ export function InlineFileTitle({
           value={draft}
           disabled={disabled}
           readOnly={submitting}
-          title={disabled ? disabledReason : "Rename note"}
-          aria-label="Note title"
+          title={disabled ? disabledReason : isBoard ? "Rename board" : "Rename note"}
+          aria-label={isBoard ? "Board title" : "Note title"}
           aria-invalid={inlineError !== null}
           spellCheck={false}
           autoComplete="off"
@@ -182,18 +209,14 @@ export function InlineFileTitle({
           onKeyDown={handleKeyDown}
           onBlur={handleBlur}
           placeholder="Untitled"
-          className={
-            isLivePreview
-              ? "min-w-0 grow bg-transparent font-sans text-[2.25rem]/[1.2] font-bold tracking-[-0.025em] text-text-primary placeholder:text-text-muted focus:outline-none disabled:cursor-not-allowed disabled:opacity-60"
-              : "min-w-0 grow bg-transparent font-mono text-[15px]/6 font-medium text-text-primary placeholder:text-text-muted focus:outline-none disabled:cursor-not-allowed disabled:opacity-60"
-          }
+          className={inputClass}
         />
         {!isLivePreview && (
           <span
             aria-hidden="true"
             className="shrink-0 font-mono text-xs text-text-muted select-none"
           >
-            .md
+            {canonicalExt}
           </span>
         )}
       </div>

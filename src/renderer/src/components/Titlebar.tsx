@@ -1,8 +1,8 @@
 import { Fragment, useEffect, useRef, useState } from "react";
-import type { OpenFileBuffer } from "@shared/ipc";
+import { stripWorkspaceFileExtension, type OpenFileBuffer } from "@shared/ipc";
 import type { EditorMode } from "../types";
-import { formatWorkspaceRoot, isMacPlatform, stripMdExtension } from "../utils/file-tree";
-import { HistoryClockSvg, MoreHorizontalSvg, SearchSvg, SidebarToggleSvg } from "./Icons";
+import { formatWorkspaceRoot, isMacPlatform } from "../utils/file-tree";
+import { BoardSvg, HistoryClockSvg, MoreHorizontalSvg, SearchSvg, SidebarToggleSvg } from "./Icons";
 import { Tooltip } from "./Tooltip";
 
 interface TitlebarProps {
@@ -37,6 +37,7 @@ export function Titlebar({
   const workspaceName =
     explicitWorkspaceName ?? (workspaceRoot ? formatWorkspaceRoot(workspaceRoot).name : null);
   const displayPath = openFile?.path ?? null;
+  const isBoard = openFile?.kind === "board";
   const pathSegments = displayPath ? displayPath.split("/").filter(Boolean) : [];
   const hasWorkspace = workspaceRoot !== null;
   const needsMacTrafficLightPadding = isMac && (!hasWorkspace || !sidebarOpen);
@@ -94,7 +95,7 @@ export function Titlebar({
               <span className="hidden shrink-0 text-text-muted sm:inline">{workspaceName}</span>
               {pathSegments.map((segment, index) => {
                 const isLast = index === pathSegments.length - 1;
-                const label = isLast ? stripMdExtension(segment) : segment;
+                const label = isLast ? stripWorkspaceFileExtension(segment) : segment;
                 return (
                   <Fragment key={`${segment}-${index}`}>
                     <span
@@ -106,15 +107,26 @@ export function Titlebar({
                     >
                       /
                     </span>
-                    <span
-                      className={
-                        isLast
-                          ? "truncate font-medium text-text-primary"
-                          : "shrink-0 text-text-muted"
-                      }
-                    >
-                      {label}
-                    </span>
+                    {isLast && isBoard ? (
+                      <span className="flex min-w-0 items-center gap-1.5 font-medium text-text-primary">
+                        <BoardSvg
+                          size={14}
+                          strokeWidth={1.6}
+                          className="shrink-0 text-text-muted"
+                        />
+                        <span className="truncate">{label}</span>
+                      </span>
+                    ) : (
+                      <span
+                        className={
+                          isLast
+                            ? "truncate font-medium text-text-primary"
+                            : "shrink-0 text-text-muted"
+                        }
+                      >
+                        {label}
+                      </span>
+                    )}
                   </Fragment>
                 );
               })}
@@ -180,86 +192,90 @@ export function Titlebar({
             {menuOpen && (
               <div
                 role="menu"
-                aria-label="Editor options"
+                aria-label={isBoard ? "Board options" : "Editor options"}
                 className="absolute top-full right-0 z-30 mt-1.5 flex w-56 flex-col gap-0.5 rounded-lg border border-border-control bg-surface-elevated p-1 shadow-xl"
               >
-                <button
-                  type="button"
-                  role="menuitemradio"
-                  aria-checked={editorMode === "live-preview"}
-                  disabled={!openFile}
-                  onClick={() => {
-                    if (editorMode !== "live-preview") {
-                      onToggleEditorMode();
-                    }
-                    setMenuOpen(false);
-                  }}
-                  className="flex h-8 items-center gap-2 rounded-[6px] px-2 text-left text-[13px]/[18px] text-text-primary transition-colors duration-150 hover:bg-surface-hover disabled:cursor-not-allowed disabled:opacity-45"
-                >
-                  <span className="flex size-3.5 shrink-0 items-center justify-center">
-                    {editorMode === "live-preview" && (
-                      <svg
-                        width="12"
-                        height="12"
-                        viewBox="0 0 16 16"
-                        fill="none"
-                        aria-hidden="true"
-                      >
-                        <path
-                          d="M3.5 8.5L6.5 11.5L12.5 4.5"
-                          stroke="currentColor"
-                          strokeWidth="1.8"
-                          strokeLinecap="round"
-                          strokeLinejoin="round"
-                        />
-                      </svg>
-                    )}
-                  </span>
-                  <span className="grow">Live Preview</span>
-                  <kbd className="font-mono text-[11px] text-text-muted">
-                    {isMac ? "⌘E" : "Ctrl+E"}
-                  </kbd>
-                </button>
+                {!isBoard && (
+                  <>
+                    <button
+                      type="button"
+                      role="menuitemradio"
+                      aria-checked={editorMode === "live-preview"}
+                      disabled={!openFile}
+                      onClick={() => {
+                        if (editorMode !== "live-preview") {
+                          onToggleEditorMode();
+                        }
+                        setMenuOpen(false);
+                      }}
+                      className="flex h-8 items-center gap-2 rounded-[6px] px-2 text-left text-[13px]/[18px] text-text-primary transition-colors duration-150 hover:bg-surface-hover disabled:cursor-not-allowed disabled:opacity-45"
+                    >
+                      <span className="flex size-3.5 shrink-0 items-center justify-center">
+                        {editorMode === "live-preview" && (
+                          <svg
+                            width="12"
+                            height="12"
+                            viewBox="0 0 16 16"
+                            fill="none"
+                            aria-hidden="true"
+                          >
+                            <path
+                              d="M3.5 8.5L6.5 11.5L12.5 4.5"
+                              stroke="currentColor"
+                              strokeWidth="1.8"
+                              strokeLinecap="round"
+                              strokeLinejoin="round"
+                            />
+                          </svg>
+                        )}
+                      </span>
+                      <span className="grow">Live Preview</span>
+                      <kbd className="font-mono text-[11px] text-text-muted">
+                        {isMac ? "⌘E" : "Ctrl+E"}
+                      </kbd>
+                    </button>
 
-                <button
-                  type="button"
-                  role="menuitemradio"
-                  aria-checked={editorMode === "source"}
-                  disabled={!openFile}
-                  onClick={() => {
-                    if (editorMode !== "source") {
-                      onToggleEditorMode();
-                    }
-                    setMenuOpen(false);
-                  }}
-                  className="flex h-8 items-center gap-2 rounded-[6px] px-2 text-left text-[13px]/[18px] text-text-primary transition-colors duration-150 hover:bg-surface-hover disabled:cursor-not-allowed disabled:opacity-45"
-                >
-                  <span className="flex size-3.5 shrink-0 items-center justify-center">
-                    {editorMode === "source" && (
-                      <svg
-                        width="12"
-                        height="12"
-                        viewBox="0 0 16 16"
-                        fill="none"
-                        aria-hidden="true"
-                      >
-                        <path
-                          d="M3.5 8.5L6.5 11.5L12.5 4.5"
-                          stroke="currentColor"
-                          strokeWidth="1.8"
-                          strokeLinecap="round"
-                          strokeLinejoin="round"
-                        />
-                      </svg>
-                    )}
-                  </span>
-                  <span className="grow">Source mode</span>
-                  <kbd className="font-mono text-[11px] text-text-muted">
-                    {isMac ? "⌘E" : "Ctrl+E"}
-                  </kbd>
-                </button>
+                    <button
+                      type="button"
+                      role="menuitemradio"
+                      aria-checked={editorMode === "source"}
+                      disabled={!openFile}
+                      onClick={() => {
+                        if (editorMode !== "source") {
+                          onToggleEditorMode();
+                        }
+                        setMenuOpen(false);
+                      }}
+                      className="flex h-8 items-center gap-2 rounded-[6px] px-2 text-left text-[13px]/[18px] text-text-primary transition-colors duration-150 hover:bg-surface-hover disabled:cursor-not-allowed disabled:opacity-45"
+                    >
+                      <span className="flex size-3.5 shrink-0 items-center justify-center">
+                        {editorMode === "source" && (
+                          <svg
+                            width="12"
+                            height="12"
+                            viewBox="0 0 16 16"
+                            fill="none"
+                            aria-hidden="true"
+                          >
+                            <path
+                              d="M3.5 8.5L6.5 11.5L12.5 4.5"
+                              stroke="currentColor"
+                              strokeWidth="1.8"
+                              strokeLinecap="round"
+                              strokeLinejoin="round"
+                            />
+                          </svg>
+                        )}
+                      </span>
+                      <span className="grow">Source mode</span>
+                      <kbd className="font-mono text-[11px] text-text-muted">
+                        {isMac ? "⌘E" : "Ctrl+E"}
+                      </kbd>
+                    </button>
 
-                <div className="mx-1.5 my-1 border-t border-border-subtle" />
+                    <div className="mx-1.5 my-1 border-t border-border-subtle" />
+                  </>
+                )}
 
                 <button
                   type="button"
