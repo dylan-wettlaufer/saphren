@@ -209,7 +209,8 @@ function registerIpcHandlers(appController: AppController): void {
         const template: Electron.MenuItemConstructorOptions[] =
           kind === "folder"
             ? [
-                { label: "New file", click: () => pick("new-file") },
+                { label: "New note", click: () => pick("new-file") },
+                { label: "New board", click: () => pick("new-board") },
                 { label: "New folder", click: () => pick("new-folder") },
                 { type: "separator" },
                 revealItem,

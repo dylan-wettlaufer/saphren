@@ -2213,4 +2213,58 @@ describe("AppController", () => {
       ],
     });
   });
+
+  it("creates a new board via createFile({ kind: 'board' }) with valid Excalidraw template and emits tree update", async () => {
+    const workspaceDir = createWorkspaceDir({
+      "notes.md": "# Notes\n",
+      "boards/existing.md": "# Existing\n",
+    });
+
+    const { controller, events } = createController();
+    await controller.openFolderPath(workspaceDir);
+    events.length = 0;
+
+    const created = controller.createFile({ kind: "board", parentDir: "boards" });
+    expect(created.path).toBe("boards/Untitled.excalidraw");
+    expect(created.buffer.path).toBe("boards/Untitled.excalidraw");
+    expect(created.buffer.isDirty).toBe(false);
+    expect(JSON.parse(created.buffer.content)).toEqual({
+      type: "excalidraw",
+      version: 2,
+      source: "saphren",
+      elements: [],
+      appState: {
+        gridSize: null,
+      },
+      files: {},
+    });
+    expect(
+      JSON.parse(fs.readFileSync(path.join(workspaceDir, "boards/Untitled.excalidraw"), "utf8")),
+    ).toEqual({
+      type: "excalidraw",
+      version: 2,
+      source: "saphren",
+      elements: [],
+      appState: {
+        gridSize: null,
+      },
+      files: {},
+    });
+    expect(created.fileNodes).toEqual([
+      { path: "boards/Untitled.excalidraw", kind: "board" },
+      { path: "boards/existing.md", kind: "markdown" },
+      { path: "notes.md", kind: "markdown" },
+    ]);
+
+    const treeEvent = events.find((e) => e.channel === IPC_CHANNELS.EVENT_TREE_UPDATED);
+    expect(treeEvent?.payload).toEqual({
+      files: ["boards/Untitled.excalidraw", "boards/existing.md", "notes.md"],
+      folders: ["boards"],
+      fileNodes: [
+        { path: "boards/Untitled.excalidraw", kind: "board" },
+        { path: "boards/existing.md", kind: "markdown" },
+        { path: "notes.md", kind: "markdown" },
+      ],
+    });
+  });
 });

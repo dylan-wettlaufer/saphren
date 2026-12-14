@@ -908,13 +908,14 @@ export class AppController {
   }
 
   /**
-   * Immediately creates an empty `Untitled.md` (or `Untitled N.md`) file inside
-   * `options.parentDir` (defaults to workspace root), opens it in the editor,
-   * and pushes an updated tree snapshot to the renderer.
+   * Immediately creates a new untitled note (`Untitled.md`) or board (`Untitled.excalidraw`)
+   * inside `options.parentDir` (defaults to workspace root), opens it, and pushes an
+   * updated tree snapshot to the renderer.
    */
   createFile(options?: CreateFileOptions): CreateFileResult {
     const state = this.requireWorkspace();
     const created = state.createUntitledFile(options?.parentDir, {
+      kind: options?.kind,
       discardDirty: options?.discardDirty,
     });
     this.clearAutoSaveTimer();

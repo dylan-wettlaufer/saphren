@@ -17,6 +17,7 @@ import type {
   RevertProposalHistoryResult,
   SaveActiveFileOptions,
   SaveActiveFileResult,
+  WorkspaceFileKind,
   WorkspaceSearchMatch,
   WorkspaceSearchOptions,
   WorkspaceSearchResult,
@@ -32,6 +33,7 @@ import {
 import * as sandbox from "./sandbox";
 import {
   DEFAULT_MAX_SEARCH_MATCHES,
+  EMPTY_EXCALIDRAW_TEMPLATE,
   matchContentLines,
   matchContentLinesWithRanges,
   Workspace,
@@ -93,9 +95,15 @@ export interface RenameFileStateResult {
   readonly changed: boolean;
 }
 
+/** Options controlling `WorkspaceState.createUntitledFile`. */
+export interface CreateUntitledFileOptions extends OpenFileOptions {
+  /** Document kind to create (`"markdown"` by default, or `"board"` for an empty `.excalidraw` file). */
+  kind?: WorkspaceFileKind;
+}
+
 /** Outcome returned by `WorkspaceState.createUntitledFile`. */
 export interface CreateUntitledFileResult {
-  /** Forward-slash path of the newly created `.md` file relative to the workspace root. */
+  /** Forward-slash path of the newly created file relative to the workspace root. */
   readonly path: string;
   /** Active buffer snapshot loaded for the newly created file. */
   readonly buffer: OpenFileBuffer;
@@ -544,23 +552,28 @@ export class WorkspaceState {
   }
 
   /**
-   * Immediately creates an empty `Untitled.md` (or `Untitled N.md`) file inside
-   * `parentDir` (defaults to workspace root) and opens it as the active buffer.
+   * Immediately creates an untitled note (`Untitled.md`) or board (`Untitled.excalidraw`)
+   * inside `parentDir` (defaults to workspace root) and opens it as the active buffer.
    *
    * Checks the dirty-buffer guard before writing to disk so cancelling an unsaved
    * changes prompt never leaves behind an orphan file.
    */
-  createUntitledFile(parentDir?: string, options?: OpenFileOptions): CreateUntitledFileResult {
+  createUntitledFile(
+    parentDir?: string,
+    options?: CreateUntitledFileOptions,
+  ): CreateUntitledFileResult {
     if (this.activeBuffer && computeIsDirty(this.activeBuffer) && !options?.discardDirty) {
       throw WorkspaceError.unsavedChanges(this.activeBuffer.path);
     }
 
-    const created = this.workspace.createUntitledFile(parentDir);
-    const diskHash = hashContent("");
+    const kind: WorkspaceFileKind = options?.kind ?? "markdown";
+    const initialContent = kind === "board" ? EMPTY_EXCALIDRAW_TEMPLATE : "";
+    const created = this.workspace.createUntitledFile(parentDir, kind);
+    const diskHash = hashContent(initialContent);
     this.activeBuffer = {
       path: created.path,
       canonicalPath: created.canonicalPath,
-      content: "",
+      content: initialContent,
       contentHash: diskHash,
       diskHash,
       hasExternalConflict: false,

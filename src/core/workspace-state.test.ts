@@ -550,6 +550,42 @@ describe("WorkspaceState", () => {
     expect(state.activeFile).toBeNull();
   });
 
+  it("creates an untitled board with the Excalidraw template while enforcing the dirty-buffer guard", () => {
+    const dir = makeTempDir();
+    fs.mkdirSync(path.join(dir, "Boards"), { recursive: true });
+    fs.writeFileSync(path.join(dir, "notes.md"), "# Notes\n");
+
+    const state = WorkspaceState.open(dir);
+    state.openFile("notes.md");
+    state.updateBuffer("notes.md", "# Unsaved edit\n");
+
+    // Must reject before touching disk when active file has unsaved changes.
+    expectErrorCode(
+      () => state.createUntitledFile("Boards", { kind: "board" }),
+      "UnsavedChanges",
+    );
+    expect(fs.existsSync(path.join(dir, "Boards/Untitled.excalidraw"))).toBe(false);
+
+    // Discarding dirty edits creates and opens the board cleanly with matching hashes.
+    const created = state.createUntitledFile("Boards", { kind: "board", discardDirty: true });
+    expect(created.path).toBe("Boards/Untitled.excalidraw");
+    expect(created.buffer.path).toBe("Boards/Untitled.excalidraw");
+    expect(created.buffer.isDirty).toBe(false);
+    expect(created.buffer.hasExternalConflict).toBe(false);
+    expect(created.buffer.contentHash).toBe(created.buffer.diskHash);
+    expect(JSON.parse(created.buffer.content)).toEqual({
+      type: "excalidraw",
+      version: 2,
+      source: "saphren",
+      elements: [],
+      appState: {
+        gridSize: null,
+      },
+      files: {},
+    });
+    expect(state.syncActiveFileWithDisk().status).toBe("unchanged");
+  });
+
   it("searchWorkspace returns per-line ranges, supports case sensitivity, live unsaved buffers, and truncation", () => {
     const dir = makeTempDir();
     fs.mkdirSync(path.join(dir, "docs"));

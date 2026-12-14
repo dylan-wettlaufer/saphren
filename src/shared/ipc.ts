@@ -177,6 +177,8 @@ export interface RenameFileAtPathResult {
 
 /** Options controlling `file.create`. */
 export interface CreateFileOptions {
+  /** Document kind to create (`"markdown"` by default, or `"board"` for an empty `.excalidraw` file). */
+  kind?: WorkspaceFileKind;
   /** Optional relative parent folder inside the workspace (defaults to root). */
   parentDir?: string;
   /** When `true`, discards unsaved edits in the currently open file before creating & opening. */
@@ -233,7 +235,7 @@ export interface MoveFolderResult {
 }
 
 /** Action selected from the native OS context menu on a sidebar tree entry. */
-export type TreeContextMenuAction = "new-file" | "new-folder" | "rename" | "delete";
+export type TreeContextMenuAction = "new-file" | "new-board" | "new-folder" | "rename" | "delete";
 
 /** Pre-flight impact report returned to the renderer before trashing an entry. */
 export interface DeleteImpactView {

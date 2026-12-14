@@ -3,6 +3,7 @@ import * as path from "node:path";
 import type {
   DeleteEntryKind,
   FolderContentSummary,
+  WorkspaceFileKind,
   WorkspaceFileNode,
   WorkspaceSearchMatch,
   WorkspaceSearchMatchRange,
@@ -20,6 +21,23 @@ const UNTITLED_BASE_NAME = "Untitled";
 
 /** Default maximum number of matching lines returned by a workspace text search. */
 export const DEFAULT_MAX_SEARCH_MATCHES = 500;
+
+/** Minimal valid empty Excalidraw document template written when creating a new board. */
+export const EMPTY_EXCALIDRAW_TEMPLATE =
+  JSON.stringify(
+    {
+      type: "excalidraw",
+      version: 2,
+      source: "saphren",
+      elements: [],
+      appState: {
+        gridSize: null,
+      },
+      files: {},
+    },
+    null,
+    2,
+  ) + "\n";
 
 /** A single line match returned by a case-insensitive workspace search. */
 export interface SearchMatch {
@@ -599,14 +617,20 @@ export class Workspace {
   }
 
   /**
-   * Immediately creates an empty `.md` file named `Untitled.md` (or `Untitled 1.md`,
-   * `Untitled 2.md`, ... on collision) inside `parentDir` (defaults to workspace root).
+   * Immediately creates a new untitled file inside `parentDir` (defaults to workspace root):
+   * - `kind === "markdown"` (default): empty `Untitled.md` (or `Untitled 1.md`, ...)
+   * - `kind === "board"`: valid empty Excalidraw JSON in `Untitled.excalidraw` (or `Untitled 1.excalidraw`, ...)
    *
    * Enforces workspace sandbox boundaries and uses exclusive creation (`wx`) so an
    * existing file is never overwritten.
    */
-  createUntitledFile(parentDir?: string): CreateWorkspaceFileResult {
+  createUntitledFile(
+    parentDir?: string,
+    kind: WorkspaceFileKind = "markdown",
+  ): CreateWorkspaceFileResult {
     const { parentRel, canonicalParent } = this.resolveParentDirectory(parentDir);
+    const ext = kind === "board" ? ".excalidraw" : ".md";
+    const initialContent = kind === "board" ? EMPTY_EXCALIDRAW_TEMPLATE : "";
 
     let entries: string[];
     try {
@@ -618,7 +642,7 @@ export class Workspace {
 
     for (let suffix = 0; ; suffix += 1) {
       const fileName =
-        suffix === 0 ? `${UNTITLED_BASE_NAME}.md` : `${UNTITLED_BASE_NAME} ${suffix}.md`;
+        suffix === 0 ? `${UNTITLED_BASE_NAME}${ext}` : `${UNTITLED_BASE_NAME} ${suffix}${ext}`;
       if (existingLower.has(fileName.toLowerCase())) {
         continue;
       }
@@ -635,10 +659,29 @@ export class Workspace {
         throw WorkspaceError.io(candidatePath, err);
       }
 
+      let writeSucceeded = false;
       try {
-        fs.closeSync(fd);
+        if (initialContent.length > 0) {
+          fs.writeFileSync(fd, initialContent, "utf8");
+        }
+        writeSucceeded = true;
       } catch (err) {
         throw WorkspaceError.io(candidatePath, err);
+      } finally {
+        try {
+          fs.closeSync(fd);
+        } catch (closeErr) {
+          if (writeSucceeded) {
+            throw WorkspaceError.io(candidatePath, closeErr);
+          }
+        }
+        if (!writeSucceeded) {
+          try {
+            fs.unlinkSync(candidatePath);
+          } catch {
+            // Best-effort cleanup if writing initial board template fails.
+          }
+        }
       }
 
       const relPath = parentRel ? `${parentRel}/${fileName}` : fileName;

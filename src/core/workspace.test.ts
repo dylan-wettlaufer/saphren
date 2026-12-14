@@ -436,6 +436,40 @@ describe("Workspace", () => {
     expect(nestedFile.path).toBe("Projects/Untitled.md");
     expect(ws.readFile("Projects/Untitled.md")).toBe("");
 
+    // Board creation writes the minimal valid Excalidraw template and increments cleanly.
+    const b0 = ws.createUntitledFile(undefined, "board");
+    expect(b0.path).toBe("Untitled.excalidraw");
+    expect(JSON.parse(ws.readFile("Untitled.excalidraw"))).toEqual({
+      type: "excalidraw",
+      version: 2,
+      source: "saphren",
+      elements: [],
+      appState: {
+        gridSize: null,
+      },
+      files: {},
+    });
+
+    const b1 = ws.createUntitledFile(undefined, "board");
+    expect(b1.path).toBe("Untitled 1.excalidraw");
+
+    fs.writeFileSync(path.join(dir, "untitled 2.excalidraw"), "{}");
+    const b3 = ws.createUntitledFile(undefined, "board");
+    expect(b3.path).toBe("Untitled 3.excalidraw");
+
+    const nestedBoard = ws.createUntitledFile("Projects", "board");
+    expect(nestedBoard.path).toBe("Projects/Untitled.excalidraw");
+    expect(JSON.parse(ws.readFile("Projects/Untitled.excalidraw"))).toEqual({
+      type: "excalidraw",
+      version: 2,
+      source: "saphren",
+      elements: [],
+      appState: {
+        gridSize: null,
+      },
+      files: {},
+    });
+
     // Root and nested untitled folders increment cleanly.
     const d0 = ws.createUntitledFolder();
     expect(d0.path).toBe("Untitled");
