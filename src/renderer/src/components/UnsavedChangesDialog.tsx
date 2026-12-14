@@ -39,7 +39,7 @@ export function UnsavedChangesDialog({
 
   const targetAction =
     guard.kind === "create-file" ? (
-      <>creating a new file</>
+      <>{guard.fileKind === "board" ? "creating a new board" : "creating a new note"}</>
     ) : guard.kind === "file" ? (
       <>
         opening <span className="font-mono text-text-primary">{guard.targetPath}</span>

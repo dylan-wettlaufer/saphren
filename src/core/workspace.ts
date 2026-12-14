@@ -3,6 +3,8 @@ import * as path from "node:path";
 import type {
   DeleteEntryKind,
   FolderContentSummary,
+  WorkspaceFileKind,
+  WorkspaceFileNode,
   WorkspaceSearchMatch,
   WorkspaceSearchMatchRange,
 } from "@shared/workspace-types";
@@ -20,6 +22,23 @@ const UNTITLED_BASE_NAME = "Untitled";
 /** Default maximum number of matching lines returned by a workspace text search. */
 export const DEFAULT_MAX_SEARCH_MATCHES = 500;
 
+/** Minimal valid empty Excalidraw document template written when creating a new board. */
+export const EMPTY_EXCALIDRAW_TEMPLATE =
+  JSON.stringify(
+    {
+      type: "excalidraw",
+      version: 2,
+      source: "saphren",
+      elements: [],
+      appState: {
+        gridSize: null,
+      },
+      files: {},
+    },
+    null,
+    2,
+  ) + "\n";
+
 /** A single line match returned by a case-insensitive workspace search. */
 export interface SearchMatch {
   /** Forward-slash path relative to the workspace root. */
@@ -30,10 +49,11 @@ export interface SearchMatch {
   snippet: string;
 }
 
-/** Sorted workspace-relative `.md` files and directories (including empty directories). */
+/** Sorted workspace-relative files (`.md` and `.excalidraw`) and directories (including empty directories). */
 export interface WorkspaceTree {
   readonly files: string[];
   readonly folders: string[];
+  readonly fileNodes: WorkspaceFileNode[];
 }
 
 /** Result returned by `Workspace.createUntitledFile`. */
@@ -328,9 +348,17 @@ export class Workspace {
     const folders = new Set<string>();
     this.walkTree(startDir, visitedDirs, files, folders);
 
+    const sortedFiles = Array.from(files).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+    const sortedFolders = Array.from(folders).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+    const fileNodes: WorkspaceFileNode[] = sortedFiles.map((filePath) => ({
+      path: filePath,
+      kind: sandbox.getFileKind(filePath) ?? "markdown",
+    }));
+
     return {
-      files: Array.from(files).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0)),
-      folders: Array.from(folders).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0)),
+      files: sortedFiles,
+      folders: sortedFolders,
+      fileNodes,
     };
   }
 
@@ -352,6 +380,9 @@ export class Workspace {
     const matches: SearchMatch[] = [];
 
     for (const relPath of this.listFiles()) {
+      if (!sandbox.isMarkdownPath(relPath)) {
+        continue;
+      }
       let resolved: string;
       try {
         resolved = sandbox.resolveExisting(this.root, relPath);
@@ -386,14 +417,13 @@ export class Workspace {
     return matches;
   }
 
-  /** Reads a `.md` file from disk inside the workspace sandbox. */
+  /** Reads a supported workspace file (`.md` or `.excalidraw`) from disk inside the workspace sandbox. */
   readFile(relPath: string): string {
     const canonical = sandbox.resolveExisting(this.root, relPath);
     if (!fs.statSync(canonical).isFile()) {
       throw WorkspaceError.notAFile(relPath);
     }
-    sandbox.ensureMarkdownPath(relPath, relPath);
-    sandbox.ensureMarkdownPath(canonical, relPath);
+    sandbox.ensureMatchingSupportedFilePaths(relPath, canonical, relPath);
 
     try {
       return fs.readFileSync(canonical, "utf8");
@@ -403,8 +433,8 @@ export class Workspace {
   }
 
   /**
-   * Atomically writes a `.md` file inside the workspace sandbox, creating
-   * missing parent directories within the workspace if needed.
+   * Atomically writes a supported workspace file (`.md` or `.excalidraw`) inside the
+   * workspace sandbox, creating missing parent directories within the workspace if needed.
    *
    * Intended for user-initiated saves and approved proposals only; MCP tools
    * must never call this directly.
@@ -422,8 +452,7 @@ export class Workspace {
       throw WorkspaceError.io(target, err);
     }
 
-    sandbox.ensureMarkdownPath(relPath, relPath);
-    sandbox.ensureMarkdownPath(target, relPath);
+    sandbox.ensureMatchingSupportedFilePaths(relPath, target, relPath);
 
     const parent = path.dirname(target);
     if (!parent || parent === target) {
@@ -477,8 +506,7 @@ export class Workspace {
     if (!fs.statSync(canonicalSource).isFile()) {
       throw WorkspaceError.notAFile(oldRelPath);
     }
-    sandbox.ensureMarkdownPath(oldRelPath, oldRelPath);
-    sandbox.ensureMarkdownPath(canonicalSource, oldRelPath);
+    sandbox.ensureMatchingSupportedFilePaths(oldRelPath, canonicalSource, oldRelPath);
 
     const validatedName = sandbox.validateRenameFileName(newFileName);
     const slashIndex = normalizedOld.lastIndexOf("/");
@@ -589,14 +617,20 @@ export class Workspace {
   }
 
   /**
-   * Immediately creates an empty `.md` file named `Untitled.md` (or `Untitled 1.md`,
-   * `Untitled 2.md`, ... on collision) inside `parentDir` (defaults to workspace root).
+   * Immediately creates a new untitled file inside `parentDir` (defaults to workspace root):
+   * - `kind === "markdown"` (default): empty `Untitled.md` (or `Untitled 1.md`, ...)
+   * - `kind === "board"`: valid empty Excalidraw JSON in `Untitled.excalidraw` (or `Untitled 1.excalidraw`, ...)
    *
    * Enforces workspace sandbox boundaries and uses exclusive creation (`wx`) so an
    * existing file is never overwritten.
    */
-  createUntitledFile(parentDir?: string): CreateWorkspaceFileResult {
+  createUntitledFile(
+    parentDir?: string,
+    kind: WorkspaceFileKind = "markdown",
+  ): CreateWorkspaceFileResult {
     const { parentRel, canonicalParent } = this.resolveParentDirectory(parentDir);
+    const ext = kind === "board" ? ".excalidraw" : ".md";
+    const initialContent = kind === "board" ? EMPTY_EXCALIDRAW_TEMPLATE : "";
 
     let entries: string[];
     try {
@@ -608,7 +642,7 @@ export class Workspace {
 
     for (let suffix = 0; ; suffix += 1) {
       const fileName =
-        suffix === 0 ? `${UNTITLED_BASE_NAME}.md` : `${UNTITLED_BASE_NAME} ${suffix}.md`;
+        suffix === 0 ? `${UNTITLED_BASE_NAME}${ext}` : `${UNTITLED_BASE_NAME} ${suffix}${ext}`;
       if (existingLower.has(fileName.toLowerCase())) {
         continue;
       }
@@ -625,10 +659,29 @@ export class Workspace {
         throw WorkspaceError.io(candidatePath, err);
       }
 
+      let writeSucceeded = false;
       try {
-        fs.closeSync(fd);
+        if (initialContent.length > 0) {
+          fs.writeFileSync(fd, initialContent, "utf8");
+        }
+        writeSucceeded = true;
       } catch (err) {
         throw WorkspaceError.io(candidatePath, err);
+      } finally {
+        try {
+          fs.closeSync(fd);
+        } catch (closeErr) {
+          if (writeSucceeded) {
+            throw WorkspaceError.io(candidatePath, closeErr);
+          }
+        }
+        if (!writeSucceeded) {
+          try {
+            fs.unlinkSync(candidatePath);
+          } catch {
+            // Best-effort cleanup if writing initial board template fails.
+          }
+        }
       }
 
       const relPath = parentRel ? `${parentRel}/${fileName}` : fileName;
@@ -923,8 +976,7 @@ export class Workspace {
     if (!fs.statSync(canonicalSource).isFile()) {
       throw WorkspaceError.notAFile(oldRelPath);
     }
-    sandbox.ensureMarkdownPath(oldRelPath, oldRelPath);
-    sandbox.ensureMarkdownPath(canonicalSource, oldRelPath);
+    sandbox.ensureMatchingSupportedFilePaths(oldRelPath, canonicalSource, oldRelPath);
 
     const { parentRel: destDirRel, canonicalParent: canonicalDestParent } =
       this.resolveParentDirectory(destParentDir);
@@ -1067,8 +1119,7 @@ export class Workspace {
       if (!stat.isFile()) {
         throw WorkspaceError.notAFile(relPath);
       }
-      sandbox.ensureMarkdownPath(relPath, relPath);
-      sandbox.ensureMarkdownPath(canonicalPath, relPath);
+      sandbox.ensureMatchingSupportedFilePaths(relPath, canonicalPath, relPath);
     } else if (!stat.isDirectory()) {
       throw WorkspaceError.notADirectory(relPath);
     }
@@ -1128,8 +1179,7 @@ export class Workspace {
       return { normalizedPath, canonicalPath, kind: "folder" };
     }
     if (stat.isFile()) {
-      sandbox.ensureMarkdownPath(normalizedPath, relPath);
-      sandbox.ensureMarkdownPath(canonicalPath, relPath);
+      sandbox.ensureMatchingSupportedFilePaths(normalizedPath, canonicalPath, relPath);
       return { normalizedPath, canonicalPath, kind: "file" };
     }
     throw WorkspaceError.notAFile(relPath);
@@ -1226,8 +1276,7 @@ export class Workspace {
       if (!canonicalStat.isFile()) {
         throw WorkspaceError.notAFile(fromRelPath);
       }
-      sandbox.ensureMarkdownPath(normalizedFrom, fromRelPath);
-      sandbox.ensureMarkdownPath(canonicalSource, fromRelPath);
+      sandbox.ensureMatchingSupportedFilePaths(normalizedFrom, canonicalSource, fromRelPath);
     } else if (!canonicalStat.isDirectory()) {
       throw WorkspaceError.notADirectory(fromRelPath);
     }
@@ -1519,8 +1568,9 @@ export class Workspace {
         }
       } else if (
         stat.isFile() &&
-        sandbox.isMarkdownPath(entryPath) &&
-        sandbox.isMarkdownPath(canonical)
+        sandbox.isSupportedFilePath(entryPath) &&
+        sandbox.isSupportedFilePath(canonical) &&
+        sandbox.getFileKind(entryPath) === sandbox.getFileKind(canonical)
       ) {
         const rel = sandbox.toRelativeString(this.root, entryPath);
         if (rel !== null) {

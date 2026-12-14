@@ -435,11 +435,11 @@ export class AppController {
         } catch (err) {
           const detail = err instanceof Error ? err.message : String(err);
           notice = `Could not open workspace "${removal.nextValid.name}": ${detail}`;
-          this.emit(IPC_CHANNELS.EVENT_TREE_UPDATED, { files: [], folders: [] });
+          this.emit(IPC_CHANNELS.EVENT_TREE_UPDATED, { files: [], folders: [], fileNodes: [] });
           this.emit(IPC_CHANNELS.EVENT_PROPOSAL_HISTORY_UPDATED, []);
         }
       } else {
-        this.emit(IPC_CHANNELS.EVENT_TREE_UPDATED, { files: [], folders: [] });
+        this.emit(IPC_CHANNELS.EVENT_TREE_UPDATED, { files: [], folders: [], fileNodes: [] });
         this.emit(IPC_CHANNELS.EVENT_PROPOSAL_HISTORY_UPDATED, []);
       }
     }
@@ -546,6 +546,7 @@ export class AppController {
           root: nextState.root,
           files: [],
           folders: [],
+          fileNodes: [],
         }
       );
     }
@@ -596,7 +597,7 @@ export class AppController {
       }
       nextWatcher.removeAllListeners();
       await nextWatcher.stop().catch(() => {});
-      this.emit(IPC_CHANNELS.EVENT_TREE_UPDATED, { files: [], folders: [] });
+      this.emit(IPC_CHANNELS.EVENT_TREE_UPDATED, { files: [], folders: [], fileNodes: [] });
       this.emit(IPC_CHANNELS.EVENT_PROPOSAL_HISTORY_UPDATED, []);
       throw err;
     }
@@ -613,6 +614,7 @@ export class AppController {
           root: nextState.root,
           files: [],
           folders: [],
+          fileNodes: [],
         }
       );
     }
@@ -634,6 +636,7 @@ export class AppController {
       root: nextState.root,
       files: tree.files,
       folders: tree.folders,
+      fileNodes: tree.fileNodes,
       ...(restoredFile ? { openFile: restoredFile } : {}),
     };
   }
@@ -684,6 +687,7 @@ export class AppController {
       root: this.workspaceState.root,
       files: tree.files,
       folders: tree.folders,
+      fileNodes: tree.fileNodes,
       ...(activeFile ? { openFile: activeFile } : {}),
     };
   }
@@ -841,6 +845,7 @@ export class AppController {
       buffer: result.buffer,
       files: tree.files,
       folders: tree.folders,
+      fileNodes: tree.fileNodes,
     };
   }
 
@@ -886,6 +891,7 @@ export class AppController {
       activeFile: result.activeFile,
       files: tree.files,
       folders: tree.folders,
+      fileNodes: tree.fileNodes,
       changed: result.changed,
     };
   }
@@ -902,13 +908,14 @@ export class AppController {
   }
 
   /**
-   * Immediately creates an empty `Untitled.md` (or `Untitled N.md`) file inside
-   * `options.parentDir` (defaults to workspace root), opens it in the editor,
-   * and pushes an updated tree snapshot to the renderer.
+   * Immediately creates a new untitled note (`Untitled.md`) or board (`Untitled.excalidraw`)
+   * inside `options.parentDir` (defaults to workspace root), opens it, and pushes an
+   * updated tree snapshot to the renderer.
    */
   createFile(options?: CreateFileOptions): CreateFileResult {
     const state = this.requireWorkspace();
     const created = state.createUntitledFile(options?.parentDir, {
+      kind: options?.kind,
       discardDirty: options?.discardDirty,
     });
     this.clearAutoSaveTimer();
@@ -920,6 +927,7 @@ export class AppController {
       buffer: created.buffer,
       files: tree.files,
       folders: tree.folders,
+      fileNodes: tree.fileNodes,
     };
   }
 
@@ -936,6 +944,7 @@ export class AppController {
       path: created.path,
       files: tree.files,
       folders: tree.folders,
+      fileNodes: tree.fileNodes,
     };
   }
 
@@ -978,6 +987,7 @@ export class AppController {
       activeFile: result.activeFile,
       files: tree.files,
       folders: tree.folders,
+      fileNodes: tree.fileNodes,
     };
   }
 
@@ -1023,6 +1033,7 @@ export class AppController {
       activeFile: result.activeFile,
       files: tree.files,
       folders: tree.folders,
+      fileNodes: tree.fileNodes,
       changed: result.changed,
     };
   }
@@ -1069,6 +1080,7 @@ export class AppController {
       activeFile: result.activeFile,
       files: tree.files,
       folders: tree.folders,
+      fileNodes: tree.fileNodes,
       changed: result.changed,
     };
   }
@@ -1136,6 +1148,7 @@ export class AppController {
         closedActiveFile: false,
         files: [],
         folders: [],
+        fileNodes: [],
       };
     }
 
@@ -1154,6 +1167,7 @@ export class AppController {
       closedActiveFile: applied.closedActiveFile,
       files: tree.files,
       folders: tree.folders,
+      fileNodes: tree.fileNodes,
     };
   }
 

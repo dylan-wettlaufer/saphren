@@ -1,8 +1,9 @@
 import { Fragment, useEffect, useMemo, useRef, useState } from "react";
-import type {
-  WorkspaceSearchMatch,
-  WorkspaceSearchMatchRange,
-  WorkspaceSearchResult,
+import {
+  getWorkspaceFileKind,
+  type WorkspaceSearchMatch,
+  type WorkspaceSearchMatchRange,
+  type WorkspaceSearchResult,
 } from "@shared/ipc";
 import {
   rankQuickSwitcherFiles,
@@ -10,7 +11,7 @@ import {
   type QuickSwitcherItem,
 } from "@shared/quick-switcher";
 import { stripMdExtension } from "../utils/file-tree";
-import { FileDocSvg, SearchSvg } from "./Icons";
+import { BoardSvg, FileDocSvg, SearchSvg } from "./Icons";
 import { Tooltip } from "./Tooltip";
 
 const SEARCH_DEBOUNCE_MS = 140;
@@ -152,7 +153,8 @@ function HighlightedFileName({
   fileName: string;
   matches: readonly number[];
 }) {
-  if (!fileName.toLowerCase().endsWith(".md") || fileName.length <= 3) {
+  const stem = stripMdExtension(fileName);
+  if (stem.length === fileName.length) {
     return (
       <HighlightedText
         text={fileName}
@@ -162,9 +164,7 @@ function HighlightedFileName({
     );
   }
 
-  const stemLength = fileName.length - 3;
-  const stem = fileName.slice(0, stemLength);
-  const stemMatches = matches.filter((idx) => idx < stemLength);
+  const stemMatches = matches.filter((idx) => idx < stem.length);
 
   return (
     <HighlightedText
@@ -524,7 +524,11 @@ export function SearchModal({
                 : "flex size-4 shrink-0 items-center justify-center text-text-muted"
             }
           >
-            <FileDocSvg size={14} />
+            {getWorkspaceFileKind(item.path) === "board" ? (
+              <BoardSvg size={14} />
+            ) : (
+              <FileDocSvg size={14} />
+            )}
           </span>
           <span
             className={

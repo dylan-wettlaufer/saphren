@@ -17,6 +17,7 @@ import type {
   RevertProposalHistoryResult,
   SaveActiveFileOptions,
   SaveActiveFileResult,
+  WorkspaceFileKind,
   WorkspaceSearchMatch,
   WorkspaceSearchOptions,
   WorkspaceSearchResult,
@@ -32,6 +33,7 @@ import {
 import * as sandbox from "./sandbox";
 import {
   DEFAULT_MAX_SEARCH_MATCHES,
+  EMPTY_EXCALIDRAW_TEMPLATE,
   matchContentLines,
   matchContentLinesWithRanges,
   Workspace,
@@ -93,9 +95,15 @@ export interface RenameFileStateResult {
   readonly changed: boolean;
 }
 
+/** Options controlling `WorkspaceState.createUntitledFile`. */
+export interface CreateUntitledFileOptions extends OpenFileOptions {
+  /** Document kind to create (`"markdown"` by default, or `"board"` for an empty `.excalidraw` file). */
+  kind?: WorkspaceFileKind;
+}
+
 /** Outcome returned by `WorkspaceState.createUntitledFile`. */
 export interface CreateUntitledFileResult {
-  /** Forward-slash path of the newly created `.md` file relative to the workspace root. */
+  /** Forward-slash path of the newly created file relative to the workspace root. */
   readonly path: string;
   /** Active buffer snapshot loaded for the newly created file. */
   readonly buffer: OpenFileBuffer;
@@ -544,23 +552,28 @@ export class WorkspaceState {
   }
 
   /**
-   * Immediately creates an empty `Untitled.md` (or `Untitled N.md`) file inside
-   * `parentDir` (defaults to workspace root) and opens it as the active buffer.
+   * Immediately creates an untitled note (`Untitled.md`) or board (`Untitled.excalidraw`)
+   * inside `parentDir` (defaults to workspace root) and opens it as the active buffer.
    *
    * Checks the dirty-buffer guard before writing to disk so cancelling an unsaved
    * changes prompt never leaves behind an orphan file.
    */
-  createUntitledFile(parentDir?: string, options?: OpenFileOptions): CreateUntitledFileResult {
+  createUntitledFile(
+    parentDir?: string,
+    options?: CreateUntitledFileOptions,
+  ): CreateUntitledFileResult {
     if (this.activeBuffer && computeIsDirty(this.activeBuffer) && !options?.discardDirty) {
       throw WorkspaceError.unsavedChanges(this.activeBuffer.path);
     }
 
-    const created = this.workspace.createUntitledFile(parentDir);
-    const diskHash = hashContent("");
+    const kind: WorkspaceFileKind = options?.kind ?? "markdown";
+    const initialContent = kind === "board" ? EMPTY_EXCALIDRAW_TEMPLATE : "";
+    const created = this.workspace.createUntitledFile(parentDir, kind);
+    const diskHash = hashContent(initialContent);
     this.activeBuffer = {
       path: created.path,
       canonicalPath: created.canonicalPath,
-      content: "",
+      content: initialContent,
       contentHash: diskHash,
       diskHash,
       hasExternalConflict: false,
@@ -761,12 +774,12 @@ export class WorkspaceState {
     };
   }
 
-  /** Lists all `.md` files and directories (including empty directories) under the workspace. */
+  /** Lists all supported workspace files (`.md` and `.excalidraw`) and directories (including empty directories). */
   listTree(subpath?: string): WorkspaceTree {
     return this.workspace.listTree(subpath);
   }
 
-  /** Lists all `.md` files under the workspace or an optional `subpath`. */
+  /** Lists all supported workspace files (`.md` and `.excalidraw`) under the workspace or an optional `subpath`. */
   listFiles(subpath?: string): string[] {
     return this.workspace.listFiles(subpath);
   }
@@ -810,6 +823,9 @@ export class WorkspaceState {
     let matchedActive = false;
 
     for (const relPath of this.workspace.listFiles()) {
+      if (!sandbox.isMarkdownPath(relPath)) {
+        continue;
+      }
       let resolved: string;
       try {
         resolved = sandbox.resolveExisting(this.workspace.root, relPath);
@@ -851,7 +867,7 @@ export class WorkspaceState {
     }
 
     // Include an externally-deleted open buffer that is still held in memory.
-    if (this.activeBuffer && !matchedActive) {
+    if (this.activeBuffer && !matchedActive && sandbox.isMarkdownPath(this.activeBuffer.path)) {
       const extraMatches: SearchMatch[] = [];
       matchContentLines(this.activeBuffer.path, this.activeBuffer.content, needle, extraMatches);
       if (extraMatches.length > 0) {
@@ -883,12 +899,13 @@ export class WorkspaceState {
         : Math.max(1, Math.floor(rawLimit));
     const needleLower = query.toLowerCase();
 
-    const files = this.workspace.listFiles();
+    const files = this.workspace.listFiles().filter((relPath) => sandbox.isMarkdownPath(relPath));
     const activeBuffer = this.activeBuffer;
 
     // Include an externally-deleted open buffer in sorted path order so truncation stays deterministic.
     if (
       activeBuffer &&
+      sandbox.isMarkdownPath(activeBuffer.path) &&
       !files.includes(activeBuffer.path) &&
       !fs.existsSync(activeBuffer.canonicalPath)
     ) {
@@ -1010,8 +1027,7 @@ export class WorkspaceState {
     },
   ): AppliedAgentEditResult {
     const { normalized, resolved } = this.validatePathInSandbox(relPath);
-    sandbox.ensureMarkdownPath(relPath, relPath);
-    sandbox.ensureMarkdownPath(resolved, relPath);
+    sandbox.ensureMatchingSupportedFilePaths(relPath, resolved, relPath);
 
     const current = this.readFile(relPath);
     if (

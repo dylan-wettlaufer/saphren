@@ -1,3 +1,5 @@
+import { stripWorkspaceFileExtension } from "./workspace-types";
+
 /** Default maximum number of recently opened file paths retained per workspace. */
 export const MAX_RECENT_FILES = 50;
 
@@ -27,7 +29,7 @@ export interface QuickSwitcherItem {
 
 /** Input parameters for `rankQuickSwitcherFiles`. */
 export interface RankQuickSwitcherOptions {
-  /** All available workspace `.md` file paths (forward-slash relative). */
+  /** All available workspace file paths (`.md` and `.excalidraw`, forward-slash relative). */
   readonly files: readonly string[];
   /** Most-recently-opened file paths first. */
   readonly recentFiles: readonly string[];
@@ -321,7 +323,7 @@ export function rankQuickSwitcherFiles({
     const fileNameMatch = matchWithWhitespaceFallback(fileName, trimmedQuery, 0);
     if (fileNameMatch) {
       const lowerName = fileName.toLowerCase();
-      const lowerStem = lowerName.endsWith(".md") ? lowerName.slice(0, -3) : lowerName;
+      const lowerStem = stripWorkspaceFileExtension(lowerName);
 
       let score = FILENAME_MATCH_TIER_BONUS + fileNameMatch.score;
       if (lowerName === lowerQuery) {

@@ -187,6 +187,17 @@ describe("rankQuickSwitcherFiles — fuzzy search", () => {
 
     expect(results).toEqual([]);
   });
+
+  it("applies exact stem ranking for .excalidraw boards alongside .md files", () => {
+    const results = rankQuickSwitcherFiles({
+      files: ["boards/arch-notes.excalidraw", "boards/arch.excalidraw", "docs/arch-overview.md"],
+      recentFiles: [],
+      activePath: null,
+      query: "arch",
+    });
+
+    expect(results[0]?.path).toBe("boards/arch.excalidraw");
+  });
 });
 
 describe("recent file list helpers", () => {

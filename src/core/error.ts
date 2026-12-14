@@ -74,7 +74,7 @@ export class WorkspaceError extends Error {
     return new WorkspaceError(
       "UnsupportedFileType",
       targetPath,
-      `unsupported file type (expected .md): ${targetPath}`,
+      `unsupported file type (expected .md or .excalidraw): ${targetPath}`,
     );
   }
 

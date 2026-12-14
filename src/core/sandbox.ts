@@ -1,5 +1,6 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { getWorkspaceFileKind, type WorkspaceFileKind } from "@shared/workspace-types";
 import { getErrnoCode } from "./errno";
 import { WorkspaceError } from "./error";
 
@@ -231,18 +232,49 @@ export function isMarkdownPath(filePath: string): boolean {
   return path.extname(filePath).toLowerCase() === ".md";
 }
 
-/** Validates that `filePath` has a `.md` extension, throwing `UnsupportedFileType` otherwise. */
-export function ensureMarkdownPath(filePath: string, originalRel: string): void {
-  if (!isMarkdownPath(filePath)) {
+/** Returns `true` if `filePath` has an `.excalidraw` extension (case-insensitive). */
+export function isExcalidrawPath(filePath: string): boolean {
+  return path.extname(filePath).toLowerCase() === ".excalidraw";
+}
+
+/** Returns the workspace file kind (`"markdown"` or `"board"`) for `filePath`, or `null` if unsupported. */
+export function getFileKind(filePath: string): WorkspaceFileKind | null {
+  return getWorkspaceFileKind(filePath);
+}
+
+/** Returns `true` if `filePath` has a supported workspace extension (`.md` or `.excalidraw`, case-insensitive). */
+export function isSupportedFilePath(filePath: string): boolean {
+  return getWorkspaceFileKind(filePath) !== null;
+}
+
+function ensureSupportedFilePath(filePath: string, originalRel: string): void {
+  if (!isSupportedFilePath(filePath)) {
     throw WorkspaceError.unsupportedFileType(originalRel);
   }
 }
 
 /**
- * Validates a single-segment `.md` filename for an in-place rename.
+ * Validates that both `entryPath` and its resolved `canonicalPath` are supported
+ * workspace files of the same kind (preventing a `.md` symlink from targeting a `.excalidraw` file or vice versa).
+ */
+export function ensureMatchingSupportedFilePaths(
+  entryPath: string,
+  canonicalPath: string,
+  originalRel: string,
+): WorkspaceFileKind {
+  const entryKind = getFileKind(entryPath);
+  const canonicalKind = getFileKind(canonicalPath);
+  if (entryKind === null || canonicalKind === null || entryKind !== canonicalKind) {
+    throw WorkspaceError.unsupportedFileType(originalRel);
+  }
+  return entryKind;
+}
+
+/**
+ * Validates a single-segment `.md` or `.excalidraw` filename for an in-place rename.
  *
- * Rejects empty/whitespace names, `.`, `..`, hidden dotfiles (including bare `.md`),
- * path separators, colons, NUL bytes, ASCII control characters, and non-`.md` names.
+ * Rejects empty/whitespace names, `.`, `..`, hidden dotfiles (including bare `.md` or `.excalidraw`),
+ * path separators, colons, NUL bytes, ASCII control characters, and unsupported extensions.
  */
 export function validateRenameFileName(rawName: string): string {
   const trimmed = rawName.trim();
@@ -267,9 +299,10 @@ export function validateRenameFileName(rawName: string): string {
     throw WorkspaceError.invalidFileName(rawName, "file name cannot start with '.'");
   }
 
-  ensureMarkdownPath(trimmed, rawName);
+  ensureSupportedFilePath(trimmed, rawName);
 
-  const stem = trimmed.slice(0, -3).trim();
+  const extLength = path.extname(trimmed).length;
+  const stem = trimmed.slice(0, -extLength).trim();
   if (stem.length === 0) {
     throw WorkspaceError.invalidFileName(rawName, "file name cannot be empty");
   }
@@ -312,11 +345,11 @@ export function validateFolderName(rawName: string): string {
 const RESERVED_FOLDER_NAMES = new Set(["node_modules"]);
 
 /**
- * Validates a workspace-relative `.md` file path for creation (may include nested
+ * Validates a workspace-relative `.md` or `.excalidraw` file path for creation (may include nested
  * parent folders that do not exist yet).
  *
  * Enforces sandbox containment, rejects dotfiles/dot-folders, `node_modules`,
- * invalid characters, leading/trailing whitespace in path segments, and non-`.md` files.
+ * invalid characters, leading/trailing whitespace in path segments, and unsupported extensions.
  */
 export function validateNewFilePath(rawRelPath: string): string {
   const normalized = normalizeRelative(rawRelPath);

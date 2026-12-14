@@ -250,7 +250,7 @@ function formatWorkspaceError(err: WorkspaceError): string {
     case "PathOutsideRoot":
       return "PathOutsideRoot: Access denied; path must stay inside the active workspace.";
     case "UnsupportedFileType":
-      return "UnsupportedFileType: Only .md files are accessible in Saphren.";
+      return "UnsupportedFileType: Only .md and .excalidraw files are accessible in Saphren.";
     case "NotFound":
       return "NotFound: Target file or directory does not exist in the active workspace.";
     case "NotADirectory":
@@ -426,7 +426,7 @@ export function registerSaphrenTools(
     {
       title: "List Workspace Files and Folders",
       description:
-        "Lists all .md file paths and subdirectories (including empty folders) in the active Saphren workspace (or under an optional relative subpath).",
+        "Lists all .md and .excalidraw file paths and subdirectories (including empty folders) in the active Saphren workspace (or under an optional relative subpath).",
       inputSchema: listFilesInputSchema,
       outputSchema: listFilesOutputSchema,
       annotations: {

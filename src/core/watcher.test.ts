@@ -477,4 +477,90 @@ describe("WorkspaceWatcher", () => {
     expect(treeUpdates).toEqual([]);
     expect(state.activeFile).toBeNull();
   });
+
+  it("watches .excalidraw files for tree updates, reloads, and external conflicts while ignoring hidden/temp/outside board files", async () => {
+    const dir = makeTempDir();
+    const outsideDir = makeTempDir("saphren-outside-board-");
+    const outsideBoard = path.join(outsideDir, "secret.excalidraw");
+    const boardPath = path.join(dir, "diagram.excalidraw");
+    const initialBoard = JSON.stringify({ type: "excalidraw", version: 2, elements: [] });
+
+    fs.mkdirSync(path.join(dir, ".git"), { recursive: true });
+    fs.mkdirSync(path.join(dir, "node_modules/pkg"), { recursive: true });
+    fs.writeFileSync(path.join(dir, "notes.md"), "# Notes\n");
+    fs.writeFileSync(boardPath, initialBoard);
+    fs.writeFileSync(outsideBoard, initialBoard);
+    if (process.platform !== "win32") {
+      fs.symlinkSync(outsideBoard, path.join(dir, "escape.excalidraw"));
+    }
+
+    const state = WorkspaceState.open(dir);
+    state.openFile("diagram.excalidraw");
+
+    const watcher = createWatcher(state, 40);
+    await watcher.start();
+
+    const treeEvents: WorkspaceTreeUpdatedEvent[] = [];
+    watcher.on("workspace:tree-updated", (event) => treeEvents.push(event));
+
+    // Ignored board-like files must emit nothing.
+    fs.writeFileSync(path.join(dir, "diagram.excalidraw.tmp"), "temp");
+    fs.writeFileSync(path.join(dir, ".hidden.excalidraw"), initialBoard);
+    fs.writeFileSync(path.join(dir, ".git/internal.excalidraw"), initialBoard);
+    fs.writeFileSync(path.join(dir, "node_modules/pkg/dep.excalidraw"), initialBoard);
+    fs.writeFileSync(outsideBoard, JSON.stringify({ type: "excalidraw", version: 2, elements: [1] }));
+
+    await delay(220);
+    expect(treeEvents).toEqual([]);
+
+    // Adding an external .excalidraw file emits workspace:tree-updated with board fileNode kind.
+    const addedPromise = waitForEvent(watcher, "workspace:tree-updated");
+    fs.writeFileSync(path.join(dir, "flow.excalidraw"), initialBoard);
+    const addedEvent = await addedPromise;
+    expect(addedEvent.files).toEqual(["diagram.excalidraw", "flow.excalidraw", "notes.md"]);
+    expect(addedEvent.fileNodes).toEqual([
+      { path: "diagram.excalidraw", kind: "board" },
+      { path: "flow.excalidraw", kind: "board" },
+      { path: "notes.md", kind: "markdown" },
+    ]);
+
+    // External edit to a clean open .excalidraw file reloads it.
+    const reloadedPromise = waitForEvent(watcher, "file:reloaded");
+    const updatedBoard = JSON.stringify({
+      type: "excalidraw",
+      version: 2,
+      elements: [{ id: "rect-1" }],
+    });
+    fs.writeFileSync(boardPath, updatedBoard);
+    const reloaded = await reloadedPromise;
+    expect(reloaded.path).toBe("diagram.excalidraw");
+    expect(reloaded.content).toBe(updatedBoard);
+    expect(reloaded.isDirty).toBe(false);
+
+    // External edit to a dirty open .excalidraw file flags external conflict.
+    const localBoard = JSON.stringify({
+      type: "excalidraw",
+      version: 2,
+      elements: [{ id: "local-edit" }],
+    });
+    state.updateBuffer("diagram.excalidraw", localBoard);
+    const conflictPromise = waitForEvent(watcher, "file:external-conflict");
+    fs.writeFileSync(
+      boardPath,
+      JSON.stringify({ type: "excalidraw", version: 2, elements: [{ id: "external-edit" }] }),
+    );
+    const conflicted = await conflictPromise;
+    expect(conflicted.path).toBe("diagram.excalidraw");
+    expect(conflicted.content).toBe(localBoard);
+    expect(conflicted.hasExternalConflict).toBe(true);
+
+    // Deleting an external .excalidraw file removes it from tree updates.
+    const deletedPromise = waitForEvent(watcher, "workspace:tree-updated");
+    fs.unlinkSync(path.join(dir, "flow.excalidraw"));
+    const deletedEvent = await deletedPromise;
+    expect(deletedEvent.fileNodes).toEqual([
+      { path: "diagram.excalidraw", kind: "board" },
+      { path: "notes.md", kind: "markdown" },
+    ]);
+  });
 });

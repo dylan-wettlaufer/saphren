@@ -2,7 +2,7 @@ import { EventEmitter } from "node:events";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import chokidar, { type FSWatcher } from "chokidar";
-import type { DeleteEntryKind } from "@shared/workspace-types";
+import type { DeleteEntryKind, WorkspaceFileNode } from "@shared/workspace-types";
 import * as sandbox from "./sandbox";
 import type { DiskSyncResult, OpenFileBuffer, WorkspaceState } from "./workspace-state";
 
@@ -33,12 +33,14 @@ interface SuppressedDelete {
   readonly expiresAt: number;
 }
 
-/** Payload emitted with `workspace:tree-updated` after Markdown files or folders change. */
+/** Payload emitted with `workspace:tree-updated` after workspace files or folders change. */
 export interface WorkspaceTreeUpdatedEvent {
-  /** Sorted workspace-relative forward-slash paths of all `.md` files currently in the workspace. */
+  /** Sorted workspace-relative forward-slash paths of all `.md` and `.excalidraw` files currently in the workspace. */
   readonly files: readonly string[];
   /** Sorted workspace-relative forward-slash paths of all folders currently in the workspace. */
   readonly folders: readonly string[];
+  /** Sorted discovered workspace file nodes with their document kind (`"markdown"` or `"board"`). */
+  readonly fileNodes: readonly WorkspaceFileNode[];
 }
 
 /** Typed event map emitted by `WorkspaceWatcher`. */
@@ -84,9 +86,9 @@ function matchesSuppressedPrefix(rel: string, prefix: string, caseInsensitive: b
 }
 
 /**
- * Watches a sandboxed `WorkspaceState` root directory for external Markdown
- * file additions, deletions, and edits, routing changes into `WorkspaceState`
- * and emitting typed workspace events.
+ * Watches a sandboxed `WorkspaceState` root directory for external `.md` and
+ * `.excalidraw` file additions, deletions, and edits, routing changes into
+ * `WorkspaceState` and emitting typed workspace events.
  */
 export class WorkspaceWatcher extends EventEmitter<WorkspaceWatcherEventMap> {
   readonly state: WorkspaceState;
@@ -381,7 +383,7 @@ export class WorkspaceWatcher extends EventEmitter<WorkspaceWatcherEventMap> {
     }
 
     // Prevent chokidar from following symlinks that escape the workspace root
-    // or point to non-Markdown files.
+    // or point to unsupported or mismatched file types.
     if (stats?.isSymbolicLink()) {
       try {
         const canonical = fs.realpathSync(resolved);
@@ -389,7 +391,12 @@ export class WorkspaceWatcher extends EventEmitter<WorkspaceWatcherEventMap> {
           return true;
         }
         const targetStat = fs.statSync(canonical);
-        if (targetStat.isFile() && !sandbox.isMarkdownPath(canonical)) {
+        if (
+          targetStat.isFile() &&
+          (!sandbox.isSupportedFilePath(resolved) ||
+            !sandbox.isSupportedFilePath(canonical) ||
+            sandbox.getFileKind(resolved) !== sandbox.getFileKind(canonical))
+        ) {
           return true;
         }
       } catch {
@@ -398,15 +405,15 @@ export class WorkspaceWatcher extends EventEmitter<WorkspaceWatcherEventMap> {
     }
 
     if (stats?.isFile()) {
-      return !sandbox.isMarkdownPath(resolved);
+      return !sandbox.isSupportedFilePath(resolved);
     }
 
     return false;
   }
 
-  private toWatchedMarkdownPath(filePath: string): string | null {
+  private toWatchedFilePath(filePath: string): string | null {
     const rel = sandbox.toRelativeString(this.state.root, path.resolve(filePath));
-    if (!rel || hasIgnoredSegment(rel) || !sandbox.isMarkdownPath(rel)) {
+    if (!rel || hasIgnoredSegment(rel) || !sandbox.isSupportedFilePath(rel)) {
       return null;
     }
     return rel;
@@ -438,7 +445,7 @@ export class WorkspaceWatcher extends EventEmitter<WorkspaceWatcherEventMap> {
   }
 
   private handleAdd(filePath: string): void {
-    const rel = this.toWatchedMarkdownPath(filePath);
+    const rel = this.toWatchedFilePath(filePath);
     if (rel === null) {
       return;
     }
@@ -449,7 +456,7 @@ export class WorkspaceWatcher extends EventEmitter<WorkspaceWatcherEventMap> {
   }
 
   private handleUnlink(filePath: string): void {
-    const rel = this.toWatchedMarkdownPath(filePath);
+    const rel = this.toWatchedFilePath(filePath);
     if (rel === null) {
       return;
     }
@@ -599,7 +606,7 @@ export class WorkspaceWatcher extends EventEmitter<WorkspaceWatcherEventMap> {
   }
 
   private handleChange(filePath: string): void {
-    const rel = this.toWatchedMarkdownPath(filePath);
+    const rel = this.toWatchedFilePath(filePath);
     if (rel === null) {
       return;
     }
