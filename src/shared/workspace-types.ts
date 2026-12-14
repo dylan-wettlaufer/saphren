@@ -50,11 +50,13 @@ export interface DiffLine {
   readonly value: string;
 }
 
-/** Read-only snapshot of the single currently open Markdown file buffer. */
+/** Read-only snapshot of the single currently open file buffer. */
 export interface OpenFileBuffer {
   /** Forward-slash path relative to the workspace root. */
   readonly path: string;
-  /** Live in-memory Markdown content. */
+  /** Document kind derived from the file extension (`.md` → `"markdown"`, `.excalidraw` → `"board"`). */
+  readonly kind: WorkspaceFileKind;
+  /** Live in-memory file content. */
   readonly content: string;
   /** Lowercase SHA-256 hex digest of `content`. */
   readonly contentHash: string;

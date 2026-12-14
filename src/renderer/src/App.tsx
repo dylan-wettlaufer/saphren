@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type CSSProperties } from "react";
 import { AgentEditToast } from "./components/AgentEditToast";
+import { BoardView } from "./components/BoardView";
 import { ExternalConflictBanner } from "./components/ConflictBanner";
 import { DeleteConfirmDialog } from "./components/DeleteConfirmDialog";
 import { EmptyWorkspace } from "./components/EmptyWorkspace";
@@ -223,7 +224,13 @@ export default function App() {
         return;
       }
 
-      if (key === "e" && isPrimaryMod && !event.shiftKey && openFile) {
+      if (
+        key === "e" &&
+        isPrimaryMod &&
+        !event.shiftKey &&
+        openFile &&
+        openFile.kind === "markdown"
+      ) {
         event.preventDefault();
         toggleEditorMode();
       }
@@ -392,21 +399,31 @@ export default function App() {
           )}
 
           {workspace.openFile ? (
-            <MarkdownEditor
-              filePath={workspace.openFile.path}
-              documentId={workspace.documentId}
-              content={workspace.openFile.content}
-              reloadVersion={workspace.reloadVersion}
-              mode={editorMode}
-              resolvedTheme={theme.resolvedTheme}
-              revealTarget={workspace.searchRevealTarget}
-              autoFocusTitle={workspace.autoFocusTitle}
-              renameDisabled={activeExternalConflict?.deletedOnDisk === true}
-              onChange={workspace.updateContent}
-              onSave={() => void workspace.saveFile()}
-              onRename={workspace.renameFile}
-              onOpenExternalLink={handleOpenExternalLink}
-            />
+            workspace.openFile.kind === "board" ? (
+              <BoardView
+                filePath={workspace.openFile.path}
+                documentId={workspace.documentId}
+                autoFocusTitle={workspace.autoFocusTitle}
+                renameDisabled={activeExternalConflict?.deletedOnDisk === true}
+                onRename={workspace.renameFile}
+              />
+            ) : (
+              <MarkdownEditor
+                filePath={workspace.openFile.path}
+                documentId={workspace.documentId}
+                content={workspace.openFile.content}
+                reloadVersion={workspace.reloadVersion}
+                mode={editorMode}
+                resolvedTheme={theme.resolvedTheme}
+                revealTarget={workspace.searchRevealTarget}
+                autoFocusTitle={workspace.autoFocusTitle}
+                renameDisabled={activeExternalConflict?.deletedOnDisk === true}
+                onChange={workspace.updateContent}
+                onSave={() => void workspace.saveFile()}
+                onRename={workspace.renameFile}
+                onOpenExternalLink={handleOpenExternalLink}
+              />
+            )
           ) : workspace.bootstrapping ? (
             <div className="flex min-h-0 grow bg-surface" />
           ) : !workspace.workspaceRoot ? (
@@ -420,7 +437,7 @@ export default function App() {
           ) : (
             <div className="flex min-h-0 grow flex-col items-center justify-center px-8 text-center">
               <p className="text-sm text-text-secondary">
-                Select a note from the sidebar to start writing.
+                Select a note or board from the sidebar to get started.
               </p>
             </div>
           )}

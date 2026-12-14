@@ -267,6 +267,7 @@ function computeIsDirty(buffer: InternalBuffer): boolean {
 function toSnapshot(buffer: InternalBuffer): OpenFileBuffer {
   return {
     path: buffer.path,
+    kind: sandbox.getFileKind(buffer.path) ?? "markdown",
     content: buffer.content,
     contentHash: buffer.contentHash,
     diskHash: buffer.diskHash,

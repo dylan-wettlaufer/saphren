@@ -42,6 +42,7 @@ describe("WorkspaceState", () => {
     const initialHash = hashContent("# Initial\n");
     expect(opened).toEqual({
       path: "notes.md",
+      kind: "markdown",
       content: "# Initial\n",
       contentHash: initialHash,
       diskHash: initialHash,
@@ -198,6 +199,7 @@ describe("WorkspaceState", () => {
     const reloaded = state.reloadActiveFile();
     expect(reloaded).toEqual({
       path: "notes.md",
+      kind: "markdown",
       content: "fresh external",
       contentHash: hashContent("fresh external"),
       diskHash: hashContent("fresh external"),
@@ -570,6 +572,8 @@ describe("WorkspaceState", () => {
     const created = state.createUntitledFile("Boards", { kind: "board", discardDirty: true });
     expect(created.path).toBe("Boards/Untitled.excalidraw");
     expect(created.buffer.path).toBe("Boards/Untitled.excalidraw");
+    expect(created.buffer.kind).toBe("board");
+    expect(state.activeFile?.kind).toBe("board");
     expect(created.buffer.isDirty).toBe(false);
     expect(created.buffer.hasExternalConflict).toBe(false);
     expect(created.buffer.contentHash).toBe(created.buffer.diskHash);
@@ -584,6 +588,11 @@ describe("WorkspaceState", () => {
       files: {},
     });
     expect(state.syncActiveFileWithDisk().status).toBe("unchanged");
+
+    const renamed = state.renameActiveFile("Architecture.excalidraw");
+    expect(renamed.newPath).toBe("Boards/Architecture.excalidraw");
+    expect(renamed.buffer.kind).toBe("board");
+    expect(state.openFile("Boards/Architecture.excalidraw").kind).toBe("board");
   });
 
   it("searchWorkspace returns per-line ranges, supports case sensitivity, live unsaved buffers, and truncation", () => {
@@ -718,6 +727,7 @@ describe("WorkspaceState direct agent writes and revert", () => {
     expect(fs.readFileSync(filePath, "utf8")).toBe("# Title\nRefined line\n");
     expect(applied.openFile).toEqual({
       path: "docs/notes.md",
+      kind: "markdown",
       content: "# Title\nRefined line\n",
       contentHash: applied.resultHash,
       diskHash: applied.resultHash,
