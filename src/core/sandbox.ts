@@ -237,6 +237,13 @@ export function isExcalidrawPath(filePath: string): boolean {
   return path.extname(filePath).toLowerCase() === ".excalidraw";
 }
 
+/** Ensures `filePath` has a `.excalidraw` extension, throwing `UnsupportedFileType` otherwise. */
+export function ensureExcalidrawPath(filePath: string, originalRel: string = filePath): void {
+  if (!isExcalidrawPath(filePath)) {
+    throw WorkspaceError.unsupportedFileType(originalRel);
+  }
+}
+
 /** Returns the workspace file kind (`"markdown"` or `"board"`) for `filePath`, or `null` if unsupported. */
 export function getFileKind(filePath: string): WorkspaceFileKind | null {
   return getWorkspaceFileKind(filePath);

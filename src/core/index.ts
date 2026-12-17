@@ -26,7 +26,7 @@ export {
   type WorkspaceWatcherEventMap,
   type WorkspaceWatcherOptions,
 } from "./watcher";
-export { Workspace } from "./workspace";
+export { EMPTY_EXCALIDRAW_TEMPLATE, Workspace } from "./workspace";
 export {
   isSameWorkspacePath,
   WELCOME_FILE_NAME,
