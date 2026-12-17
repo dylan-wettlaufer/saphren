@@ -378,6 +378,10 @@
   display: none;
 }
 
+.saphren-board .excalidraw .FixedSideContainer_side_top {
+  top: calc(44px + 0.5rem);
+}
+
 .saphren-board-dot-grid {
   background-image: radial-gradient(circle, var(--board-dot-color) 1px, transparent 1px);
   background-size: 24px 24px;

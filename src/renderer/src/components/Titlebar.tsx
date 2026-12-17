@@ -309,12 +309,22 @@ export function Titlebar({
 
   return (
     <header
-      className={`titlebar-drag relative flex h-[44px] shrink-0 items-center justify-between gap-3 bg-surface pr-[18px] select-none ${
+      className={`${
+        isBoard
+          ? "pointer-events-none absolute inset-x-0 top-0 z-10 bg-transparent"
+          : "titlebar-drag relative bg-surface"
+      } flex h-[44px] shrink-0 items-center justify-between gap-3 pr-[18px] select-none ${
         needsMacTrafficLightPadding ? "pl-[80px]" : "pl-[18px]"
       }`}
     >
       {/* Left: optional sidebar reopen button + borderless breadcrumbs */}
-      <div className="titlebar-no-drag flex min-w-0 items-center gap-2 overflow-hidden">
+      <div
+        className={`titlebar-no-drag flex min-w-0 items-center gap-2 overflow-hidden ${
+          isBoard
+            ? "pointer-events-auto -ml-2 rounded-lg bg-surface/75 px-2 py-1 backdrop-blur-md"
+            : ""
+        }`}
+      >
         {hasWorkspace && !sidebarOpen && (
           <Tooltip label="Expand sidebar">
             <button
@@ -394,9 +404,22 @@ export function Titlebar({
         </div>
       </div>
 
+      {isBoard && (
+        <div
+          aria-hidden="true"
+          className="titlebar-drag pointer-events-auto h-5 min-w-8 flex-1 self-start"
+        />
+      )}
+
       {/* Right: floating Search, History, and Overflow (...) actions */}
       {hasWorkspace && (
-        <div className="titlebar-no-drag flex shrink-0 items-center gap-1">
+        <div
+          className={`titlebar-no-drag flex shrink-0 items-center gap-1 ${
+            isBoard
+              ? "pointer-events-auto -mr-1.5 rounded-lg bg-surface/75 px-1.5 py-1 backdrop-blur-md"
+              : ""
+          }`}
+        >
           <Tooltip label="Search notes" shortcut={isMac ? "⌘K" : "Ctrl+K"}>
             <button
               type="button"
@@ -586,7 +609,7 @@ export function Titlebar({
       {boardRenameError && (
         <div
           role="alert"
-          className={`titlebar-no-drag absolute top-full z-30 mt-1 flex max-w-sm items-center gap-2 rounded-md border border-danger-border bg-surface-elevated px-2.5 py-1.5 text-xs/4 text-danger-text shadow-lg ${
+          className={`titlebar-no-drag pointer-events-auto absolute top-full z-30 mt-1 flex max-w-sm items-center gap-2 rounded-md border border-danger-border bg-surface-elevated px-2.5 py-1.5 text-xs/4 text-danger-text shadow-lg ${
             needsMacTrafficLightPadding ? "left-[80px]" : "left-[18px]"
           }`}
         >

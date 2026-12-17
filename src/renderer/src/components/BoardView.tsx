@@ -610,7 +610,7 @@ function BoardCanvas({
   const isDark = resolvedTheme === "dark";
 
   return (
-    <div className="saphren-board relative isolate min-h-0 flex-1 overflow-hidden bg-surface">
+    <div className="saphren-board relative min-h-0 flex-1 overflow-hidden bg-surface">
       <Excalidraw
         key={recoveryKey}
         excalidrawAPI={(api) => {
