@@ -160,3 +160,132 @@ export function MoreHorizontalSvg(props: IconProps) {
     </SvgIcon>
   );
 }
+
+export function BulletListSvg(props: IconProps) {
+  return (
+    <SvgIcon size={15} strokeWidth={1.7} {...props}>
+      <path d="M9 6h11" />
+      <path d="M9 12h11" />
+      <path d="M9 18h11" />
+      <circle cx="4.5" cy="6" r="1" fill="currentColor" stroke="none" />
+      <circle cx="4.5" cy="12" r="1" fill="currentColor" stroke="none" />
+      <circle cx="4.5" cy="18" r="1" fill="currentColor" stroke="none" />
+    </SvgIcon>
+  );
+}
+
+export function OrderedListSvg(props: IconProps) {
+  return (
+    <SvgIcon size={15} strokeWidth={1.7} {...props}>
+      <path d="M10 6h10" />
+      <path d="M10 12h10" />
+      <path d="M10 18h10" />
+      <path d="M4 5.5 5.5 4v5" />
+      <path d="M4 9h3" />
+      <path d="M4 15.5a1.5 1.5 0 0 1 3 0c0 1.2-3 2-3 3.5h3" />
+    </SvgIcon>
+  );
+}
+
+export function TodoListSvg(props: IconProps) {
+  return (
+    <SvgIcon size={15} strokeWidth={1.7} {...props}>
+      <rect x="4" y="4" width="16" height="16" rx="3" />
+      <path d="m8.5 12.2 2.3 2.3 4.7-5" />
+    </SvgIcon>
+  );
+}
+
+export function CodeBracesSvg(props: IconProps) {
+  return (
+    <SvgIcon size={15} strokeWidth={1.7} {...props}>
+      <path d="M8 5a2 2 0 0 0-2 2v3a2 2 0 0 1-2 2 2 2 0 0 1 2 2v3a2 2 0 0 0 2 2" />
+      <path d="M16 5a2 2 0 0 1 2 2v3a2 2 0 0 0 2 2 2 2 0 0 0-2 2v3a2 2 0 0 1-2 2" />
+    </SvgIcon>
+  );
+}
+
+export function BlockquoteSvg(props: IconProps) {
+  return (
+    <SvgIcon size={15} strokeWidth={1.7} {...props}>
+      <path d="M13 7h7" />
+      <path d="M13 12h7" />
+      <path d="M4 17h16" />
+      <path d="M4 11V8a1 1 0 0 1 1-1h2v4H4Z" />
+      <path d="M9 11V8a1 1 0 0 1 1-1h1v4H9Z" />
+    </SvgIcon>
+  );
+}
+
+export function HorizontalRuleSvg(props: IconProps) {
+  return (
+    <SvgIcon size={15} strokeWidth={1.8} {...props}>
+      <path d="M4 12h16" />
+    </SvgIcon>
+  );
+}
+
+export function IndentSvg(props: IconProps) {
+  return (
+    <SvgIcon size={15} strokeWidth={1.7} {...props}>
+      <path d="M11 6h9" />
+      <path d="M11 12h9" />
+      <path d="M11 18h9" />
+      <path d="m4 8 4 4-4 4" />
+    </SvgIcon>
+  );
+}
+
+export function OutdentSvg(props: IconProps) {
+  return (
+    <SvgIcon size={15} strokeWidth={1.7} {...props}>
+      <path d="M11 6h9" />
+      <path d="M11 12h9" />
+      <path d="M11 18h9" />
+      <path d="m8 8-4 4 4 4" />
+    </SvgIcon>
+  );
+}
+
+export function ScissorsSvg(props: IconProps) {
+  return (
+    <SvgIcon size={15} strokeWidth={1.7} {...props}>
+      <circle cx="6.5" cy="7.5" r="2.5" />
+      <circle cx="6.5" cy="16.5" r="2.5" />
+      <path d="M20 5 8.5 14.7" />
+      <path d="M14.5 14.3 20 19" />
+      <path d="M8.5 9.3 12 12" />
+    </SvgIcon>
+  );
+}
+
+export function CopySvg(props: IconProps) {
+  return (
+    <SvgIcon size={15} strokeWidth={1.7} {...props}>
+      <rect x="9" y="9" width="11" height="11" rx="2" />
+      <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
+    </SvgIcon>
+  );
+}
+
+export function TrashSvg(props: IconProps) {
+  return (
+    <SvgIcon size={15} strokeWidth={1.7} {...props}>
+      <path d="M4 7h16" />
+      <path d="M9 7V4.5A1.5 1.5 0 0 1 10.5 3h3A1.5 1.5 0 0 1 15 4.5V7" />
+      <path d="M6 7l1 12a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-12" />
+      <path d="M10 11v6" />
+      <path d="M14 11v6" />
+    </SvgIcon>
+  );
+}
+
+export function PlusSquareSvg(props: IconProps) {
+  return (
+    <SvgIcon size={15} strokeWidth={1.7} {...props}>
+      <rect x="4" y="4" width="16" height="16" rx="3" />
+      <path d="M12 8.5v7" />
+      <path d="M8.5 12h7" />
+    </SvgIcon>
+  );
+}
