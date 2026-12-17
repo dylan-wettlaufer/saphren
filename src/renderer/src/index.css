@@ -300,3 +300,77 @@
 .tooltip-enter {
   animation: tooltip-in 100ms ease-out;
 }
+
+/* Native Saphren theming and chrome cleanup for embedded Excalidraw boards and portaled dialogs */
+:root .excalidraw,
+:root .excalidraw.theme--dark {
+  background-color: var(--bg-editor);
+  --ui-font: var(--font-sans);
+
+  /* Accent */
+  --color-primary: var(--accent);
+  --color-primary-darker: var(--accent-hover);
+  --color-primary-darkest: var(--accent-hover);
+  --color-primary-hover: var(--accent-hover);
+  --color-primary-light: var(--accent-soft);
+  --color-primary-light-darker: var(--accent-soft);
+  --color-brand-hover: var(--accent-hover);
+  --color-brand-active: var(--accent-hover);
+  --color-selection: var(--accent);
+  --color-surface-primary-container: var(--accent-soft);
+  --color-on-primary-container: var(--accent-hover);
+  --color-icon-white: var(--accent-ink);
+  --focus-highlight-color: var(--accent);
+  --select-highlight-color: var(--accent);
+  --link-color: var(--accent);
+  --button-active-border: var(--accent);
+  --color-slider-track: var(--accent-soft);
+  --color-slider-thumb: var(--accent);
+
+  /* Surfaces & hairline borders */
+  --default-bg-color: var(--bg-editor);
+  --island-bg-color: var(--bg-elevated);
+  --popup-bg-color: var(--bg-elevated);
+  --popup-secondary-bg-color: var(--bg-sidebar);
+  --sidebar-bg-color: var(--bg-sidebar);
+  --input-bg-color: var(--bg-editor);
+  --input-hover-bg-color: var(--bg-hover);
+  --input-border-color: var(--border-control);
+  --input-label-color: var(--text-secondary);
+  --button-hover-bg: var(--bg-hover);
+  --button-active-bg: var(--bg-active);
+  --default-border-color: var(--border-subtle);
+  --dialog-border-color: var(--border-control);
+  --sidebar-border-color: var(--border-subtle);
+  --color-surface-lowest: var(--bg-editor);
+  --color-surface-low: var(--bg-sidebar);
+  --color-surface-mid: var(--bg-sidebar);
+  --color-surface-high: var(--bg-code);
+  --color-on-surface: var(--text-primary);
+  --text-primary-color: var(--text-primary);
+  --popup-text-color: var(--text-primary);
+  --icon-fill-color: var(--text-primary);
+  --keybinding-color: var(--text-muted);
+  --color-border-outline: var(--border-control-hover);
+  --color-border-outline-variant: var(--border-control);
+  --scrollbar-thumb: var(--border-control);
+  --scrollbar-thumb-hover: var(--border-control-hover);
+  --shadow-island: 0 0 0 1px var(--border-control), 0 4px 14px var(--bg-hover);
+}
+
+:root .excalidraw.theme--dark {
+  /* Calibrated invert so #ffffff canvas matches --bg-editor (#101012) without a visible seam. */
+  --theme-filter: invert(93.7%) hue-rotate(180deg);
+  --color-on-primary-container: var(--accent-ink);
+  --shadow-island: 0 0 0 1px var(--border-control), 0 6px 18px var(--bg-scrim);
+}
+
+.saphren-board .excalidraw {
+  height: 100%;
+  width: 100%;
+}
+
+.saphren-board .excalidraw .default-sidebar-trigger,
+.saphren-board .excalidraw .help-icon {
+  display: none;
+}
