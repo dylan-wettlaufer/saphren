@@ -6,6 +6,7 @@ import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/
 import { isInitializeRequest } from "@modelcontextprotocol/sdk/types.js";
 import { CORE_VERSION, getErrnoCode, type ProposalHistoryRecord } from "@core/index";
 import type { AgentEditAppliedEvent, ProposalActor } from "@shared/workspace-types";
+import type { BoardConverter } from "./board-converter";
 import {
   DEFAULT_BIND_HOST,
   DEFAULT_BIND_PORT,
@@ -45,6 +46,8 @@ export interface SaphrenMcpServerOptions {
   onEditApplied?: (event: AgentEditAppliedEvent, record: ProposalHistoryRecord) => void;
   /** Optional controller-provided mutation executor coordinating watcher, history, and IPC events. */
   mutationExecutor?: McpMutationExecutor;
+  /** Optional converter transforming Mermaid syntax or Excalidraw elements into `.excalidraw` JSON. */
+  boardConverter?: BoardConverter;
   /** Optional callback notified whenever the number of active MCP client sessions changes. */
   onClientsChanged?: (connectedClients: number) => void;
   /**
@@ -291,6 +294,7 @@ export class SaphrenMcpServer {
     record: ProposalHistoryRecord,
   ) => void;
   private readonly mutationExecutor?: McpMutationExecutor;
+  private readonly boardConverter?: BoardConverter;
   private readonly onClientsChanged?: (connectedClients: number) => void;
   private readonly configuredPort: number;
   private readonly token: string;
@@ -330,6 +334,7 @@ export class SaphrenMcpServer {
     this.trashItem = options.trashItem;
     this.onEditApplied = options.onEditApplied;
     this.mutationExecutor = options.mutationExecutor;
+    this.boardConverter = options.boardConverter;
     this.onClientsChanged = options.onClientsChanged;
     this.configuredPort = options.port ?? DEFAULT_BIND_PORT;
     this.token = options.token ?? generateMcpToken();
@@ -469,6 +474,7 @@ export class SaphrenMcpServer {
       trashItem: this.trashItem,
       onEditApplied: this.onEditApplied,
       mutationExecutor: this.mutationExecutor,
+      boardConverter: this.boardConverter,
       actor,
     });
     return mcpServer;

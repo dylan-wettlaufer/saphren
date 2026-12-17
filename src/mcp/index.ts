@@ -15,6 +15,11 @@ import {
   type McpAgentEnvironmentOptions,
 } from "./agent-installers";
 import {
+  BoardConversionError,
+  type BoardConversionResult,
+  type BoardConverter,
+} from "./board-converter";
+import {
   DEFAULT_BIND_ADDR,
   DEFAULT_BIND_HOST,
   DEFAULT_BIND_PORT,
@@ -31,6 +36,7 @@ import {
 import type { McpMutationExecutor } from "./tools";
 
 export {
+  BoardConversionError,
   DEFAULT_BIND_ADDR,
   DEFAULT_BIND_HOST,
   DEFAULT_BIND_PORT,
@@ -45,6 +51,8 @@ export {
   generateMcpToken,
   installMcpAgentConfig,
   isInstallableMcpAgentId,
+  type BoardConversionResult,
+  type BoardConverter,
   type InstallableMcpAgentId,
   type McpAgentEnvironmentOptions,
   type McpMutationExecutor,
