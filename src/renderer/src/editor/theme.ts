@@ -331,6 +331,72 @@ const livePreviewThemeSpec = {
     color: "var(--color-text-primary)",
     backgroundColor: "var(--color-surface-selected)",
   },
+
+  /* Active block selection highlight (when block action popover is open) */
+  ".cm-line.cm-selected-block": {
+    backgroundColor: "var(--color-accent-block-bg)",
+    marginLeft: "-6px",
+    marginRight: "-6px",
+    paddingLeft: "6px",
+    paddingRight: "6px",
+    transition: "background-color 120ms ease",
+  },
+  ".cm-line.cm-selected-block-first": {
+    borderTopLeftRadius: "6px",
+    borderTopRightRadius: "6px",
+  },
+  ".cm-line.cm-selected-block-last": {
+    borderBottomLeftRadius: "6px",
+    borderBottomRightRadius: "6px",
+  },
+  ".cm-line.cm-lp-blockquote.cm-selected-block": {
+    marginLeft: "0",
+    paddingLeft: "16px",
+  },
+  ".cm-line.cm-lp-blockquote-nested.cm-selected-block": {
+    marginLeft: "0",
+    paddingLeft: "28px",
+  },
+  ".cm-line.cm-lp-code-line.cm-selected-block": {
+    backgroundColor: "color-mix(in srgb, var(--color-code-bg) 82%, var(--color-accent) 18%)",
+    marginLeft: "0",
+    marginRight: "0",
+    paddingLeft: "18px",
+    paddingRight: "18px",
+  },
+
+  /* Heading fold placeholder */
+  ".cm-lp-fold-placeholder": {
+    display: "inline-flex",
+    alignItems: "center",
+    justifyContent: "center",
+    marginLeft: "6px",
+    padding: "0 6px",
+    height: "18px",
+    verticalAlign: "middle",
+    borderRadius: "9999px",
+    border: "1px solid var(--color-border-control)",
+    backgroundColor: "var(--color-surface-hover)",
+    color: "var(--color-text-muted)",
+    fontFamily: "var(--font-sans)",
+    fontSize: "12px",
+    fontWeight: "500",
+    lineHeight: "1",
+    cursor: "pointer",
+    transition: "background-color 150ms ease, color 150ms ease, border-color 150ms ease",
+  },
+  ".cm-lp-fold-placeholder:hover": {
+    backgroundColor: "var(--color-surface-selected)",
+    borderColor: "var(--color-border-control-hover)",
+    color: "var(--color-text-primary)",
+  },
+
+  /* Empty line placeholder */
+  ".cm-lp-empty-placeholder": {
+    color: "var(--color-text-muted)",
+    pointerEvents: "none",
+    userSelect: "none",
+  },
 };
 
 const sourceThemeLight = EditorView.theme(sourceThemeSpec, { dark: false });
