@@ -20,6 +20,7 @@ import {
   type WorkspaceSearchOptions,
 } from "@shared/ipc";
 import { AppController, type AutoSaveFlushResult } from "./app-controller";
+import { ElectronBoardConverter } from "./board-converter";
 import { parseSafeExternalUrl } from "./external-url";
 
 const WINDOW_BG_LIGHT = "#ffffff";
@@ -29,12 +30,16 @@ function getWindowBackgroundColor(): string {
   return nativeTheme.shouldUseDarkColors ? WINDOW_BG_DARK : WINDOW_BG_LIGHT;
 }
 
+function getAppWindows(): BrowserWindow[] {
+  return BrowserWindow.getAllWindows().filter(
+    (win) => !win.isDestroyed() && !(boardConverter?.isConverterWindow(win) ?? false),
+  );
+}
+
 function syncWindowBackgroundColors(): void {
   const color = getWindowBackgroundColor();
-  for (const win of BrowserWindow.getAllWindows()) {
-    if (!win.isDestroyed()) {
-      win.setBackgroundColor(color);
-    }
+  for (const win of getAppWindows()) {
+    win.setBackgroundColor(color);
   }
 }
 
@@ -42,15 +47,19 @@ function broadcastEvent<K extends IpcEventChannel>(
   channel: K,
   payload: IpcEventPayloadMap[K],
 ): void {
-  for (const win of BrowserWindow.getAllWindows()) {
-    if (!win.isDestroyed() && !win.webContents.isDestroyed()) {
+  for (const win of getAppWindows()) {
+    if (!win.webContents.isDestroyed()) {
       win.webContents.send(channel, payload);
     }
   }
 }
 
 async function pickFolder(): Promise<string | null> {
-  const owner = BrowserWindow.getFocusedWindow() ?? BrowserWindow.getAllWindows()[0];
+  const focused = BrowserWindow.getFocusedWindow();
+  const owner =
+    focused && !focused.isDestroyed() && !(boardConverter?.isConverterWindow(focused) ?? false)
+      ? focused
+      : getAppWindows()[0];
   const options: Electron.OpenDialogOptions = {
     properties: ["openDirectory", "createDirectory"],
   };
@@ -62,6 +71,7 @@ async function pickFolder(): Promise<string | null> {
 }
 
 let controller: AppController | null = null;
+let boardConverter: ElectronBoardConverter | null = null;
 
 function createAppController(): AppController {
   const userDataDir = app.getPath("userData");
@@ -75,6 +85,21 @@ function createAppController(): AppController {
   const proposalHistoryStore = new ProposalHistoryStore({
     historyDir: join(userDataDir, "proposal-history"),
   });
+  boardConverter = new ElectronBoardConverter({
+    preloadPath: join(__dirname, "../preload/index.js"),
+    loadConverterWindow: async (win) => {
+      const rendererUrl = process.env["ELECTRON_RENDERER_URL"];
+      if (!app.isPackaged && rendererUrl) {
+        const url = new URL(rendererUrl);
+        url.searchParams.set("mode", "board-converter");
+        await win.loadURL(url.toString());
+      } else {
+        await win.loadFile(join(__dirname, "../renderer/index.html"), {
+          query: { mode: "board-converter" },
+        });
+      }
+    },
+  });
 
   return new AppController({
     pickFolder,
@@ -85,6 +110,7 @@ function createAppController(): AppController {
     registry,
     mcpConfigStore,
     proposalHistoryStore,
+    boardConverter,
     emit: broadcastEvent,
     onWatcherError: (error) => {
       console.error("[saphren] workspace watcher error:", error);
@@ -318,11 +344,17 @@ function createWindow(): BrowserWindow {
     const flushResult = controller.flushAutoSave();
     if (
       process.platform !== "darwin" &&
-      BrowserWindow.getAllWindows().length <= 1 &&
+      getAppWindows().length <= 1 &&
       (flushResult.status === "conflict" || flushResult.status === "error")
     ) {
       event.preventDefault();
       promptQuitDespiteUnsavedChanges(flushResult, mainWindow);
+    }
+  });
+
+  mainWindow.on("closed", () => {
+    if (process.platform !== "darwin" && getAppWindows().length === 0) {
+      boardConverter?.dispose();
     }
   });
 
@@ -378,7 +410,7 @@ function promptQuitDespiteUnsavedChanges(
   const targetWindow =
     owner && !owner.isDestroyed()
       ? owner
-      : (BrowserWindow.getFocusedWindow() ?? BrowserWindow.getAllWindows()[0]);
+      : (BrowserWindow.getFocusedWindow() ?? getAppWindows()[0]);
   const prompt =
     targetWindow && !targetWindow.isDestroyed()
       ? dialog.showMessageBox(targetWindow, options)
@@ -418,7 +450,7 @@ void app.whenReady().then(() => {
   void controller.bootstrapMcp();
 
   app.on("activate", () => {
-    if (BrowserWindow.getAllWindows().length === 0) {
+    if (getAppWindows().length === 0) {
       createWindow();
     }
   });

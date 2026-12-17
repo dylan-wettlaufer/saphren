@@ -31,6 +31,7 @@ import {
   McpConfigStore,
   McpPortInUseError,
   SaphrenMcpServer,
+  type BoardConverter,
   type McpAgentEnvironmentOptions,
   type McpMutationExecutor,
   type SaphrenMcpServerOptions,
@@ -124,6 +125,8 @@ export interface AppControllerOptions {
   mcpConfigStore?: McpConfigStore;
   /** Optional persistent per-workspace accepted proposal history store (`userData/proposal-history/`). */
   proposalHistoryStore?: ProposalHistoryStore;
+  /** Optional converter transforming Mermaid syntax or Excalidraw elements into `.excalidraw` JSON. */
+  boardConverter?: BoardConverter;
   /** Pushes typed events to any attached renderer windows. */
   emit?: IpcEventEmitter;
   /** Optional `WorkspaceWatcher` configuration (e.g., shorter debounce in tests). */
@@ -169,6 +172,7 @@ export class AppController {
   private readonly registry?: WorkspaceRegistry;
   private readonly mcpConfigStore?: McpConfigStore;
   private readonly proposalHistoryStore?: ProposalHistoryStore;
+  private readonly boardConverter?: BoardConverter;
   private readonly emitFn?: IpcEventEmitter;
   private readonly watcherOptions?: WorkspaceWatcherOptions;
   private readonly mcpOptions?: Pick<
@@ -211,6 +215,7 @@ export class AppController {
     this.registry = options.registry;
     this.mcpConfigStore = options.mcpConfigStore;
     this.proposalHistoryStore = options.proposalHistoryStore;
+    this.boardConverter = options.boardConverter;
     this.emitFn = options.emit;
     this.watcherOptions = options.watcherOptions;
     this.mcpOptions = options.mcpOptions;
@@ -1845,6 +1850,7 @@ export class AppController {
     this.workspaceGeneration += 1;
 
     this.disposePromise = (async () => {
+      this.boardConverter?.dispose?.();
       await Promise.all([
         this.stopWatcher(),
         this.stopMcpInternal({ emitChange: false, persistEnabled: false }),
@@ -1900,6 +1906,7 @@ export class AppController {
     const server = this.createMcpServerFn({
       getWorkspaceState: () => this.getWorkspaceState(),
       mutationExecutor: this.createMcpMutationExecutor(),
+      boardConverter: this.boardConverter,
       onClientsChanged: () => {
         if (this.mcpServer === server && !this.disposed) {
           this.emit(IPC_CHANNELS.EVENT_MCP_STATUS_CHANGED, this.getMcpStatus());
