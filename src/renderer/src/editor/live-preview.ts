@@ -8,10 +8,12 @@ import {
   type ViewUpdate,
 } from "@codemirror/view";
 import type { SyntaxNode } from "@lezer/common";
+import { detectActiveEmptyLine } from "./block-insert";
 import {
   BulletWidget,
   CheckboxWidget,
   CodeBlockHeaderWidget,
+  EmptyLinePlaceholderWidget,
   HorizontalRuleWidget,
 } from "./widgets";
 
@@ -38,6 +40,10 @@ const inlineCodeMark = Decoration.mark({ class: "cm-lp-inline-code" });
 const orderedMark = Decoration.mark({ class: "cm-lp-ordered-mark" });
 const taskDoneMark = Decoration.mark({ class: "cm-lp-task-done" });
 const mutedSyntaxMark = Decoration.mark({ class: "cm-lp-syntax-muted" });
+const emptyLinePlaceholderDecoration = Decoration.widget({
+  widget: new EmptyLinePlaceholderWidget(),
+  side: 1,
+});
 
 function selectionIntersectsRange(state: EditorState, from: number, to: number): boolean {
   for (const range of state.selection.ranges) {
@@ -471,6 +477,13 @@ function buildLivePreviewDecorations(view: EditorView): DecorationSet {
         class: Array.from(classes).join(" "),
       }).range(lineFrom),
     );
+  }
+
+  if (view.hasFocus) {
+    const activeEmptyLine = detectActiveEmptyLine(state);
+    if (activeEmptyLine) {
+      decorations.push(emptyLinePlaceholderDecoration.range(activeEmptyLine.from));
+    }
   }
 
   return Decoration.set(decorations, true);

@@ -47,6 +47,7 @@
   --accent-hover: #0e70c4;
   --accent-ink: #ffffff;
   --accent-soft: rgba(19, 135, 229, 0.22);
+  --accent-block-bg: rgba(19, 135, 229, 0.09);
 
   /* Inline diff tokens */
   --diff-add: #15803d;
@@ -120,6 +121,7 @@
   --accent-hover: #2d98ee;
   --accent-ink: #ffffff;
   --accent-soft: rgba(19, 135, 229, 0.22);
+  --accent-block-bg: rgba(19, 135, 229, 0.14);
 
   /* Inline diff tokens */
   --diff-add: #4cc38a;
@@ -197,6 +199,7 @@
   --color-accent-hover: var(--accent-hover);
   --color-accent-ink: var(--accent-ink);
   --color-accent-selection: var(--accent-soft);
+  --color-accent-block-bg: var(--accent-block-bg);
 
   /* Inline diff tokens */
   --color-diff-add: var(--diff-add);
