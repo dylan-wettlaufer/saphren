@@ -403,9 +403,14 @@ export default function App() {
               <BoardView
                 filePath={workspace.openFile.path}
                 documentId={workspace.documentId}
+                content={workspace.openFile.content}
+                reloadVersion={workspace.reloadVersion}
+                resolvedTheme={theme.resolvedTheme}
                 autoFocusTitle={workspace.autoFocusTitle}
                 renameDisabled={activeExternalConflict?.deletedOnDisk === true}
+                onChange={workspace.updateContent}
                 onRename={workspace.renameFile}
+                onOpenExternalLink={handleOpenExternalLink}
               />
             ) : (
               <MarkdownEditor
