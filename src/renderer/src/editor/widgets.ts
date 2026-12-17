@@ -93,6 +93,24 @@ export class HorizontalRuleWidget extends WidgetType {
   }
 }
 
+export class EmptyLinePlaceholderWidget extends WidgetType {
+  override eq(): boolean {
+    return true;
+  }
+
+  override toDOM(): HTMLElement {
+    const span = document.createElement("span");
+    span.className = "cm-lp-empty-placeholder";
+    span.setAttribute("aria-hidden", "true");
+    span.textContent = "Type / to insert content";
+    return span;
+  }
+
+  override ignoreEvent(): boolean {
+    return false;
+  }
+}
+
 export class CodeBlockHeaderWidget extends WidgetType {
   constructor(
     private readonly language: string,
