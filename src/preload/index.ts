@@ -1,6 +1,7 @@
 import { contextBridge, ipcRenderer, type IpcRendererEvent } from "electron";
 import {
   IPC_CHANNELS,
+  type BoardConversionResponse,
   type BootstrapWorkspaceResult,
   type CloseActiveFileOptions,
   type CreateFileOptions,
@@ -185,6 +186,16 @@ const api: SaphrenApi = {
   theme: {
     setSource: (source: ThemeSource) =>
       ipcRenderer.invoke(IPC_CHANNELS.THEME_SET_SOURCE, source) as Promise<void>,
+  },
+
+  board: {
+    signalConverterReady: () => {
+      ipcRenderer.send(IPC_CHANNELS.BOARD_CONVERTER_READY);
+    },
+    onConvertRequest: (listener) => subscribe(IPC_CHANNELS.BOARD_CONVERT_REQUEST, listener),
+    sendConvertResponse: (response: BoardConversionResponse) => {
+      ipcRenderer.send(IPC_CHANNELS.BOARD_CONVERT_RESPONSE, response);
+    },
   },
 
   onTreeUpdated: (listener) => subscribe(IPC_CHANNELS.EVENT_TREE_UPDATED, listener),

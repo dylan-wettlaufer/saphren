@@ -358,3 +358,50 @@ export interface WorkspaceSearchResult {
   /** Count of distinct files represented in `matches`. */
   readonly totalFilesMatched: number;
 }
+
+type BoardUpdateMode = "replace" | "append";
+
+/** Mermaid layout options forwarded to `@excalidraw/mermaid-to-excalidraw`. */
+export interface BoardMermaidConfig {
+  readonly elbow?: boolean | { readonly flowchart?: boolean; readonly state?: boolean };
+  readonly fontSize?: number;
+}
+
+/** Structured error codes returned when converting Mermaid or Excalidraw input into a board file. */
+export type BoardConversionErrorCode =
+  | "InvalidMermaid"
+  | "InvalidElements"
+  | "InvalidBoard"
+  | "ConversionFailed";
+
+/** Input payload for converting Mermaid syntax or Excalidraw elements into `.excalidraw` v2 JSON. */
+export interface BoardConversionInput {
+  readonly mermaid?: string;
+  readonly mermaidConfig?: BoardMermaidConfig;
+  readonly elements?: readonly Record<string, unknown>[];
+  readonly appState?: Record<string, unknown>;
+  readonly files?: Record<string, unknown>;
+  readonly existingContent?: string;
+  readonly mode?: BoardUpdateMode;
+}
+
+/** Main → Renderer IPC request payload for headless Chromium board conversion. */
+export interface BoardConversionRequest extends BoardConversionInput {
+  readonly requestId: string;
+}
+
+/** Renderer → Main IPC response payload for headless Chromium board conversion. */
+export type BoardConversionResponse =
+  | {
+      readonly requestId: string;
+      readonly ok: true;
+      readonly content: string;
+      readonly elementCount: number;
+      readonly fileCount: number;
+    }
+  | {
+      readonly requestId: string;
+      readonly ok: false;
+      readonly code: BoardConversionErrorCode;
+      readonly error: string;
+    };

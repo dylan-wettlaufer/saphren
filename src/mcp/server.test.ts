@@ -10,13 +10,20 @@ import * as path from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { hashContent, WorkspaceState, type ProposalHistoryRecord } from "@core/index";
-import type { AgentEditAppliedEvent } from "@shared/workspace-types";
 import {
+  EMPTY_EXCALIDRAW_TEMPLATE,
+  hashContent,
+  WorkspaceState,
+  type ProposalHistoryRecord,
+} from "@core/index";
+import type { AgentEditAppliedEvent, BoardConversionInput } from "@shared/workspace-types";
+import {
+  BoardConversionError,
   DEFAULT_BIND_HOST,
   MCP_PATH,
   McpPortInUseError,
   SaphrenMcpServer,
+  type BoardConverter,
   type McpServerStatus,
 } from "./index";
 
@@ -441,6 +448,7 @@ describe("SaphrenMcpServer", () => {
 
       const { tools } = await conn.client.listTools();
       expect(tools.map((t) => t.name).sort()).toEqual([
+        "create_board",
         "create_file",
         "create_folder",
         "delete_file",
@@ -449,6 +457,7 @@ describe("SaphrenMcpServer", () => {
         "move_file",
         "read_file",
         "search_files",
+        "update_board",
       ]);
 
       const listRes = await conn.client.callTool({ name: "list_files", arguments: {} });
@@ -514,6 +523,26 @@ describe("SaphrenMcpServer", () => {
         },
       });
       expect(getToolErrorText(deleteRes)).toContain("NoWorkspaceOpen");
+
+      const createBoardRes = await conn.client.callTool({
+        name: "create_board",
+        arguments: {
+          path: "arch.excalidraw",
+          mermaid: "flowchart LR\n  A --> B",
+          reason: "Test without workspace",
+        },
+      });
+      expect(getToolErrorText(createBoardRes)).toContain("NoWorkspaceOpen");
+
+      const updateBoardRes = await conn.client.callTool({
+        name: "update_board",
+        arguments: {
+          path: "arch.excalidraw",
+          mermaid: "flowchart LR\n  A --> B",
+          reason: "Test without workspace",
+        },
+      });
+      expect(getToolErrorText(updateBoardRes)).toContain("NoWorkspaceOpen");
     });
 
     it("rejects path traversal, escaping symlinks, and non-.md paths with isError: true", async () => {
@@ -1217,6 +1246,382 @@ describe("SaphrenMcpServer", () => {
       );
       expect(hiddenDeleteErr).toContain("InvalidFileName");
       expect(hiddenDeleteErr).not.toContain(wsDir);
+    });
+
+    it("supports create_board and update_board with Mermaid, Excalidraw elements, replace/append, sandbox guards, and concurrency checks", async () => {
+      const parentDir = makeTempDir("saphren-mcp-board-parent-");
+      tempDirs.push(parentDir);
+      const outsideBoard = path.join(parentDir, "outside.excalidraw");
+      fs.writeFileSync(outsideBoard, EMPTY_EXCALIDRAW_TEMPLATE, "utf8");
+
+      const wsDir = path.join(parentDir, "workspace");
+      fs.mkdirSync(wsDir, { recursive: true });
+      writeFile(wsDir, "notes.md", "# Architecture Notes\n");
+      fs.symlinkSync(outsideBoard, path.join(wsDir, "escape.excalidraw"));
+
+      const wsDirB = createWorkspaceDir({ "other.md": "# Other\n" });
+
+      const stateA = WorkspaceState.open(wsDir);
+      const stateB = WorkspaceState.open(wsDirB);
+      let activeWorkspace: WorkspaceState | null = stateA;
+
+      const converterInputs: BoardConversionInput[] = [];
+      let nextConversionHook:
+        | ((input: BoardConversionInput) => Promise<void> | void)
+        | null = null;
+      const boardConverter: BoardConverter = {
+        async convertToBoardJson(input) {
+          converterInputs.push(input);
+          if (nextConversionHook) {
+            const hook = nextConversionHook;
+            nextConversionHook = null;
+            await hook(input);
+          }
+          if (input.mermaid?.includes("INVALID")) {
+            throw new BoardConversionError("InvalidMermaid", "Syntax error on line 1");
+          }
+          const elements = input.mermaid
+            ? [{ id: "m1", type: "rectangle", text: input.mermaid }]
+            : (input.elements ?? []);
+          const existingElements =
+            input.mode === "append" && input.existingContent
+              ? ((JSON.parse(input.existingContent) as { elements?: unknown[] }).elements ?? [])
+              : [];
+          const merged = [...existingElements, ...elements];
+          const content =
+            JSON.stringify(
+              {
+                type: "excalidraw",
+                version: 2,
+                source: "saphren",
+                elements: merged,
+                appState: { gridSize: null, ...(input.appState ?? {}) },
+                files: input.files ?? {},
+              },
+              null,
+              2,
+            ) + "\n";
+          return {
+            content,
+            elementCount: merged.length,
+            fileCount: Object.keys(input.files ?? {}).length,
+          };
+        },
+      };
+
+      const appliedEvents: AgentEditAppliedEvent[] = [];
+      const server = new SaphrenMcpServer({
+        getWorkspaceState: () => activeWorkspace,
+        boardConverter,
+        onEditApplied: (event) => {
+          appliedEvents.push(event);
+        },
+        port: 0,
+      });
+      servers.push(server);
+
+      const status = await server.start();
+      const conn = await connectClient(status, { name: "claude-code", version: "2.0.0" });
+      clients.push(conn);
+
+      // 1. Pre-flight sandbox, extension, and input validation fail BEFORE invoking converter.
+      const traversalErr = getToolErrorText(
+        await conn.client.callTool({
+          name: "create_board",
+          arguments: {
+            path: "../outside-new.excalidraw",
+            mermaid: "flowchart LR\n  A --> B",
+            reason: "Traversal attempt",
+          },
+        }),
+      );
+      expect(traversalErr).toContain("PathOutsideRoot");
+      expect(traversalErr).not.toContain(parentDir);
+
+      const nonBoardCreateErr = getToolErrorText(
+        await conn.client.callTool({
+          name: "create_board",
+          arguments: {
+            path: "wrong.md",
+            mermaid: "flowchart LR\n  A --> B",
+            reason: "Wrong extension",
+          },
+        }),
+      );
+      expect(nonBoardCreateErr).toContain("UnsupportedFileType");
+
+      const symlinkUpdateErr = getToolErrorText(
+        await conn.client.callTool({
+          name: "update_board",
+          arguments: {
+            path: "escape.excalidraw",
+            mermaid: "flowchart LR\n  A --> B",
+            reason: "Symlink escape",
+          },
+        }),
+      );
+      expect(symlinkUpdateErr).toContain("PathOutsideRoot");
+
+      const mdUpdateErr = getToolErrorText(
+        await conn.client.callTool({
+          name: "update_board",
+          arguments: {
+            path: "notes.md",
+            mermaid: "flowchart LR\n  A --> B",
+            reason: "Attempt to overwrite markdown note",
+          },
+        }),
+      );
+      expect(mdUpdateErr).toContain("UnsupportedFileType");
+
+      const bothInputsErr = getToolErrorText(
+        await conn.client.callTool({
+          name: "create_board",
+          arguments: {
+            path: "both.excalidraw",
+            mermaid: "flowchart LR\n  A --> B",
+            elements: [{ type: "rectangle", x: 0, y: 0 }],
+            reason: "Mutually exclusive",
+          },
+        }),
+      );
+      expect(bothInputsErr).toContain("InvalidInput");
+
+      const emptyUpdateErr = getToolErrorText(
+        await conn.client.callTool({
+          name: "update_board",
+          arguments: {
+            path: "notes.md",
+            reason: "Missing content",
+          },
+        }),
+      );
+      expect(emptyUpdateErr).toContain("InvalidInput");
+      expect(converterInputs).toHaveLength(0);
+
+      // 2. Empty create_board creates a valid empty board without calling the converter.
+      const emptyBoardRes = parseToolJson<{
+        historyEntryId: string;
+        path: string;
+        resultHash: string;
+        elementCount: number;
+        kind: string;
+        status: string;
+      }>(
+        await conn.client.callTool({
+          name: "create_board",
+          arguments: {
+            path: "boards/blank.excalidraw",
+            reason: "Create blank board",
+          },
+        }),
+      );
+      expect(emptyBoardRes).toMatchObject({
+        path: "boards/blank.excalidraw",
+        resultHash: hashContent(EMPTY_EXCALIDRAW_TEMPLATE),
+        elementCount: 0,
+        kind: "create_board",
+        status: "applied",
+      });
+      expect(converterInputs).toHaveLength(0);
+      expect(fs.readFileSync(path.join(wsDir, "boards/blank.excalidraw"), "utf8")).toBe(
+        EMPTY_EXCALIDRAW_TEMPLATE,
+      );
+
+      // 3. create_board with Mermaid creates nested folders, converts, and writes to disk.
+      const mermaidRes = parseToolJson<{
+        historyEntryId: string;
+        path: string;
+        resultHash: string;
+        elementCount: number;
+        kind: string;
+        status: string;
+      }>(
+        await conn.client.callTool({
+          name: "create_board",
+          arguments: {
+            path: "diagrams/system.excalidraw",
+            mermaid: "flowchart LR\n  A[Notes] --> B[Board]",
+            mermaidConfig: { elbow: true, fontSize: 18 },
+            reason: "Generate system architecture diagram",
+          },
+        }),
+      );
+      expect(mermaidRes).toMatchObject({
+        path: "diagrams/system.excalidraw",
+        elementCount: 1,
+        kind: "create_board",
+        status: "applied",
+      });
+      expect(converterInputs[0]).toMatchObject({
+        mermaid: "flowchart LR\n  A[Notes] --> B[Board]",
+        mermaidConfig: { elbow: true, fontSize: 18 },
+      });
+
+      // Duplicate create_board fails fast before conversion.
+      const beforeDupCount = converterInputs.length;
+      const dupErr = getToolErrorText(
+        await conn.client.callTool({
+          name: "create_board",
+          arguments: {
+            path: "diagrams/system.excalidraw",
+            mermaid: "flowchart LR\n  X --> Y",
+            reason: "Duplicate",
+          },
+        }),
+      );
+      expect(dupErr).toContain("AlreadyExists");
+      expect(converterInputs).toHaveLength(beforeDupCount);
+
+      // 4. Invalid Mermaid returns structured InvalidMermaid error without writing to disk.
+      const invalidMermaidErr = getToolErrorText(
+        await conn.client.callTool({
+          name: "create_board",
+          arguments: {
+            path: "diagrams/broken.excalidraw",
+            mermaid: "INVALID SYNTAX",
+            reason: "Broken syntax",
+          },
+        }),
+      );
+      expect(invalidMermaidErr).toContain("InvalidMermaid");
+      expect(fs.existsSync(path.join(wsDir, "diagrams/broken.excalidraw"))).toBe(false);
+
+      // 5. Open board in active buffer, read_file returns live hash, update_board appends & live-syncs.
+      const opened = stateA.openFile("diagrams/system.excalidraw");
+      const readBoardRes = parseToolJson<{ path: string; contentHash: string }>(
+        await conn.client.callTool({
+          name: "read_file",
+          arguments: { path: "diagrams/system.excalidraw" },
+        }),
+      );
+      expect(readBoardRes.contentHash).toBe(opened.contentHash);
+
+      const appendRes = parseToolJson<{
+        historyEntryId: string;
+        path: string;
+        baseHash: string;
+        resultHash: string;
+        elementCount: number;
+        status: string;
+      }>(
+        await conn.client.callTool({
+          name: "update_board",
+          arguments: {
+            path: "diagrams/system.excalidraw",
+            elements: [{ id: "e2", type: "ellipse", x: 100, y: 200 }],
+            mode: "append",
+            expectedBaseHash: readBoardRes.contentHash,
+            reason: "Append extra node",
+          },
+        }),
+      );
+      expect(appendRes).toMatchObject({
+        path: "diagrams/system.excalidraw",
+        baseHash: readBoardRes.contentHash,
+        elementCount: 2,
+        status: "applied",
+      });
+      expect(stateA.activeFile?.contentHash).toBe(appendRes.resultHash);
+      expect(stateA.activeFile?.isDirty).toBe(false);
+      expect(appliedEvents[appliedEvents.length - 1]?.openFile?.contentHash).toBe(
+        appendRes.resultHash,
+      );
+
+      // 6. Stale expectedBaseHash rejects before invoking converter.
+      const beforeStaleCount = converterInputs.length;
+      const staleUpdateErr = getToolErrorText(
+        await conn.client.callTool({
+          name: "update_board",
+          arguments: {
+            path: "diagrams/system.excalidraw",
+            elements: [],
+            expectedBaseHash: readBoardRes.contentHash,
+            reason: "Stale update",
+          },
+        }),
+      );
+      expect(staleUpdateErr).toContain("StaleBaseHash");
+      expect(converterInputs).toHaveLength(beforeStaleCount);
+
+      // 7. Concurrent canvas edit during async append conversion is caught by automatic baseHash guard.
+      nextConversionHook = () => {
+        stateA.updateBuffer(
+          "diagrams/system.excalidraw",
+          JSON.stringify({ type: "excalidraw", version: 2, elements: [{ id: "user-edit" }] }) +
+            "\n",
+        );
+      };
+      const concurrentAppendErr = getToolErrorText(
+        await conn.client.callTool({
+          name: "update_board",
+          arguments: {
+            path: "diagrams/system.excalidraw",
+            elements: [{ id: "e3", type: "rectangle" }],
+            mode: "append",
+            reason: "Append racing with user canvas drag",
+          },
+        }),
+      );
+      expect(concurrentAppendErr).toContain("StaleBaseHash");
+
+      // 8. Workspace switch during async conversion aborts without mutating the new workspace.
+      nextConversionHook = () => {
+        activeWorkspace = stateB;
+      };
+      const switchedErr = getToolErrorText(
+        await conn.client.callTool({
+          name: "create_board",
+          arguments: {
+            path: "diagrams/raced.excalidraw",
+            mermaid: "flowchart LR\n  A --> B",
+            reason: "Switch mid-flight",
+          },
+        }),
+      );
+      expect(switchedErr).toContain("WorkspaceChanged");
+      expect(fs.existsSync(path.join(wsDir, "diagrams/raced.excalidraw"))).toBe(false);
+      expect(fs.existsSync(path.join(wsDirB, "diagrams/raced.excalidraw"))).toBe(false);
+    });
+
+    it("returns ConversionUnavailable when create_board/update_board need conversion without a configured boardConverter", async () => {
+      const wsDir = createWorkspaceDir({
+        "existing.excalidraw": EMPTY_EXCALIDRAW_TEMPLATE,
+      });
+      const state = WorkspaceState.open(wsDir);
+      const server = new SaphrenMcpServer({
+        getWorkspaceState: () => state,
+        port: 0,
+      });
+      servers.push(server);
+
+      const status = await server.start();
+      const conn = await connectClient(status);
+      clients.push(conn);
+
+      const createErr = getToolErrorText(
+        await conn.client.callTool({
+          name: "create_board",
+          arguments: {
+            path: "arch.excalidraw",
+            mermaid: "flowchart LR\n  A --> B",
+            reason: "No converter configured",
+          },
+        }),
+      );
+      expect(createErr).toContain("ConversionUnavailable");
+
+      const updateErr = getToolErrorText(
+        await conn.client.callTool({
+          name: "update_board",
+          arguments: {
+            path: "existing.excalidraw",
+            elements: [{ type: "rectangle", x: 0, y: 0 }],
+            reason: "No converter configured",
+          },
+        }),
+      );
+      expect(updateErr).toContain("ConversionUnavailable");
     });
   });
 });

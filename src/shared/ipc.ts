@@ -1,5 +1,10 @@
 import type {
   AgentEditAppliedEvent,
+  BoardConversionErrorCode,
+  BoardConversionInput,
+  BoardConversionRequest,
+  BoardConversionResponse,
+  BoardMermaidConfig,
   CloseActiveFileOptions,
   ConflictedRevertHistoryResult,
   DeleteEntryKind,
@@ -34,6 +39,11 @@ export { getWorkspaceFileKind, stripWorkspaceFileExtension } from "./workspace-t
 
 export type {
   AgentEditAppliedEvent,
+  BoardConversionErrorCode,
+  BoardConversionInput,
+  BoardConversionRequest,
+  BoardConversionResponse,
+  BoardMermaidConfig,
   CloseActiveFileOptions,
   ConflictedRevertHistoryResult,
   DeleteEntryKind,
@@ -107,6 +117,10 @@ export const IPC_CHANNELS = {
 
   SHELL_OPEN_EXTERNAL: "shell:open-external",
   THEME_SET_SOURCE: "theme:set-source",
+
+  BOARD_CONVERTER_READY: "board:converter-ready",
+  BOARD_CONVERT_REQUEST: "board:convert-request",
+  BOARD_CONVERT_RESPONSE: "board:convert-response",
 
   EVENT_TREE_UPDATED: "workspace:tree-updated",
   EVENT_WORKSPACES_UPDATED: "workspace:list-updated",
@@ -322,6 +336,7 @@ export interface IpcEventPayloadMap {
   readonly [IPC_CHANNELS.EVENT_AGENT_EDIT_APPLIED]: AgentEditAppliedEvent;
   readonly [IPC_CHANNELS.EVENT_PROPOSAL_HISTORY_UPDATED]: readonly ProposalHistorySummary[];
   readonly [IPC_CHANNELS.EVENT_MCP_STATUS_CHANGED]: McpStatus;
+  readonly [IPC_CHANNELS.BOARD_CONVERT_REQUEST]: BoardConversionRequest;
 }
 
 /** Union of all push event channel names sent from main to renderer. */
@@ -396,6 +411,11 @@ export interface SaphrenApi {
   };
   theme: {
     setSource: (source: ThemeSource) => Promise<void>;
+  };
+  board: {
+    signalConverterReady: () => void;
+    onConvertRequest: (listener: (request: BoardConversionRequest) => void) => Unsubscribe;
+    sendConvertResponse: (response: BoardConversionResponse) => void;
   };
   onTreeUpdated: (listener: (event: TreeUpdatedEvent) => void) => Unsubscribe;
   onWorkspacesUpdated: (listener: (snapshot: WorkspaceRegistrySnapshot) => void) => Unsubscribe;

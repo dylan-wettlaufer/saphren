@@ -811,6 +811,36 @@ export class WorkspaceState {
   }
 
   /**
+   * Reads an existing `.excalidraw` board file (live buffer if open, else disk),
+   * enforcing workspace sandbox rules and verifying the target is a `.excalidraw` file.
+   */
+  readBoard(relPath: string): ReadFileResult {
+    const result = this.readFile(relPath);
+    sandbox.ensureExcalidrawPath(result.path, relPath);
+    return result;
+  }
+
+  /**
+   * Validates that `relPath` is a sandboxed, available `.excalidraw` creation target
+   * without writing to disk. Returns the normalized forward-slash path.
+   */
+  assertCanCreateBoard(relPath: string): string {
+    const normalized = sandbox.validateNewFilePath(relPath);
+    const inspection = this.workspace.inspectCreateTarget(normalized);
+    if (inspection.status === "ancestor_not_directory") {
+      throw WorkspaceError.notADirectory(normalized);
+    }
+    if (inspection.status === "exists_file" || inspection.status === "exists_directory") {
+      throw WorkspaceError.alreadyExists(normalized);
+    }
+    if (this.activeBuffer && this.matchesActive(normalized, inspection.resolvedPath)) {
+      throw WorkspaceError.alreadyExists(normalized);
+    }
+    sandbox.ensureExcalidrawPath(normalized, relPath);
+    return normalized;
+  }
+
+  /**
    * Performs a case-insensitive substring search across `.md` files, substituting
    * the live in-memory buffer for the currently open file.
    */

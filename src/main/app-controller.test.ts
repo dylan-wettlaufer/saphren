@@ -12,7 +12,7 @@ import {
   WELCOME_FILE_NAME,
   WorkspaceRegistry,
 } from "@core/index";
-import { DEFAULT_BIND_HOST, McpConfigStore } from "@mcp/index";
+import { DEFAULT_BIND_HOST, McpConfigStore, type BoardConverter } from "@mcp/index";
 import {
   IPC_CHANNELS,
   type AgentEditAppliedEvent,
@@ -136,6 +136,7 @@ describe("AppController", () => {
     registry?: WorkspaceRegistry;
     mcpConfigStore?: McpConfigStore;
     proposalHistoryStore?: ProposalHistoryStore;
+    boardConverter?: BoardConverter;
     onHistoryError?: (error: Error) => void;
     mcpOptions?: AppControllerOptions["mcpOptions"];
     agentEnvironment?: AppControllerOptions["agentEnvironment"];
@@ -150,6 +151,7 @@ describe("AppController", () => {
       registry: options?.registry,
       mcpConfigStore: options?.mcpConfigStore,
       proposalHistoryStore: options?.proposalHistoryStore,
+      boardConverter: options?.boardConverter,
       onHistoryError: options?.onHistoryError,
       agentEnvironment: options?.agentEnvironment,
       createWatcher: options?.createWatcher,
@@ -2266,5 +2268,144 @@ describe("AppController", () => {
         { path: "notes.md", kind: "markdown" },
       ],
     });
+  });
+
+  it("wires boardConverter through AppController for MCP create_board/update_board with live reload, history, revert, and dispose", async () => {
+    const base = createWorkspaceDir({});
+    const historyDir = path.join(base, "proposal-history");
+    const workspaceDir = createWorkspaceDir({ "notes.md": "# System Design\nA -> B\n" });
+
+    const disposeConverter = vi.fn();
+    const boardConverter: BoardConverter = {
+      async convertToBoardJson(input) {
+        const elems = input.mermaid
+          ? [{ id: "node-1", type: "rectangle", label: input.mermaid }]
+          : (input.elements ?? []);
+        return {
+          content:
+            JSON.stringify(
+              {
+                type: "excalidraw",
+                version: 2,
+                source: "saphren",
+                elements: elems,
+                appState: { gridSize: null },
+                files: {},
+              },
+              null,
+              2,
+            ) + "\n",
+          elementCount: elems.length,
+          fileCount: 0,
+        };
+      },
+      dispose: disposeConverter,
+    };
+
+    const trashedPaths: string[] = [];
+    const { controller, events } = createController({
+      proposalHistoryStore: new ProposalHistoryStore({ historyDir }),
+      boardConverter,
+      trashItem: async (targetPath) => {
+        trashedPaths.push(targetPath);
+        fs.rmSync(targetPath, { recursive: true, force: true });
+      },
+    });
+
+    await controller.openFolderPath(workspaceDir);
+    const mcpStatus = await controller.startMcp();
+    const conn = await connectMcpClient(mcpStatus, { name: "claude-code", version: "2.0.0" });
+    clients.push(conn);
+
+    // 1. MCP create_board writes board, pushes tree-updated + agent:edit-applied, and records history.
+    events.length = 0;
+    const createRes = parseToolJson<{
+      historyEntryId: string;
+      path: string;
+      elementCount: number;
+      kind: string;
+      status: string;
+    }>(
+      await conn.client.callTool({
+        name: "create_board",
+        arguments: {
+          path: "architecture.excalidraw",
+          mermaid: "flowchart LR\n  A --> B",
+          reason: "Visualize notes.md",
+        },
+      }),
+    );
+    expect(createRes).toMatchObject({
+      path: "architecture.excalidraw",
+      elementCount: 1,
+      kind: "create_board",
+      status: "applied",
+    });
+    expect(events.some((e) => e.channel === IPC_CHANNELS.EVENT_TREE_UPDATED)).toBe(true);
+    const createAppliedEvent = events.find(
+      (e) => e.channel === IPC_CHANNELS.EVENT_AGENT_EDIT_APPLIED,
+    )?.payload as AgentEditAppliedEvent | undefined;
+    expect(createAppliedEvent).toMatchObject({
+      entryId: createRes.historyEntryId,
+      path: "architecture.excalidraw",
+      operation: "create_file",
+      canRevert: true,
+    });
+
+    // 2. Open the board and call update_board -> live-syncs active buffer and records undoable edit.
+    const opened = controller.openFile("architecture.excalidraw");
+    expect(opened.kind).toBe("board");
+
+    events.length = 0;
+    const updateRes = parseToolJson<{
+      historyEntryId: string;
+      path: string;
+      elementCount: number;
+      status: string;
+    }>(
+      await conn.client.callTool({
+        name: "update_board",
+        arguments: {
+          path: "architecture.excalidraw",
+          elements: [
+            { id: "n1", type: "rectangle" },
+            { id: "n2", type: "ellipse" },
+          ],
+          expectedBaseHash: opened.contentHash,
+          reason: "Add second node",
+        },
+      }),
+    );
+    expect(updateRes).toMatchObject({
+      path: "architecture.excalidraw",
+      elementCount: 2,
+      status: "applied",
+    });
+    const updateAppliedEvent = events.find(
+      (e) => e.channel === IPC_CHANNELS.EVENT_AGENT_EDIT_APPLIED,
+    )?.payload as AgentEditAppliedEvent | undefined;
+    expect(updateAppliedEvent?.openFile?.path).toBe("architecture.excalidraw");
+    expect(updateAppliedEvent?.openFile?.kind).toBe("board");
+    expect(updateAppliedEvent?.openFile?.isDirty).toBe(false);
+
+    // 3. Revert update_board -> restores previous Mermaid board content in active buffer + disk.
+    const revertedUpdate = await controller.revertProposalHistory(updateRes.historyEntryId);
+    expect(revertedUpdate.status).toBe("reverted");
+    expect(controller.getWorkspaceState()?.activeFile?.contentHash).toBe(opened.contentHash);
+
+    // 4. Revert create_board -> trashes the board and closes the active buffer.
+    const revertedCreate = await controller.revertProposalHistory(createRes.historyEntryId);
+    expect(revertedCreate).toMatchObject({
+      status: "reverted",
+      kind: "create_file",
+      path: "architecture.excalidraw",
+      closedActiveFile: true,
+    });
+    expect(trashedPaths).toHaveLength(1);
+    expect(fs.existsSync(path.join(workspaceDir, "architecture.excalidraw"))).toBe(false);
+
+    // 5. Controller dispose also disposes the board converter.
+    await controller.dispose();
+    expect(disposeConverter).toHaveBeenCalledTimes(1);
   });
 });
