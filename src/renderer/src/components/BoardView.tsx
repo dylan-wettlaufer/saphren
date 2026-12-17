@@ -24,19 +24,18 @@ import { stripWorkspaceFileExtension } from "@shared/ipc";
 import { splitRelativePath } from "@shared/quick-switcher";
 import type { ResolvedTheme } from "../hooks/useTheme";
 import { BoardSvg } from "./Icons";
-import { InlineFileTitle, type RenameOutcome } from "./InlineFileTitle";
 
 const DRAG_SYNC_THROTTLE_MS = 250;
 
 const BOARD_UI_OPTIONS: UIOptions = {
   canvasActions: {
-    changeViewBackgroundColor: false,
+    changeViewBackgroundColor: true,
     clearCanvas: true,
     export: false,
     loadScene: false,
     saveToActiveFile: false,
     toggleTheme: false,
-    saveAsImage: true,
+    saveAsImage: false,
   },
 };
 
@@ -46,10 +45,7 @@ interface BoardViewProps {
   readonly content: string;
   readonly reloadVersion: number;
   readonly resolvedTheme: ResolvedTheme;
-  readonly autoFocusTitle?: boolean;
-  readonly renameDisabled?: boolean;
   readonly onChange: (content: string) => void;
-  readonly onRename: (newName: string) => Promise<RenameOutcome>;
   readonly onOpenExternalLink: (url: string) => void;
 }
 
@@ -194,6 +190,9 @@ function BoardCanvas({
   const lastSceneVersionRef = useRef<number>(initialParse.ok ? initialParse.sceneVersion : 0);
   const lastElementsHashRef = useRef<number>(initialParse.ok ? initialParse.elementsHash : 0);
   const lastFilesKeyRef = useRef<string>(initialParse.ok ? initialParse.filesKey : "");
+  const lastViewBackgroundColorRef = useRef<string>(
+    initialParse.ok ? initialParse.appState.viewBackgroundColor : "#ffffff",
+  );
   const hasHydratedRef = useRef(false);
   const pendingDragSceneRef = useRef<PendingDragScene | null>(null);
   const dragSyncTimerRef = useRef<number | null>(null);
@@ -263,6 +262,7 @@ function BoardCanvas({
       lastSceneVersionRef.current = parsed.sceneVersion;
       lastElementsHashRef.current = parsed.elementsHash;
       lastFilesKeyRef.current = parsed.filesKey;
+      lastViewBackgroundColorRef.current = parsed.appState.viewBackgroundColor;
       hasHydratedRef.current = false;
       setInitialScene(parsed);
       setRecoveryKey((k) => k + 1);
@@ -277,6 +277,7 @@ function BoardCanvas({
     lastSceneVersionRef.current = parsed.sceneVersion;
     lastElementsHashRef.current = parsed.elementsHash;
     lastFilesKeyRef.current = parsed.filesKey;
+    lastViewBackgroundColorRef.current = parsed.appState.viewBackgroundColor;
 
     api.updateScene({
       elements: parsed.elements,
@@ -289,6 +290,7 @@ function BoardCanvas({
     lastSceneVersionRef.current = getSceneVersion(syncedElements);
     lastElementsHashRef.current = hashElementsVersion(syncedElements);
     lastFilesKeyRef.current = getActiveFilesKey(syncedElements, api.getFiles());
+    lastViewBackgroundColorRef.current = api.getAppState().viewBackgroundColor;
   }, [reloadVersion, clearPendingDragSync]);
 
   const initialData = useMemo(() => {
@@ -308,6 +310,7 @@ function BoardCanvas({
       const sceneVersion = getSceneVersion(elements);
       const elementsHash = hashElementsVersion(elements);
       const filesKey = getActiveFilesKey(elements, files);
+      const viewBackgroundColor = appState.viewBackgroundColor;
 
       // Ignore Excalidraw's initial hydration callback so opening a board never dirties the buffer.
       if (!hasHydratedRef.current) {
@@ -315,6 +318,7 @@ function BoardCanvas({
         lastSceneVersionRef.current = sceneVersion;
         lastElementsHashRef.current = elementsHash;
         lastFilesKeyRef.current = filesKey;
+        lastViewBackgroundColorRef.current = viewBackgroundColor;
         return;
       }
 
@@ -329,7 +333,8 @@ function BoardCanvas({
       if (
         sceneVersion === lastSceneVersionRef.current &&
         elementsHash === lastElementsHashRef.current &&
-        filesKey === lastFilesKeyRef.current
+        filesKey === lastFilesKeyRef.current &&
+        viewBackgroundColor === lastViewBackgroundColorRef.current
       ) {
         if (!isInteracting && pendingDragSceneRef.current !== null) {
           flushPendingDragSync();
@@ -340,6 +345,7 @@ function BoardCanvas({
       lastSceneVersionRef.current = sceneVersion;
       lastElementsHashRef.current = elementsHash;
       lastFilesKeyRef.current = filesKey;
+      lastViewBackgroundColorRef.current = viewBackgroundColor;
 
       if (isInteracting) {
         pendingDragSceneRef.current = { elements, appState, files };
@@ -402,11 +408,10 @@ function BoardCanvas({
         onLinkOpen={handleLinkOpen}
       >
         <MainMenu>
-          <MainMenu.DefaultItems.SaveAsImage />
-          <MainMenu.DefaultItems.SearchMenu />
+          <MainMenu.DefaultItems.Help />
           <MainMenu.DefaultItems.ClearCanvas />
           <MainMenu.Separator />
-          <MainMenu.DefaultItems.Help />
+          <MainMenu.DefaultItems.ChangeCanvasBackground />
         </MainMenu>
       </Excalidraw>
     </div>
@@ -419,58 +424,22 @@ export function BoardView({
   content,
   reloadVersion,
   resolvedTheme,
-  autoFocusTitle = false,
-  renameDisabled = false,
   onChange,
-  onRename,
   onOpenExternalLink,
 }: BoardViewProps) {
-  const canvasHostRef = useRef<HTMLDivElement | null>(null);
   const boardName = stripWorkspaceFileExtension(splitRelativePath(filePath).fileName);
-
-  const focusCanvas = useCallback(() => {
-    const excalidrawRoot = canvasHostRef.current?.querySelector<HTMLElement>(".excalidraw");
-    if (excalidrawRoot) {
-      excalidrawRoot.focus();
-      return;
-    }
-    canvasHostRef.current?.focus();
-  }, []);
 
   return (
     <div className="flex min-h-0 flex-1 flex-col bg-surface">
-      <div className="shrink-0 border-b border-border-subtle px-6 py-3 sm:px-8">
-        <div className="flex items-center gap-2">
-          <span className="flex size-5 shrink-0 items-center justify-center text-text-muted">
-            <BoardSvg size={16} strokeWidth={1.6} />
-          </span>
-          <div className="min-w-0 grow">
-            <InlineFileTitle
-              key={filePath}
-              filePath={filePath}
-              fileKind="board"
-              documentId={documentId}
-              autoFocusTitle={autoFocusTitle}
-              disabled={renameDisabled}
-              disabledReason="File was deleted on disk. Save local edits first to recreate it."
-              onRename={onRename}
-              onFocusEditor={focusCanvas}
-            />
-          </div>
-        </div>
-      </div>
-
-      <div ref={canvasHostRef} tabIndex={-1} className="flex min-h-0 flex-1 flex-col focus:outline-none">
-        <BoardCanvas
-          key={documentId}
-          boardName={boardName}
-          content={content}
-          reloadVersion={reloadVersion}
-          resolvedTheme={resolvedTheme}
-          onChange={onChange}
-          onOpenExternalLink={onOpenExternalLink}
-        />
-      </div>
+      <BoardCanvas
+        key={documentId}
+        boardName={boardName}
+        content={content}
+        reloadVersion={reloadVersion}
+        resolvedTheme={resolvedTheme}
+        onChange={onChange}
+        onOpenExternalLink={onOpenExternalLink}
+      />
     </div>
   );
 }

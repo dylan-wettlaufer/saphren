@@ -312,9 +312,13 @@ export default function App() {
           workspaceRoot={workspace.workspaceRoot}
           workspaceName={workspace.activeWorkspaceName}
           openFile={workspace.openFile}
+          documentId={workspace.documentId}
+          autoFocusTitle={workspace.autoFocusTitle}
+          renameDisabled={activeExternalConflict?.deletedOnDisk === true}
           saveError={workspace.activeSaveError}
           sidebarOpen={sidebarOpen}
           editorMode={editorMode}
+          onRenameBoard={workspace.renameFile}
           onToggleSidebar={() => setSidebarOpen((prev) => !prev)}
           onOpenSearch={() => openSearchModal({ preserveQuery: false })}
           onOpenHistory={openHistoryModal}
@@ -406,10 +410,7 @@ export default function App() {
                 content={workspace.openFile.content}
                 reloadVersion={workspace.reloadVersion}
                 resolvedTheme={theme.resolvedTheme}
-                autoFocusTitle={workspace.autoFocusTitle}
-                renameDisabled={activeExternalConflict?.deletedOnDisk === true}
                 onChange={workspace.updateContent}
-                onRename={workspace.renameFile}
                 onOpenExternalLink={handleOpenExternalLink}
               />
             ) : (
