@@ -7,6 +7,11 @@
     <script>
       (function () {
         try {
+          // Resolve against document href so both dev HTTP and packaged file:// URLs work.
+          window.EXCALIDRAW_ASSET_PATH = new URL("./excalidraw-assets/", window.location.href).href;
+          window.EXCALIDRAW_EXPORT_SOURCE = "saphren";
+        } catch (_e) {}
+        try {
           var stored = localStorage.getItem("saphren:theme");
           var prefersDark =
             window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches;
