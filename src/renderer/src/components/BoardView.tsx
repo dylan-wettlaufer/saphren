@@ -269,6 +269,9 @@ function BoardCanvas({
       return;
     }
 
+    const prevVisibleCount = api.getSceneElements().length;
+    const nextVisibleElements = parsed.elements.filter((el) => !el.isDeleted);
+
     const fileEntries = Object.values(parsed.files);
     if (fileEntries.length > 0) {
       api.addFiles(fileEntries);
@@ -283,6 +286,10 @@ function BoardCanvas({
       appState: parsed.appState,
       captureUpdate: CaptureUpdateAction.NEVER,
     });
+
+    if (prevVisibleCount === 0 && nextVisibleElements.length > 0) {
+      api.scrollToContent(nextVisibleElements, { fitToContent: true });
+    }
 
     // Align baseline with Excalidraw's post-update scene so its follow-up onChange is a no-op.
     const syncedElements = api.getSceneElementsIncludingDeleted();
