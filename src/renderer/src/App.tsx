@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type CSSProperties } from "react";
 import { AgentEditToast } from "./components/AgentEditToast";
-import { BoardView } from "./components/BoardView";
+import { BoardView, type BoardActionsHandle, type BoardUiState } from "./components/BoardView";
 import { ExternalConflictBanner } from "./components/ConflictBanner";
 import { DeleteConfirmDialog } from "./components/DeleteConfirmDialog";
 import { EmptyWorkspace } from "./components/EmptyWorkspace";
@@ -44,6 +44,11 @@ export default function App() {
   const theme = useTheme();
   const workspace = useWorkspace();
   const appContainerRef = useRef<HTMLDivElement | null>(null);
+  const boardActionsRef = useRef<BoardActionsHandle | null>(null);
+  const [boardState, setBoardState] = useState<BoardUiState>({
+    gridModeEnabled: false,
+    hasElements: false,
+  });
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [searchModalOpen, setSearchModalOpen] = useState(false);
   const [searchModalSeed, setSearchModalSeed] = useState<SearchModalSeed>({
@@ -318,7 +323,12 @@ export default function App() {
           saveError={workspace.activeSaveError}
           sidebarOpen={sidebarOpen}
           editorMode={editorMode}
+          boardState={boardState}
           onRenameBoard={workspace.renameFile}
+          onExportBoardPng={() => void boardActionsRef.current?.exportPng()}
+          onExportBoardSvg={() => void boardActionsRef.current?.exportSvg()}
+          onZoomBoardToFit={() => boardActionsRef.current?.zoomToFit()}
+          onToggleBoardGrid={() => boardActionsRef.current?.toggleGrid()}
           onToggleSidebar={() => setSidebarOpen((prev) => !prev)}
           onOpenSearch={() => openSearchModal({ preserveQuery: false })}
           onOpenHistory={openHistoryModal}
@@ -410,8 +420,11 @@ export default function App() {
                 content={workspace.openFile.content}
                 reloadVersion={workspace.reloadVersion}
                 resolvedTheme={theme.resolvedTheme}
+                actionsRef={boardActionsRef}
+                onBoardStateChange={setBoardState}
                 onChange={workspace.updateContent}
                 onOpenExternalLink={handleOpenExternalLink}
+                onError={workspace.reportError}
               />
             ) : (
               <MarkdownEditor

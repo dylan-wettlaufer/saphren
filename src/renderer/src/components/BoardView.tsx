@@ -1,7 +1,9 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import {
   CaptureUpdateAction,
   Excalidraw,
+  exportToBlob,
+  exportToSvg,
   getSceneVersion,
   hashElementsVersion,
   MainMenu,
@@ -19,6 +21,7 @@ import type {
   BinaryFiles,
   ExcalidrawImperativeAPI,
   UIOptions,
+  Zoom,
 } from "@excalidraw/excalidraw/types";
 import { stripWorkspaceFileExtension } from "@shared/ipc";
 import { splitRelativePath } from "@shared/quick-switcher";
@@ -26,6 +29,20 @@ import type { ResolvedTheme } from "../hooks/useTheme";
 import { BoardSvg } from "./Icons";
 
 const DRAG_SYNC_THROTTLE_MS = 250;
+const BASE_DOT_SPACING = 24;
+const DEFAULT_GRID_SIZE = 20;
+
+export interface BoardActionsHandle {
+  readonly exportPng: () => Promise<void>;
+  readonly exportSvg: () => Promise<void>;
+  readonly zoomToFit: () => void;
+  readonly toggleGrid: () => void;
+}
+
+export interface BoardUiState {
+  readonly gridModeEnabled: boolean;
+  readonly hasElements: boolean;
+}
 
 const BOARD_UI_OPTIONS: UIOptions = {
   canvasActions: {
@@ -45,8 +62,11 @@ interface BoardViewProps {
   readonly content: string;
   readonly reloadVersion: number;
   readonly resolvedTheme: ResolvedTheme;
+  readonly actionsRef: RefObject<BoardActionsHandle | null>;
+  readonly onBoardStateChange: (state: BoardUiState) => void;
   readonly onChange: (content: string) => void;
   readonly onOpenExternalLink: (url: string) => void;
+  readonly onError: (err: unknown) => void;
 }
 
 interface ParsedBoardScene {
@@ -159,13 +179,50 @@ function serializeBoardScene(
   return `${serializeAsJSON(elements, appState, files, "local")}\n`;
 }
 
+function hasVisibleElements(elements: readonly ExcalidrawElement[]): boolean {
+  return elements.some((element) => !element.isDeleted);
+}
+
+function applyDotGridTransform(
+  el: HTMLDivElement | null,
+  scrollX: number,
+  scrollY: number,
+  zoomValue: number,
+): void {
+  if (!el) {
+    return;
+  }
+  let step = BASE_DOT_SPACING * zoomValue;
+  while (step < 12) {
+    step *= 2;
+  }
+  const offsetX = (((scrollX * zoomValue) % step) + step) % step;
+  const offsetY = (((scrollY * zoomValue) % step) + step) % step;
+  el.style.backgroundSize = `${step}px ${step}px`;
+  el.style.backgroundPosition = `${offsetX}px ${offsetY}px`;
+}
+
+function triggerBlobDownload(blob: Blob, fileName: string): void {
+  const url = URL.createObjectURL(blob);
+  const anchor = document.createElement("a");
+  anchor.href = url;
+  anchor.download = fileName;
+  document.body.appendChild(anchor);
+  anchor.click();
+  anchor.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
 interface BoardCanvasProps {
   readonly boardName: string;
   readonly content: string;
   readonly reloadVersion: number;
   readonly resolvedTheme: ResolvedTheme;
+  readonly actionsRef: RefObject<BoardActionsHandle | null>;
+  readonly onBoardStateChange: (state: BoardUiState) => void;
   readonly onChange: (content: string) => void;
   readonly onOpenExternalLink: (url: string) => void;
+  readonly onError: (err: unknown) => void;
 }
 
 function BoardCanvas({
@@ -173,8 +230,11 @@ function BoardCanvas({
   content,
   reloadVersion,
   resolvedTheme,
+  actionsRef,
+  onBoardStateChange,
   onChange,
   onOpenExternalLink,
+  onError,
 }: BoardCanvasProps) {
   const [initialParse] = useState<ParseBoardResult>(() => parseBoardContent(content));
   const [parseError, setParseError] = useState<string | null>(
@@ -184,8 +244,12 @@ function BoardCanvas({
     initialParse.ok ? initialParse : null,
   );
   const [recoveryKey, setRecoveryKey] = useState(0);
+  const [gridModeEnabled, setGridModeEnabled] = useState<boolean>(
+    initialParse.ok ? initialParse.appState.gridModeEnabled : false,
+  );
 
   const excalidrawAPIRef = useRef<ExcalidrawImperativeAPI | null>(null);
+  const dotGridRef = useRef<HTMLDivElement | null>(null);
   const loadedReloadVersionRef = useRef(reloadVersion);
   const lastSceneVersionRef = useRef<number>(initialParse.ok ? initialParse.sceneVersion : 0);
   const lastElementsHashRef = useRef<number>(initialParse.ok ? initialParse.elementsHash : 0);
@@ -193,18 +257,146 @@ function BoardCanvas({
   const lastViewBackgroundColorRef = useRef<string>(
     initialParse.ok ? initialParse.appState.viewBackgroundColor : "#ffffff",
   );
+  const lastGridModeEnabledRef = useRef<boolean>(
+    initialParse.ok ? initialParse.appState.gridModeEnabled : false,
+  );
+  const lastHasElementsRef = useRef<boolean>(
+    initialParse.ok ? hasVisibleElements(initialParse.elements) : false,
+  );
   const hasHydratedRef = useRef(false);
   const pendingDragSceneRef = useRef<PendingDragScene | null>(null);
   const dragSyncTimerRef = useRef<number | null>(null);
 
+  const boardNameRef = useRef(boardName);
+  boardNameRef.current = boardName;
+
+  const resolvedThemeRef = useRef(resolvedTheme);
+  resolvedThemeRef.current = resolvedTheme;
+
   const contentRef = useRef(content);
   contentRef.current = content;
+
+  const onBoardStateChangeRef = useRef(onBoardStateChange);
+  onBoardStateChangeRef.current = onBoardStateChange;
 
   const onChangeRef = useRef(onChange);
   onChangeRef.current = onChange;
 
   const onOpenExternalLinkRef = useRef(onOpenExternalLink);
   onOpenExternalLinkRef.current = onOpenExternalLink;
+
+  const onErrorRef = useRef(onError);
+  onErrorRef.current = onError;
+
+  const reportBoardUiState = useCallback((nextGridMode: boolean, nextHasElements: boolean) => {
+    setGridModeEnabled(nextGridMode);
+    onBoardStateChangeRef.current({
+      gridModeEnabled: nextGridMode,
+      hasElements: nextHasElements,
+    });
+  }, []);
+
+  useEffect(() => {
+    onBoardStateChangeRef.current({
+      gridModeEnabled: lastGridModeEnabledRef.current,
+      hasElements: lastHasElementsRef.current,
+    });
+  }, []);
+
+  useEffect(() => {
+    actionsRef.current = {
+      exportPng: async () => {
+        const api = excalidrawAPIRef.current;
+        if (!api) {
+          return;
+        }
+        const elements = api.getSceneElements();
+        if (elements.length === 0) {
+          return;
+        }
+        try {
+          const appState = api.getAppState();
+          const blob = await exportToBlob({
+            elements,
+            appState: {
+              ...appState,
+              exportBackground: true,
+              exportWithDarkMode: resolvedThemeRef.current === "dark",
+            },
+            files: api.getFiles(),
+            mimeType: "image/png",
+          });
+          triggerBlobDownload(blob, `${boardNameRef.current || "board"}.png`);
+        } catch (err) {
+          onErrorRef.current(err);
+        }
+      },
+      exportSvg: async () => {
+        const api = excalidrawAPIRef.current;
+        if (!api) {
+          return;
+        }
+        const elements = api.getSceneElements();
+        if (elements.length === 0) {
+          return;
+        }
+        try {
+          const appState = api.getAppState();
+          const svg = await exportToSvg({
+            elements,
+            appState: {
+              ...appState,
+              exportBackground: true,
+              exportWithDarkMode: resolvedThemeRef.current === "dark",
+            },
+            files: api.getFiles(),
+          });
+          const markup = new XMLSerializer().serializeToString(svg);
+          const blob = new Blob([markup], { type: "image/svg+xml;charset=utf-8" });
+          triggerBlobDownload(blob, `${boardNameRef.current || "board"}.svg`);
+        } catch (err) {
+          onErrorRef.current(err);
+        }
+      },
+      zoomToFit: () => {
+        const api = excalidrawAPIRef.current;
+        if (!api || api.getSceneElements().length === 0) {
+          return;
+        }
+        api.scrollToContent(undefined, { fitToContent: true, animate: true });
+      },
+      toggleGrid: () => {
+        const api = excalidrawAPIRef.current;
+        if (!api) {
+          return;
+        }
+        const appState = api.getAppState();
+        const nextGridEnabled = !appState.gridModeEnabled;
+        api.updateScene({
+          appState: {
+            gridModeEnabled: nextGridEnabled,
+            gridSize: appState.gridSize || DEFAULT_GRID_SIZE,
+            objectsSnapModeEnabled: false,
+          },
+        });
+      },
+    };
+    return () => {
+      actionsRef.current = null;
+    };
+  }, [actionsRef]);
+
+  useEffect(() => {
+    if (gridModeEnabled) {
+      return;
+    }
+    const api = excalidrawAPIRef.current;
+    if (!api) {
+      return;
+    }
+    const appState = api.getAppState();
+    applyDotGridTransform(dotGridRef.current, appState.scrollX, appState.scrollY, appState.zoom.value);
+  }, [gridModeEnabled]);
 
   const clearPendingDragSync = useCallback(() => {
     if (dragSyncTimerRef.current !== null) {
@@ -259,10 +451,14 @@ function BoardCanvas({
     setParseError(null);
     const api = excalidrawAPIRef.current;
     if (!api) {
+      const nextHasElements = hasVisibleElements(parsed.elements);
       lastSceneVersionRef.current = parsed.sceneVersion;
       lastElementsHashRef.current = parsed.elementsHash;
       lastFilesKeyRef.current = parsed.filesKey;
       lastViewBackgroundColorRef.current = parsed.appState.viewBackgroundColor;
+      lastGridModeEnabledRef.current = parsed.appState.gridModeEnabled;
+      lastHasElementsRef.current = nextHasElements;
+      reportBoardUiState(parsed.appState.gridModeEnabled, nextHasElements);
       hasHydratedRef.current = false;
       setInitialScene(parsed);
       setRecoveryKey((k) => k + 1);
@@ -278,6 +474,7 @@ function BoardCanvas({
     lastElementsHashRef.current = parsed.elementsHash;
     lastFilesKeyRef.current = parsed.filesKey;
     lastViewBackgroundColorRef.current = parsed.appState.viewBackgroundColor;
+    lastGridModeEnabledRef.current = parsed.appState.gridModeEnabled;
 
     api.updateScene({
       elements: parsed.elements,
@@ -287,11 +484,16 @@ function BoardCanvas({
 
     // Align baseline with Excalidraw's post-update scene so its follow-up onChange is a no-op.
     const syncedElements = api.getSceneElementsIncludingDeleted();
+    const syncedAppState = api.getAppState();
+    const syncedHasElements = hasVisibleElements(syncedElements);
     lastSceneVersionRef.current = getSceneVersion(syncedElements);
     lastElementsHashRef.current = hashElementsVersion(syncedElements);
     lastFilesKeyRef.current = getActiveFilesKey(syncedElements, api.getFiles());
-    lastViewBackgroundColorRef.current = api.getAppState().viewBackgroundColor;
-  }, [reloadVersion, clearPendingDragSync]);
+    lastViewBackgroundColorRef.current = syncedAppState.viewBackgroundColor;
+    lastGridModeEnabledRef.current = syncedAppState.gridModeEnabled;
+    lastHasElementsRef.current = syncedHasElements;
+    reportBoardUiState(syncedAppState.gridModeEnabled, syncedHasElements);
+  }, [reloadVersion, clearPendingDragSync, reportBoardUiState]);
 
   const initialData = useMemo(() => {
     if (!initialScene) {
@@ -311,6 +513,16 @@ function BoardCanvas({
       const elementsHash = hashElementsVersion(elements);
       const filesKey = getActiveFilesKey(elements, files);
       const viewBackgroundColor = appState.viewBackgroundColor;
+      const nextGridModeEnabled = appState.gridModeEnabled;
+      const nextHasElements = hasVisibleElements(elements);
+
+      if (
+        nextGridModeEnabled !== lastGridModeEnabledRef.current ||
+        nextHasElements !== lastHasElementsRef.current
+      ) {
+        lastHasElementsRef.current = nextHasElements;
+        reportBoardUiState(nextGridModeEnabled, nextHasElements);
+      }
 
       // Ignore Excalidraw's initial hydration callback so opening a board never dirties the buffer.
       if (!hasHydratedRef.current) {
@@ -319,6 +531,7 @@ function BoardCanvas({
         lastElementsHashRef.current = elementsHash;
         lastFilesKeyRef.current = filesKey;
         lastViewBackgroundColorRef.current = viewBackgroundColor;
+        lastGridModeEnabledRef.current = nextGridModeEnabled;
         return;
       }
 
@@ -334,7 +547,8 @@ function BoardCanvas({
         sceneVersion === lastSceneVersionRef.current &&
         elementsHash === lastElementsHashRef.current &&
         filesKey === lastFilesKeyRef.current &&
-        viewBackgroundColor === lastViewBackgroundColorRef.current
+        viewBackgroundColor === lastViewBackgroundColorRef.current &&
+        nextGridModeEnabled === lastGridModeEnabledRef.current
       ) {
         if (!isInteracting && pendingDragSceneRef.current !== null) {
           flushPendingDragSync();
@@ -346,6 +560,7 @@ function BoardCanvas({
       lastElementsHashRef.current = elementsHash;
       lastFilesKeyRef.current = filesKey;
       lastViewBackgroundColorRef.current = viewBackgroundColor;
+      lastGridModeEnabledRef.current = nextGridModeEnabled;
 
       if (isInteracting) {
         pendingDragSceneRef.current = { elements, appState, files };
@@ -358,8 +573,12 @@ function BoardCanvas({
       clearPendingDragSync();
       emitSerializedScene(elements, appState, files);
     },
-    [clearPendingDragSync, emitSerializedScene, flushPendingDragSync],
+    [clearPendingDragSync, emitSerializedScene, flushPendingDragSync, reportBoardUiState],
   );
+
+  const handleScrollChange = useCallback((scrollX: number, scrollY: number, zoom: Zoom) => {
+    applyDotGridTransform(dotGridRef.current, scrollX, scrollY, zoom.value);
+  }, []);
 
   const handleLinkOpen = useCallback(
     (
@@ -396,6 +615,13 @@ function BoardCanvas({
         key={recoveryKey}
         excalidrawAPI={(api) => {
           excalidrawAPIRef.current = api;
+          const appState = api.getAppState();
+          applyDotGridTransform(
+            dotGridRef.current,
+            appState.scrollX,
+            appState.scrollY,
+            appState.zoom.value,
+          );
         }}
         initialData={initialData}
         theme={isDark ? "dark" : "light"}
@@ -404,6 +630,7 @@ function BoardCanvas({
         autoFocus={false}
         UIOptions={BOARD_UI_OPTIONS}
         onChange={handleExcalidrawChange}
+        onScrollChange={handleScrollChange}
         onPointerUp={flushPendingDragSync}
         onLinkOpen={handleLinkOpen}
       >
@@ -414,6 +641,13 @@ function BoardCanvas({
           <MainMenu.DefaultItems.ChangeCanvasBackground />
         </MainMenu>
       </Excalidraw>
+      {!gridModeEnabled && (
+        <div
+          ref={dotGridRef}
+          aria-hidden="true"
+          className="saphren-board-dot-grid pointer-events-none absolute inset-0 z-[2]"
+        />
+      )}
     </div>
   );
 }
@@ -424,8 +658,11 @@ export function BoardView({
   content,
   reloadVersion,
   resolvedTheme,
+  actionsRef,
+  onBoardStateChange,
   onChange,
   onOpenExternalLink,
+  onError,
 }: BoardViewProps) {
   const boardName = stripWorkspaceFileExtension(splitRelativePath(filePath).fileName);
 
@@ -437,8 +674,11 @@ export function BoardView({
         content={content}
         reloadVersion={reloadVersion}
         resolvedTheme={resolvedTheme}
+        actionsRef={actionsRef}
+        onBoardStateChange={onBoardStateChange}
         onChange={onChange}
         onOpenExternalLink={onOpenExternalLink}
+        onError={onError}
       />
     </div>
   );

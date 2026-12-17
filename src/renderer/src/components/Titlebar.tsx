@@ -4,10 +4,25 @@ import { splitRelativePath } from "@shared/quick-switcher";
 import type { EditorMode } from "../types";
 import { formatWorkspaceRoot, isMacPlatform } from "../utils/file-tree";
 import { BoardSvg, HistoryClockSvg, MoreHorizontalSvg, SearchSvg, SidebarToggleSvg } from "./Icons";
+import type { BoardUiState } from "./BoardView";
 import type { RenameOutcome } from "./InlineFileTitle";
 import { Tooltip } from "./Tooltip";
 
 const BOARD_EXTENSION = ".excalidraw";
+
+function MenuCheckSvg() {
+  return (
+    <svg width="12" height="12" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+      <path
+        d="M3.5 8.5L6.5 11.5L12.5 4.5"
+        stroke="currentColor"
+        strokeWidth="1.8"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </svg>
+  );
+}
 
 function focusBoardCanvas(): void {
   const excalidrawRoot = document.querySelector<HTMLElement>(".saphren-board .excalidraw");
@@ -219,7 +234,12 @@ interface TitlebarProps {
   saveError: string | null;
   sidebarOpen: boolean;
   editorMode: EditorMode;
+  boardState: BoardUiState;
   onRenameBoard: (newName: string) => Promise<RenameOutcome>;
+  onExportBoardPng: () => void;
+  onExportBoardSvg: () => void;
+  onZoomBoardToFit: () => void;
+  onToggleBoardGrid: () => void;
   onToggleSidebar: () => void;
   onOpenSearch: () => void;
   onOpenHistory: () => void;
@@ -236,7 +256,12 @@ export function Titlebar({
   saveError,
   sidebarOpen,
   editorMode,
+  boardState,
   onRenameBoard,
+  onExportBoardPng,
+  onExportBoardSvg,
+  onZoomBoardToFit,
+  onToggleBoardGrid,
   onToggleSidebar,
   onOpenSearch,
   onOpenHistory,
@@ -418,7 +443,77 @@ export function Titlebar({
                 aria-label={isBoard ? "Board options" : "Editor options"}
                 className="absolute top-full right-0 z-30 mt-1.5 flex w-56 flex-col gap-0.5 rounded-lg border border-border-control bg-surface-elevated p-1 shadow-xl"
               >
-                {!isBoard && (
+                {isBoard ? (
+                  <>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      disabled={!boardState.hasElements}
+                      onClick={() => {
+                        setMenuOpen(false);
+                        onExportBoardPng();
+                      }}
+                      className="flex h-8 items-center gap-2 rounded-[6px] px-2 text-left text-[13px]/[18px] text-text-primary transition-colors duration-150 hover:bg-surface-hover disabled:cursor-not-allowed disabled:opacity-45"
+                    >
+                      <span className="size-3.5 shrink-0" aria-hidden="true" />
+                      <span className="grow">Export PNG</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      role="menuitem"
+                      disabled={!boardState.hasElements}
+                      onClick={() => {
+                        setMenuOpen(false);
+                        onExportBoardSvg();
+                      }}
+                      className="flex h-8 items-center gap-2 rounded-[6px] px-2 text-left text-[13px]/[18px] text-text-primary transition-colors duration-150 hover:bg-surface-hover disabled:cursor-not-allowed disabled:opacity-45"
+                    >
+                      <span className="size-3.5 shrink-0" aria-hidden="true" />
+                      <span className="grow">Export SVG</span>
+                    </button>
+
+                    <div className="mx-1.5 my-1 border-t border-border-subtle" />
+
+                    <button
+                      type="button"
+                      role="menuitem"
+                      disabled={!boardState.hasElements}
+                      onClick={() => {
+                        setMenuOpen(false);
+                        onZoomBoardToFit();
+                      }}
+                      className="flex h-8 items-center gap-2 rounded-[6px] px-2 text-left text-[13px]/[18px] text-text-primary transition-colors duration-150 hover:bg-surface-hover disabled:cursor-not-allowed disabled:opacity-45"
+                    >
+                      <span className="size-3.5 shrink-0" aria-hidden="true" />
+                      <span className="grow">Zoom to fit</span>
+                      <kbd className="font-mono text-[11px] text-text-muted">
+                        {isMac ? "⇧1" : "Shift+1"}
+                      </kbd>
+                    </button>
+
+                    <button
+                      type="button"
+                      role="menuitemcheckbox"
+                      aria-checked={boardState.gridModeEnabled}
+                      onClick={() => {
+                        setMenuOpen(false);
+                        onToggleBoardGrid();
+                      }}
+                      className="flex h-8 items-center gap-2 rounded-[6px] px-2 text-left text-[13px]/[18px] text-text-primary transition-colors duration-150 hover:bg-surface-hover"
+                    >
+                      <span className="flex size-3.5 shrink-0 items-center justify-center">
+                        {boardState.gridModeEnabled && <MenuCheckSvg />}
+                      </span>
+                      <span className="grow">Toggle grid</span>
+                      <kbd className="font-mono text-[11px] text-text-muted">
+                        {isMac ? "⌘'" : "Ctrl+'"}
+                      </kbd>
+                    </button>
+
+                    <div className="mx-1.5 my-1 border-t border-border-subtle" />
+                  </>
+                ) : (
                   <>
                     <button
                       type="button"
@@ -434,23 +529,7 @@ export function Titlebar({
                       className="flex h-8 items-center gap-2 rounded-[6px] px-2 text-left text-[13px]/[18px] text-text-primary transition-colors duration-150 hover:bg-surface-hover disabled:cursor-not-allowed disabled:opacity-45"
                     >
                       <span className="flex size-3.5 shrink-0 items-center justify-center">
-                        {editorMode === "live-preview" && (
-                          <svg
-                            width="12"
-                            height="12"
-                            viewBox="0 0 16 16"
-                            fill="none"
-                            aria-hidden="true"
-                          >
-                            <path
-                              d="M3.5 8.5L6.5 11.5L12.5 4.5"
-                              stroke="currentColor"
-                              strokeWidth="1.8"
-                              strokeLinecap="round"
-                              strokeLinejoin="round"
-                            />
-                          </svg>
-                        )}
+                        {editorMode === "live-preview" && <MenuCheckSvg />}
                       </span>
                       <span className="grow">Live Preview</span>
                       <kbd className="font-mono text-[11px] text-text-muted">
@@ -472,23 +551,7 @@ export function Titlebar({
                       className="flex h-8 items-center gap-2 rounded-[6px] px-2 text-left text-[13px]/[18px] text-text-primary transition-colors duration-150 hover:bg-surface-hover disabled:cursor-not-allowed disabled:opacity-45"
                     >
                       <span className="flex size-3.5 shrink-0 items-center justify-center">
-                        {editorMode === "source" && (
-                          <svg
-                            width="12"
-                            height="12"
-                            viewBox="0 0 16 16"
-                            fill="none"
-                            aria-hidden="true"
-                          >
-                            <path
-                              d="M3.5 8.5L6.5 11.5L12.5 4.5"
-                              stroke="currentColor"
-                              strokeWidth="1.8"
-                              strokeLinecap="round"
-                              strokeLinejoin="round"
-                            />
-                          </svg>
-                        )}
+                        {editorMode === "source" && <MenuCheckSvg />}
                       </span>
                       <span className="grow">Source mode</span>
                       <kbd className="font-mono text-[11px] text-text-muted">
