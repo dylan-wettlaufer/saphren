@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type CSSProperties } from "react";
 import { AgentEditToast } from "./components/AgentEditToast";
-import { BoardView } from "./components/BoardView";
+import { BoardView, type BoardActionsHandle, type BoardUiState } from "./components/BoardView";
 import { ExternalConflictBanner } from "./components/ConflictBanner";
 import { DeleteConfirmDialog } from "./components/DeleteConfirmDialog";
 import { EmptyWorkspace } from "./components/EmptyWorkspace";
@@ -44,6 +44,11 @@ export default function App() {
   const theme = useTheme();
   const workspace = useWorkspace();
   const appContainerRef = useRef<HTMLDivElement | null>(null);
+  const boardActionsRef = useRef<BoardActionsHandle | null>(null);
+  const [boardState, setBoardState] = useState<BoardUiState>({
+    gridModeEnabled: false,
+    hasElements: false,
+  });
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [searchModalOpen, setSearchModalOpen] = useState(false);
   const [searchModalSeed, setSearchModalSeed] = useState<SearchModalSeed>({
@@ -266,6 +271,14 @@ export default function App() {
       ? workspace.externalConflict ?? { path: openFile.path, deletedOnDisk: false }
       : null;
 
+  const isBoardOpen = workspace.openFile?.kind === "board";
+  const hasVisibleBanner = Boolean(
+    (workspace.mcpStatus.error && workspace.mcpStatus.error !== dismissedMcpError) ||
+      workspace.workspaceNotice ||
+      workspace.errorMessage ||
+      activeExternalConflict,
+  );
+
   return (
     <div
       ref={appContainerRef}
@@ -307,111 +320,132 @@ export default function App() {
         />
       )}
 
-      <div className="flex min-h-0 min-w-0 grow flex-col bg-surface">
+      <div className="relative isolate flex min-h-0 min-w-0 grow flex-col bg-surface">
         <Titlebar
           workspaceRoot={workspace.workspaceRoot}
           workspaceName={workspace.activeWorkspaceName}
           openFile={workspace.openFile}
+          documentId={workspace.documentId}
+          autoFocusTitle={workspace.autoFocusTitle}
+          renameDisabled={activeExternalConflict?.deletedOnDisk === true}
           saveError={workspace.activeSaveError}
           sidebarOpen={sidebarOpen}
           editorMode={editorMode}
+          boardState={boardState}
+          onRenameBoard={workspace.renameFile}
+          onExportBoardPng={() => void boardActionsRef.current?.exportPng()}
+          onExportBoardSvg={() => void boardActionsRef.current?.exportSvg()}
+          onZoomBoardToFit={() => boardActionsRef.current?.zoomToFit()}
+          onToggleBoardGrid={() => boardActionsRef.current?.toggleGrid()}
           onToggleSidebar={() => setSidebarOpen((prev) => !prev)}
           onOpenSearch={() => openSearchModal({ preserveQuery: false })}
           onOpenHistory={openHistoryModal}
           onToggleEditorMode={toggleEditorMode}
         />
 
-        <main className="flex min-h-0 min-w-0 grow flex-col bg-surface">
-          {workspace.mcpStatus.error && workspace.mcpStatus.error !== dismissedMcpError && (
+        <main className="relative flex min-h-0 min-w-0 grow flex-col bg-surface">
+          {hasVisibleBanner && (
             <div
-              role="status"
-              className="flex shrink-0 items-center justify-between gap-3 border-b border-border bg-conflict-bg px-4 py-2 text-xs/4 text-conflict-text sm:px-6"
+              className={
+                isBoardOpen
+                  ? "relative z-10 mt-[44px] flex shrink-0 flex-col bg-surface/95 backdrop-blur-md"
+                  : "flex shrink-0 flex-col"
+              }
             >
-              <span className="min-w-0">{workspace.mcpStatus.error.message}</span>
-              <div className="flex shrink-0 items-center gap-2">
-                <button
-                  type="button"
-                  disabled={workspace.mcpBusy}
-                  onClick={() => void workspace.retryMcp()}
-                  className="rounded-[5px] border border-conflict/40 px-2.5 py-0.5 text-xs font-medium text-conflict-title transition-colors duration-150 hover:bg-surface-hover disabled:opacity-50"
+              {workspace.mcpStatus.error && workspace.mcpStatus.error !== dismissedMcpError && (
+                <div
+                  role="status"
+                  className="flex shrink-0 items-center justify-between gap-3 border-b border-border bg-conflict-bg px-4 py-2 text-xs/4 text-conflict-text sm:px-6"
                 >
-                  {workspace.mcpBusy ? "Retrying…" : "Retry"}
-                </button>
-                <Tooltip label="Dismiss">
-                  <button
-                    type="button"
-                    onClick={() => setDismissedMcpError(workspace.mcpStatus.error)}
-                    aria-label="Dismiss MCP notice"
-                    className="rounded px-1.5 py-0.5 text-conflict-title transition-colors duration-150 hover:bg-surface-hover"
-                  >
-                    ×
-                  </button>
-                </Tooltip>
-              </div>
-            </div>
-          )}
+                  <span className="min-w-0">{workspace.mcpStatus.error.message}</span>
+                  <div className="flex shrink-0 items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={workspace.mcpBusy}
+                      onClick={() => void workspace.retryMcp()}
+                      className="rounded-[5px] border border-conflict/40 px-2.5 py-0.5 text-xs font-medium text-conflict-title transition-colors duration-150 hover:bg-surface-hover disabled:opacity-50"
+                    >
+                      {workspace.mcpBusy ? "Retrying…" : "Retry"}
+                    </button>
+                    <Tooltip label="Dismiss">
+                      <button
+                        type="button"
+                        onClick={() => setDismissedMcpError(workspace.mcpStatus.error)}
+                        aria-label="Dismiss MCP notice"
+                        className="rounded px-1.5 py-0.5 text-conflict-title transition-colors duration-150 hover:bg-surface-hover"
+                      >
+                        ×
+                      </button>
+                    </Tooltip>
+                  </div>
+                </div>
+              )}
 
-          {workspace.workspaceNotice && (
-            <div
-              role="status"
-              className="flex shrink-0 items-center justify-between gap-3 border-b border-border bg-conflict-bg px-4 py-2 text-xs/4 text-conflict-text sm:px-6"
-            >
-              <span>{workspace.workspaceNotice}</span>
-              <Tooltip label="Dismiss">
-                <button
-                  type="button"
-                  onClick={workspace.dismissWorkspaceNotice}
-                  aria-label="Dismiss notice"
-                  className="rounded px-1.5 py-0.5 text-conflict-title transition-colors duration-150 hover:bg-surface-hover"
+              {workspace.workspaceNotice && (
+                <div
+                  role="status"
+                  className="flex shrink-0 items-center justify-between gap-3 border-b border-border bg-conflict-bg px-4 py-2 text-xs/4 text-conflict-text sm:px-6"
                 >
-                  ×
-                </button>
-              </Tooltip>
-            </div>
-          )}
+                  <span>{workspace.workspaceNotice}</span>
+                  <Tooltip label="Dismiss">
+                    <button
+                      type="button"
+                      onClick={workspace.dismissWorkspaceNotice}
+                      aria-label="Dismiss notice"
+                      className="rounded px-1.5 py-0.5 text-conflict-title transition-colors duration-150 hover:bg-surface-hover"
+                    >
+                      ×
+                    </button>
+                  </Tooltip>
+                </div>
+              )}
 
-          {workspace.errorMessage && (
-            <div
-              role="alert"
-              className="flex shrink-0 items-center justify-between gap-3 border-b border-border bg-danger-bg px-4 py-2 text-xs/4 text-danger-text sm:px-6"
-            >
-              <span>{workspace.errorMessage}</span>
-              <Tooltip label="Dismiss">
-                <button
-                  type="button"
-                  onClick={workspace.clearError}
-                  aria-label="Dismiss error"
-                  className="rounded px-1.5 py-0.5 text-danger transition-colors duration-150 hover:bg-danger-bg-hover"
+              {workspace.errorMessage && (
+                <div
+                  role="alert"
+                  className="flex shrink-0 items-center justify-between gap-3 border-b border-border bg-danger-bg px-4 py-2 text-xs/4 text-danger-text sm:px-6"
                 >
-                  ×
-                </button>
-              </Tooltip>
-            </div>
-          )}
+                  <span>{workspace.errorMessage}</span>
+                  <Tooltip label="Dismiss">
+                    <button
+                      type="button"
+                      onClick={workspace.clearError}
+                      aria-label="Dismiss error"
+                      className="rounded px-1.5 py-0.5 text-danger transition-colors duration-150 hover:bg-danger-bg-hover"
+                    >
+                      ×
+                    </button>
+                  </Tooltip>
+                </div>
+              )}
 
-          {activeExternalConflict && (
-            <ExternalConflictBanner
-              conflict={activeExternalConflict}
-              onReloadFromDisk={() => void workspace.reloadFileFromDisk()}
-              onKeepLocal={() => void workspace.saveFile({ force: true })}
-              onCloseAndDiscard={() => void workspace.closeFile({ discardDirty: true })}
-            />
+              {activeExternalConflict && (
+                <ExternalConflictBanner
+                  conflict={activeExternalConflict}
+                  onReloadFromDisk={() => void workspace.reloadFileFromDisk()}
+                  onKeepLocal={() => void workspace.saveFile({ force: true })}
+                  onCloseAndDiscard={() => void workspace.closeFile({ discardDirty: true })}
+                />
+              )}
+            </div>
           )}
 
           {workspace.openFile ? (
-            workspace.openFile.kind === "board" ? (
-              <BoardView
-                filePath={workspace.openFile.path}
-                documentId={workspace.documentId}
-                content={workspace.openFile.content}
-                reloadVersion={workspace.reloadVersion}
-                resolvedTheme={theme.resolvedTheme}
-                autoFocusTitle={workspace.autoFocusTitle}
-                renameDisabled={activeExternalConflict?.deletedOnDisk === true}
-                onChange={workspace.updateContent}
-                onRename={workspace.renameFile}
-                onOpenExternalLink={handleOpenExternalLink}
-              />
+            isBoardOpen ? (
+              <div className="absolute inset-0 flex flex-col">
+                <BoardView
+                  filePath={workspace.openFile.path}
+                  documentId={workspace.documentId}
+                  content={workspace.openFile.content}
+                  reloadVersion={workspace.reloadVersion}
+                  resolvedTheme={theme.resolvedTheme}
+                  actionsRef={boardActionsRef}
+                  onBoardStateChange={setBoardState}
+                  onChange={workspace.updateContent}
+                  onOpenExternalLink={handleOpenExternalLink}
+                  onError={workspace.reportError}
+                />
+              </div>
             ) : (
               <MarkdownEditor
                 filePath={workspace.openFile.path}
