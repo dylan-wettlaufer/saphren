@@ -14,6 +14,7 @@ export {
   toProposalHistorySummary,
   type ProposalHistoryRecord,
 } from "./proposal-history-store";
+export { TrashStore, type StagedTrashEntry } from "./trash-store";
 export {
   computeMovedFolderRelativePath,
   computeMovedRelativePath,

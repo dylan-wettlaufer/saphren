@@ -29,12 +29,15 @@ import {
   type RenameFileAtPathResult,
   type RenameFileResult,
   type RenameFolderResult,
+  type RestoreTrashEntryOptions,
+  type RestoreTrashEntryResult,
   type RevertProposalHistoryOptions,
   type RevertProposalHistoryResult,
   type SaphrenApi,
   type SaveActiveFileOptions,
   type SaveActiveFileResult,
   type ThemeSource,
+  type TrashEntry,
   type TreeContextMenuAction,
   type Unsubscribe,
   type WorkspaceRegistrySnapshot,
@@ -153,6 +156,19 @@ const api: SaphrenApi = {
       ) as Promise<TreeContextMenuAction | null>,
   },
 
+  trash: {
+    list: () => ipcRenderer.invoke(IPC_CHANNELS.TRASH_LIST) as Promise<TrashEntry[]>,
+    restore: (id: string, options?: RestoreTrashEntryOptions) =>
+      ipcRenderer.invoke(
+        IPC_CHANNELS.TRASH_RESTORE,
+        id,
+        options,
+      ) as Promise<RestoreTrashEntryResult>,
+    deletePermanently: (id: string) =>
+      ipcRenderer.invoke(IPC_CHANNELS.TRASH_DELETE_PERMANENTLY, id) as Promise<TrashEntry[]>,
+    empty: () => ipcRenderer.invoke(IPC_CHANNELS.TRASH_EMPTY) as Promise<void>,
+  },
+
   history: {
     list: (options?: ListProposalHistoryOptions) =>
       ipcRenderer.invoke(IPC_CHANNELS.HISTORY_LIST, options) as Promise<ProposalHistorySummary[]>,
@@ -207,6 +223,8 @@ const api: SaphrenApi = {
   onAgentEditApplied: (listener) => subscribe(IPC_CHANNELS.EVENT_AGENT_EDIT_APPLIED, listener),
   onProposalHistoryUpdated: (listener) =>
     subscribe(IPC_CHANNELS.EVENT_PROPOSAL_HISTORY_UPDATED, (entries) => listener([...entries])),
+  onTrashUpdated: (listener) =>
+    subscribe(IPC_CHANNELS.EVENT_TRASH_UPDATED, (entries) => listener([...entries])),
   onMcpStatusChanged: (listener) => subscribe(IPC_CHANNELS.EVENT_MCP_STATUS_CHANGED, listener),
 };
 

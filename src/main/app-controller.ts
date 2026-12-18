@@ -6,6 +6,7 @@ import {
   isSameWorkspacePath,
   ProposalHistoryStore,
   toProposalHistorySummary,
+  TrashStore,
   WorkspaceError,
   WorkspaceRegistry,
   WorkspaceState,
@@ -17,6 +18,7 @@ import {
   type AppliedAgentMoveResult,
   type DeleteImpact,
   type ProposalHistoryRecord,
+  type StagedTrashEntry,
   type WorkspaceKind,
   type WorkspaceWatcherOptions,
 } from "@core/index";
@@ -66,10 +68,13 @@ import {
   type RenameFileAtPathResult,
   type RenameFileResult,
   type RenameFolderResult,
+  type RestoreTrashEntryOptions,
+  type RestoreTrashEntryResult,
   type RevertProposalHistoryOptions,
   type RevertProposalHistoryResult,
   type SaveActiveFileOptions,
   type SaveActiveFileResult,
+  type TrashEntry,
   type WorkspaceRegistrySnapshot,
   type WorkspaceSearchOptions,
   type WorkspaceSearchResult,
@@ -125,6 +130,8 @@ export interface AppControllerOptions {
   mcpConfigStore?: McpConfigStore;
   /** Optional persistent per-workspace accepted proposal history store (`userData/proposal-history/`). */
   proposalHistoryStore?: ProposalHistoryStore;
+  /** Optional persistent per-workspace trash store (`userData/trash/`). */
+  trashStore?: TrashStore;
   /** Optional converter transforming Mermaid syntax or Excalidraw elements into `.excalidraw` JSON. */
   boardConverter?: BoardConverter;
   /** Pushes typed events to any attached renderer windows. */
@@ -149,6 +156,8 @@ export interface AppControllerOptions {
   onWatcherError?: (error: Error) => void;
   /** Optional callback for non-fatal proposal history persistence errors. */
   onHistoryError?: (error: Error) => void;
+  /** Optional callback for non-fatal trash store persistence errors. */
+  onTrashError?: (error: Error) => void;
   /** Debounce delay in milliseconds before auto-saving dirty edits (defaults to 2000ms). */
   autoSaveDelayMs?: number;
 }
@@ -172,6 +181,7 @@ export class AppController {
   private readonly registry?: WorkspaceRegistry;
   private readonly mcpConfigStore?: McpConfigStore;
   private readonly proposalHistoryStore?: ProposalHistoryStore;
+  private readonly trashStore?: TrashStore;
   private readonly boardConverter?: BoardConverter;
   private readonly emitFn?: IpcEventEmitter;
   private readonly watcherOptions?: WorkspaceWatcherOptions;
@@ -187,6 +197,7 @@ export class AppController {
   private readonly agentEnvironment?: McpAgentEnvironmentOptions;
   private readonly onWatcherError?: (error: Error) => void;
   private readonly onHistoryError?: (error: Error) => void;
+  private readonly onTrashError?: (error: Error) => void;
   private readonly autoSaveDelayMs: number;
 
   private workspaceState: WorkspaceState | null = null;
@@ -215,6 +226,7 @@ export class AppController {
     this.registry = options.registry;
     this.mcpConfigStore = options.mcpConfigStore;
     this.proposalHistoryStore = options.proposalHistoryStore;
+    this.trashStore = options.trashStore;
     this.boardConverter = options.boardConverter;
     this.emitFn = options.emit;
     this.watcherOptions = options.watcherOptions;
@@ -225,6 +237,7 @@ export class AppController {
     this.agentEnvironment = options.agentEnvironment;
     this.onWatcherError = options.onWatcherError;
     this.onHistoryError = options.onHistoryError;
+    this.onTrashError = options.onTrashError;
     this.autoSaveDelayMs = Math.max(0, options.autoSaveDelayMs ?? DEFAULT_AUTO_SAVE_DELAY_MS);
   }
 
@@ -421,6 +434,7 @@ export class AppController {
     }
 
     this.deleteWorkspaceHistoryBestEffort(removal.removed.path);
+    this.deleteWorkspaceTrashBestEffort(removal.removed.path);
 
     let notice: string | null = null;
     if (removal.wasActive) {
@@ -442,10 +456,12 @@ export class AppController {
           notice = `Could not open workspace "${removal.nextValid.name}": ${detail}`;
           this.emit(IPC_CHANNELS.EVENT_TREE_UPDATED, { files: [], folders: [], fileNodes: [] });
           this.emit(IPC_CHANNELS.EVENT_PROPOSAL_HISTORY_UPDATED, []);
+          this.emit(IPC_CHANNELS.EVENT_TRASH_UPDATED, []);
         }
       } else {
         this.emit(IPC_CHANNELS.EVENT_TREE_UPDATED, { files: [], folders: [], fileNodes: [] });
         this.emit(IPC_CHANNELS.EVENT_PROPOSAL_HISTORY_UPDATED, []);
+        this.emit(IPC_CHANNELS.EVENT_TRASH_UPDATED, []);
       }
     }
 
@@ -604,6 +620,7 @@ export class AppController {
       await nextWatcher.stop().catch(() => {});
       this.emit(IPC_CHANNELS.EVENT_TREE_UPDATED, { files: [], folders: [], fileNodes: [] });
       this.emit(IPC_CHANNELS.EVENT_PROPOSAL_HISTORY_UPDATED, []);
+      this.emit(IPC_CHANNELS.EVENT_TRASH_UPDATED, []);
       throw err;
     }
 
@@ -635,6 +652,7 @@ export class AppController {
       IPC_CHANNELS.EVENT_PROPOSAL_HISTORY_UPDATED,
       this.listProposalHistoryBestEffort(nextState.root),
     );
+    this.emit(IPC_CHANNELS.EVENT_TRASH_UPDATED, this.listTrashBestEffort(nextState.root));
 
     return {
       ...(meta ? { id: meta.id, name: meta.name, kind: meta.kind } : {}),
@@ -1118,34 +1136,10 @@ export class AppController {
       };
     }
 
-    if (!this.trashItemFn) {
-      throw new Error("OS trash handler is not configured");
-    }
-
-    const generation = this.workspaceGeneration;
-    const watcher = this.watcher;
-    if (impact.affectsActiveFile) {
-      // Cancel any pending auto-save so it cannot recreate the file mid-trash.
-      this.clearAutoSaveTimer();
-    }
-    watcher?.suppressDelete(impact.path, kind);
-    try {
-      await this.trashItemFn(impact.targetPath);
-    } catch (err) {
-      watcher?.clearSuppressedDelete(impact.path, kind);
-      if (
-        impact.affectsActiveFile &&
-        !this.disposed &&
-        this.workspaceGeneration === generation &&
-        this.workspaceState === state
-      ) {
-        this.scheduleAutoSave();
-      }
-      throw err;
-    }
+    const { stale } = await this.trashImpactEntry(state, impact);
 
     // If workspace switched or controller was disposed mid-trash, avoid mutating stale state.
-    if (this.disposed || this.workspaceGeneration !== generation || this.workspaceState !== state) {
+    if (stale) {
       return {
         status: "deleted",
         deletedPath: impact.path,
@@ -1174,6 +1168,68 @@ export class AppController {
       folders: tree.folders,
       fileNodes: tree.fileNodes,
     };
+  }
+
+  /** Lists recently deleted items in Saphren's trash for the active workspace, newest first. */
+  listTrash(): TrashEntry[] {
+    if (!this.workspaceState || !this.trashStore) {
+      return [];
+    }
+    return this.trashStore.list(this.workspaceState.root);
+  }
+
+  /** Restores a trashed file or folder back into the active workspace and notifies the renderer. */
+  restoreTrashEntry(
+    id: string,
+    options?: RestoreTrashEntryOptions,
+  ): RestoreTrashEntryResult {
+    this.assertNotDisposed();
+    const state = this.requireWorkspace();
+    if (!this.trashStore) {
+      throw new Error("Trash store is not configured");
+    }
+
+    const outcome = this.trashStore.restore(state.workspace, id, options);
+    if (outcome.status === "conflict") {
+      return outcome;
+    }
+
+    const tree = state.listTree();
+    this.emit(IPC_CHANNELS.EVENT_TREE_UPDATED, tree);
+    this.emit(IPC_CHANNELS.EVENT_TRASH_UPDATED, outcome.items);
+
+    return {
+      status: "restored",
+      id: outcome.id,
+      originalPath: outcome.originalPath,
+      restoredPath: outcome.restoredPath,
+      kind: outcome.kind,
+      files: tree.files,
+      folders: tree.folders,
+      fileNodes: tree.fileNodes,
+      items: outcome.items,
+    };
+  }
+
+  /** Permanently deletes a single item from the active workspace's trash and notifies the renderer. */
+  deleteTrashEntryPermanently(id: string): TrashEntry[] {
+    this.assertNotDisposed();
+    if (!this.workspaceState || !this.trashStore) {
+      return [];
+    }
+    const items = this.trashStore.deletePermanently(this.workspaceState.root, id);
+    this.emit(IPC_CHANNELS.EVENT_TRASH_UPDATED, items);
+    return items;
+  }
+
+  /** Permanently deletes all trashed items for the active workspace and notifies the renderer. */
+  emptyTrash(): void {
+    this.assertNotDisposed();
+    if (!this.workspaceState || !this.trashStore) {
+      return;
+    }
+    this.trashStore.empty(this.workspaceState.root);
+    this.emit(IPC_CHANNELS.EVENT_TRASH_UPDATED, []);
   }
 
   private createMcpMutationExecutor(): McpMutationExecutor {
@@ -1602,6 +1658,7 @@ export class AppController {
 
     const generation = this.workspaceGeneration;
     const watcher = this.watcher;
+    const staged = this.stageTrashBestEffort(state.root, impact);
 
     if (impact.affectsActiveFile) {
       // Cancel any pending auto-save before trashing so it cannot recreate the file on disk.
@@ -1611,6 +1668,7 @@ export class AppController {
     try {
       await this.trashItemFn(impact.targetPath);
     } catch (err) {
+      this.discardStagedTrashBestEffort(staged);
       watcher?.clearSuppressedDelete(impact.path, impact.kind);
       if (
         impact.affectsActiveFile &&
@@ -1625,10 +1683,81 @@ export class AppController {
       throw err;
     }
 
-    return {
-      stale:
-        this.disposed || this.workspaceGeneration !== generation || this.workspaceState !== state,
-    };
+    const stale =
+      this.disposed || this.workspaceGeneration !== generation || this.workspaceState !== state;
+    this.commitStagedTrashBestEffort(staged, !stale);
+
+    return { stale };
+  }
+
+  private stageTrashBestEffort(
+    workspaceRoot: string,
+    impact: DeleteImpact,
+  ): StagedTrashEntry | null {
+    if (!this.trashStore) {
+      return null;
+    }
+    try {
+      return this.trashStore.stageEntry(workspaceRoot, {
+        originalPath: impact.path,
+        kind: impact.kind,
+        canonicalPath: impact.canonicalPath,
+      });
+    } catch (err) {
+      this.onTrashError?.(err instanceof Error ? err : new Error(String(err)));
+      return null;
+    }
+  }
+
+  private discardStagedTrashBestEffort(staged: StagedTrashEntry | null): void {
+    if (!this.trashStore || !staged) {
+      return;
+    }
+    try {
+      this.trashStore.discardStaged(staged);
+    } catch (err) {
+      this.onTrashError?.(err instanceof Error ? err : new Error(String(err)));
+    }
+  }
+
+  private commitStagedTrashBestEffort(
+    staged: StagedTrashEntry | null,
+    emitUpdate: boolean,
+  ): void {
+    if (!this.trashStore || !staged) {
+      return;
+    }
+    try {
+      const items = this.trashStore.commitStaged(staged);
+      if (emitUpdate) {
+        this.emit(IPC_CHANNELS.EVENT_TRASH_UPDATED, items);
+      }
+    } catch (err) {
+      this.onTrashError?.(err instanceof Error ? err : new Error(String(err)));
+    }
+  }
+
+  private listTrashBestEffort(workspaceRoot: string): TrashEntry[] {
+    if (!this.trashStore) {
+      return [];
+    }
+    try {
+      return this.trashStore.list(workspaceRoot);
+    } catch (err) {
+      this.onTrashError?.(err instanceof Error ? err : new Error(String(err)));
+      return [];
+    }
+  }
+
+  private deleteWorkspaceTrashBestEffort(workspaceRoot: string): void {
+    if (!this.trashStore) {
+      return;
+    }
+    try {
+      this.trashStore.deleteForWorkspace(workspaceRoot);
+    } catch (err) {
+      this.onTrashError?.(err instanceof Error ? err : new Error(String(err)));
+    }
   }
 
   private markProposalHistoryRevertedBestEffort(

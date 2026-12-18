@@ -9,6 +9,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   hashContent,
   ProposalHistoryStore,
+  TrashStore,
   WELCOME_FILE_NAME,
   WorkspaceRegistry,
 } from "@core/index";
@@ -22,6 +23,7 @@ import {
   type McpStatus,
   type OpenFileBuffer,
   type ProposalHistorySummary,
+  type TrashEntry,
   type TreeUpdatedEvent,
 } from "@shared/ipc";
 import { AppController, type AppControllerOptions, type ControllerWatcher } from "./app-controller";
@@ -136,8 +138,10 @@ describe("AppController", () => {
     registry?: WorkspaceRegistry;
     mcpConfigStore?: McpConfigStore;
     proposalHistoryStore?: ProposalHistoryStore;
+    trashStore?: TrashStore;
     boardConverter?: BoardConverter;
     onHistoryError?: (error: Error) => void;
+    onTrashError?: (error: Error) => void;
     mcpOptions?: AppControllerOptions["mcpOptions"];
     agentEnvironment?: AppControllerOptions["agentEnvironment"];
     createWatcher?: AppControllerOptions["createWatcher"];
@@ -151,8 +155,10 @@ describe("AppController", () => {
       registry: options?.registry,
       mcpConfigStore: options?.mcpConfigStore,
       proposalHistoryStore: options?.proposalHistoryStore,
+      trashStore: options?.trashStore,
       boardConverter: options?.boardConverter,
       onHistoryError: options?.onHistoryError,
+      onTrashError: options?.onTrashError,
       agentEnvironment: options?.agentEnvironment,
       createWatcher: options?.createWatcher,
       autoSaveDelayMs: options?.autoSaveDelayMs,
@@ -433,6 +439,10 @@ describe("AppController", () => {
       },
       {
         channel: IPC_CHANNELS.EVENT_PROPOSAL_HISTORY_UPDATED,
+        payload: [],
+      },
+      {
+        channel: IPC_CHANNELS.EVENT_TRASH_UPDATED,
         payload: [],
       },
     ]);
@@ -2407,5 +2417,145 @@ describe("AppController", () => {
     // 5. Controller dispose also disposes the board converter.
     await controller.dispose();
     expect(disposeConverter).toHaveBeenCalledTimes(1);
+  });
+
+  it("tracks deleted files and folders in TrashStore, restores with conflict handling, and rolls back on trash failure", async () => {
+    const workspaceDir = createWorkspaceDir({
+      "notes.md": "# Notes\n\nOriginal content\n",
+      "Docs/guide.md": "# Guide\n",
+      "keep.md": "keep me\n",
+    });
+    const trashDir = makeTempDir();
+    tempDirs.push(trashDir);
+    const trashStore = new TrashStore({ trashDir });
+
+    let shouldFailTrash = false;
+    const { controller, events } = createController({
+      trashStore,
+      trashItem: async (targetPath) => {
+        if (shouldFailTrash) {
+          throw new Error("Simulated OS trash failure");
+        }
+        fs.rmSync(targetPath, { recursive: true, force: true });
+      },
+    });
+
+    await controller.openWorkspace(workspaceDir);
+    expect(controller.listTrash()).toEqual([]);
+
+    // 1. Failed OS trash discards staged payload cleanly and leaves trash empty.
+    shouldFailTrash = true;
+    await expect(controller.deleteEntry("keep.md", "file")).rejects.toThrow(
+      "Simulated OS trash failure",
+    );
+    expect(controller.listTrash()).toEqual([]);
+    expect(fs.existsSync(path.join(workspaceDir, "keep.md"))).toBe(true);
+    shouldFailTrash = false;
+
+    // 2. Delete a file and a folder -> both appear newest-first and emit trash:updated.
+    events.length = 0;
+    const deletedNote = await controller.deleteEntry("notes.md", "file");
+    expect(deletedNote.status).toBe("deleted");
+
+    const deletedFolder = await controller.deleteEntry("Docs", "folder");
+    expect(deletedFolder.status).toBe("deleted");
+
+    const trashItems = controller.listTrash();
+    expect(trashItems.map((item) => item.originalPath)).toEqual(["Docs", "notes.md"]);
+    expect(trashItems[0]).toMatchObject({
+      kind: "folder",
+      folderSummary: { fileCount: 1, folderCount: 0 },
+    });
+    expect(trashItems[1]).toMatchObject({
+      kind: "file",
+      fileKind: "markdown",
+    });
+
+    const trashEvents = events
+      .filter((e) => e.channel === IPC_CHANNELS.EVENT_TRASH_UPDATED)
+      .map((e) => e.payload as TrashEntry[]);
+    expect(trashEvents.length).toBeGreaterThanOrEqual(2);
+    expect(trashEvents[trashEvents.length - 1]?.map((item) => item.originalPath)).toEqual([
+      "Docs",
+      "notes.md",
+    ]);
+
+    // 3. Restore deleted folder -> recreates folder + nested file, emits tree + trash updates.
+    events.length = 0;
+    const restoredFolder = controller.restoreTrashEntry(trashItems[0]!.id);
+    expect(restoredFolder.status).toBe("restored");
+    if (restoredFolder.status === "restored") {
+      expect(restoredFolder.restoredPath).toBe("Docs");
+      expect(restoredFolder.files).toContain("Docs/guide.md");
+      expect(restoredFolder.items.map((item) => item.originalPath)).toEqual(["notes.md"]);
+    }
+    expect(fs.readFileSync(path.join(workspaceDir, "Docs/guide.md"), "utf8")).toBe("# Guide\n");
+    expect(events.some((e) => e.channel === IPC_CHANNELS.EVENT_TREE_UPDATED)).toBe(true);
+    expect(events.some((e) => e.channel === IPC_CHANNELS.EVENT_TRASH_UPDATED)).toBe(true);
+
+    // 4. Create a new file at notes.md -> restore reports conflict, then rename strategy restores copy.
+    writeFile(workspaceDir, "notes.md", "# Brand new notes\n");
+    const conflict = controller.restoreTrashEntry(trashItems[1]!.id);
+    expect(conflict).toMatchObject({
+      status: "conflict",
+      reason: "already_exists",
+      suggestedPath: "notes (restored).md",
+    });
+
+    const renamed = controller.restoreTrashEntry(trashItems[1]!.id, { onConflict: "rename" });
+    expect(renamed.status).toBe("restored");
+    if (renamed.status === "restored") {
+      expect(renamed.restoredPath).toBe("notes (restored).md");
+      expect(renamed.items).toEqual([]);
+    }
+    expect(fs.readFileSync(path.join(workspaceDir, "notes.md"), "utf8")).toBe("# Brand new notes\n");
+    expect(fs.readFileSync(path.join(workspaceDir, "notes (restored).md"), "utf8")).toBe(
+      "# Notes\n\nOriginal content\n",
+    );
+    expect(controller.listTrash()).toEqual([]);
+
+    // 5. Delete permanently and empty trash work cleanly and emit trash:updated.
+    await controller.deleteEntry("keep.md", "file");
+    await controller.deleteEntry("notes (restored).md", "file");
+    const twoItems = controller.listTrash();
+    expect(twoItems).toHaveLength(2);
+
+    const afterSingleDelete = controller.deleteTrashEntryPermanently(twoItems[0]!.id);
+    expect(afterSingleDelete).toHaveLength(1);
+    expect(afterSingleDelete[0]?.originalPath).toBe("keep.md");
+
+    controller.emptyTrash();
+    expect(controller.listTrash()).toEqual([]);
+  });
+
+  it("cleans up workspace trash when removing a workspace from the registry", async () => {
+    const configDir = makeTempDir();
+    const defaultWorkspacesDir = makeTempDir();
+    const trashDir = makeTempDir();
+    tempDirs.push(configDir, defaultWorkspacesDir, trashDir);
+
+    const registry = new WorkspaceRegistry({
+      registryFilePath: path.join(configDir, "workspaces.json"),
+      defaultWorkspacesDir,
+    });
+    const trashStore = new TrashStore({ trashDir });
+
+    const { controller } = createController({
+      registry,
+      trashStore,
+      trashItem: async (targetPath) => {
+        fs.rmSync(targetPath, { recursive: true, force: true });
+      },
+    });
+
+    const ws = await controller.createWorkspace({ name: "TrashCleanup" });
+    writeFile(ws.root, "temp.md", "bye\n");
+    await controller.deleteEntry("temp.md", "file");
+    expect(controller.listTrash()).toHaveLength(1);
+    expect(fs.existsSync(trashStore.getWorkspaceTrashDir(ws.root))).toBe(true);
+
+    await controller.removeWorkspace(ws.id!);
+    expect(fs.existsSync(trashStore.getWorkspaceTrashDir(ws.root))).toBe(false);
+    expect(controller.listTrash()).toEqual([]);
   });
 });

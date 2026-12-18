@@ -81,7 +81,9 @@ export function DeleteConfirmDialog({
           </p>
 
           {isClean ? (
-            <p className="text-text-secondary">It will be moved to your system trash.</p>
+            <p className="text-text-secondary">
+              It will be moved to trash and can be restored from Settings.
+            </p>
           ) : (
             <div className="flex flex-col gap-2">
               {impact.hasUnsavedChanges && (

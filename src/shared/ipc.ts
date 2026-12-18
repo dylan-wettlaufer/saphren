@@ -20,10 +20,13 @@ import type {
   ProposalHistoryKind,
   ProposalHistorySummary,
   ProposalSource,
+  RestoreTrashEntryOptions,
+  RestoreTrashEntryResult,
   RevertProposalHistoryOptions,
   RevertProposalHistoryResult,
   SaveActiveFileOptions,
   SaveActiveFileResult,
+  TrashEntry,
   WorkspaceFileKind,
   WorkspaceFileNode,
   WorkspaceKind,
@@ -59,18 +62,21 @@ export type {
   ProposalHistoryKind,
   ProposalHistorySummary,
   ProposalSource,
+  RestoreTrashEntryOptions,
+  RestoreTrashEntryResult,
   RevertProposalHistoryOptions,
   RevertProposalHistoryResult,
   SaveActiveFileOptions,
   SaveActiveFileResult,
+  TrashEntry,
   WorkspaceFileKind,
   WorkspaceFileNode,
-  WorkspaceListItem,
-  WorkspaceRegistrySnapshot,
   WorkspaceSearchMatch,
   WorkspaceSearchMatchRange,
   WorkspaceSearchOptions,
   WorkspaceSearchResult,
+  WorkspaceListItem,
+  WorkspaceRegistrySnapshot,
 };
 
 /** Typed IPC channel names shared across main, preload, and renderer. */
@@ -103,6 +109,11 @@ export const IPC_CHANNELS = {
   ENTRY_DELETE: "entry:delete",
   ENTRY_SHOW_CONTEXT_MENU: "entry:show-context-menu",
 
+  TRASH_LIST: "trash:list",
+  TRASH_RESTORE: "trash:restore",
+  TRASH_DELETE_PERMANENTLY: "trash:delete-permanently",
+  TRASH_EMPTY: "trash:empty",
+
   HISTORY_LIST: "proposal-history:list",
   HISTORY_GET: "proposal-history:get",
   HISTORY_REVERT: "proposal-history:revert",
@@ -130,6 +141,7 @@ export const IPC_CHANNELS = {
   EVENT_EXTERNAL_CONFLICT: "file:external-conflict",
   EVENT_AGENT_EDIT_APPLIED: "agent:edit-applied",
   EVENT_PROPOSAL_HISTORY_UPDATED: "proposal-history:updated",
+  EVENT_TRASH_UPDATED: "trash:updated",
   EVENT_MCP_STATUS_CHANGED: "mcp:status-changed",
 } as const;
 
@@ -335,6 +347,7 @@ export interface IpcEventPayloadMap {
   readonly [IPC_CHANNELS.EVENT_EXTERNAL_CONFLICT]: OpenFileBuffer;
   readonly [IPC_CHANNELS.EVENT_AGENT_EDIT_APPLIED]: AgentEditAppliedEvent;
   readonly [IPC_CHANNELS.EVENT_PROPOSAL_HISTORY_UPDATED]: readonly ProposalHistorySummary[];
+  readonly [IPC_CHANNELS.EVENT_TRASH_UPDATED]: readonly TrashEntry[];
   readonly [IPC_CHANNELS.EVENT_MCP_STATUS_CHANGED]: McpStatus;
   readonly [IPC_CHANNELS.BOARD_CONVERT_REQUEST]: BoardConversionRequest;
 }
@@ -389,6 +402,12 @@ export interface SaphrenApi {
       kind: DeleteEntryKind,
     ) => Promise<TreeContextMenuAction | null>;
   };
+  trash: {
+    list: () => Promise<TrashEntry[]>;
+    restore: (id: string, options?: RestoreTrashEntryOptions) => Promise<RestoreTrashEntryResult>;
+    deletePermanently: (id: string) => Promise<TrashEntry[]>;
+    empty: () => Promise<void>;
+  };
   history: {
     list: (options?: ListProposalHistoryOptions) => Promise<ProposalHistorySummary[]>;
     get: (id: string) => Promise<ProposalHistoryEntry | null>;
@@ -425,5 +444,6 @@ export interface SaphrenApi {
   onExternalConflict: (listener: (buffer: OpenFileBuffer) => void) => Unsubscribe;
   onAgentEditApplied: (listener: (event: AgentEditAppliedEvent) => void) => Unsubscribe;
   onProposalHistoryUpdated: (listener: (entries: ProposalHistorySummary[]) => void) => Unsubscribe;
+  onTrashUpdated: (listener: (entries: TrashEntry[]) => void) => Unsubscribe;
   onMcpStatusChanged: (listener: (status: McpStatus) => void) => Unsubscribe;
 }

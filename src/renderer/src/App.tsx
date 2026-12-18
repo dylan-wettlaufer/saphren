@@ -539,6 +539,7 @@ export default function App() {
 
       {settingsModalOpen && (
         <SettingsModal
+          hasWorkspace={workspace.workspaceRoot !== null}
           themePreference={theme.preference}
           onChangeTheme={theme.setPreference}
           mcpStatus={workspace.mcpStatus}
@@ -547,11 +548,21 @@ export default function App() {
           mcpAgentsLoading={workspace.mcpAgentsLoading}
           installingAgentId={workspace.installingAgentId}
           workspaceFiles={workspace.files}
+          trashItems={workspace.trashItems}
+          trashLoading={workspace.trashLoading}
           onToggleMcp={workspace.toggleMcp}
           onRetryMcp={workspace.retryMcp}
           onRegenerateMcpToken={workspace.regenerateMcpToken}
           onRefreshAgents={workspace.refreshMcpAgents}
           onInstallAgent={workspace.installMcpAgent}
+          onRefreshTrash={workspace.refreshTrash}
+          onRestoreTrashItem={workspace.restoreTrashItem}
+          onDeleteTrashItemPermanently={workspace.deleteTrashItemPermanently}
+          onEmptyTrash={workspace.emptyTrash}
+          onOpenRestoredFile={(relPath) => {
+            setSelectedFolderPath(null);
+            void workspace.selectFile(relPath);
+          }}
           onClose={() => setSettingsModalOpen(false)}
         />
       )}

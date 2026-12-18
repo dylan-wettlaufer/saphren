@@ -12,6 +12,9 @@ import {
   type OpenFileBuffer,
   type ProposalHistoryEntry,
   type ProposalHistorySummary,
+  type RestoreTrashEntryOptions,
+  type RestoreTrashEntryResult,
+  type TrashEntry,
   type WorkspaceFileKind,
   type WorkspaceFileNode,
   type WorkspaceListItem,
@@ -175,6 +178,10 @@ export type InstallMcpAgentOutcome =
   | { readonly ok: true; readonly result: McpInstallAgentResult }
   | { readonly ok: false; readonly error: string };
 
+export type RestoreTrashItemOutcome =
+  | { readonly ok: true; readonly result: RestoreTrashEntryResult }
+  | { readonly ok: false; readonly error: string };
+
 export interface UseWorkspaceResult {
   bootstrapping: boolean;
   workspaceRoot: string | null;
@@ -199,6 +206,8 @@ export interface UseWorkspaceResult {
   historyLoading: boolean;
   revertingHistoryId: string | null;
   revertConflictGuard: ConflictedRevertHistoryResult | null;
+  trashItems: readonly TrashEntry[];
+  trashLoading: boolean;
   agentEditToasts: readonly AgentEditAppliedEvent[];
   dismissAgentEditToast: (entryId: string) => void;
   undoAgentEditToast: (entryId: string) => Promise<void>;
@@ -233,6 +242,13 @@ export interface UseWorkspaceResult {
   cancelRevertConflict: () => void;
   confirmForceRevert: () => Promise<void>;
   clearProposalHistory: () => Promise<void>;
+  refreshTrash: () => Promise<void>;
+  restoreTrashItem: (
+    id: string,
+    options?: RestoreTrashEntryOptions,
+  ) => Promise<RestoreTrashItemOutcome>;
+  deleteTrashItemPermanently: (id: string) => Promise<void>;
+  emptyTrash: () => Promise<void>;
   openFileAtMatch: (
     relPath: string,
     line: number,
@@ -291,6 +307,8 @@ export function useWorkspace(): UseWorkspaceResult {
   const [revertingHistoryId, setRevertingHistoryId] = useState<string | null>(null);
   const [revertConflictGuard, setRevertConflictGuard] =
     useState<ConflictedRevertHistoryResult | null>(null);
+  const [trashItems, setTrashItems] = useState<readonly TrashEntry[]>([]);
+  const [trashLoading, setTrashLoading] = useState(false);
   const [agentEditToasts, setAgentEditToasts] = useState<readonly AgentEditAppliedEvent[]>([]);
   const [externalConflict, setExternalConflict] = useState<ExternalConflictState | null>(null);
   const [saveError, setSaveError] = useState<SaveErrorState | null>(null);
@@ -459,6 +477,7 @@ export function useWorkspace(): UseWorkspaceResult {
       revertingHistoryIdRef.current = null;
       if (!snapshot) {
         setProposalHistory([]);
+        setTrashItems([]);
       }
     },
     [clearSelectedHistory, clearAllAgentEditToasts],
@@ -505,9 +524,13 @@ export function useWorkspace(): UseWorkspaceResult {
           setWorkspaceNotice(result.notice);
         }
         if (result.workspace) {
-          const currentHistory = await api.history.list();
+          const [currentHistory, currentTrash] = await Promise.all([
+            api.history.list(),
+            api.trash.list(),
+          ]);
           if (!cancelled) {
             setProposalHistory(currentHistory);
+            setTrashItems(currentTrash);
           }
         }
       })
@@ -707,6 +730,10 @@ export function useWorkspace(): UseWorkspaceResult {
       );
     });
 
+    const unsubTrash = api.onTrashUpdated((nextItems) => {
+      setTrashItems(nextItems);
+    });
+
     const unsubMcp = api.onMcpStatusChanged((status) => {
       setMcpStatus(status);
     });
@@ -721,6 +748,7 @@ export function useWorkspace(): UseWorkspaceResult {
       unsubExternalConflict();
       unsubAgentEditApplied();
       unsubProposalHistory();
+      unsubTrash();
       unsubMcp();
       clearAllAgentEditToasts();
     };
@@ -2057,6 +2085,61 @@ export function useWorkspace(): UseWorkspaceResult {
     [],
   );
 
+  const refreshTrash = useCallback(async () => {
+    setTrashLoading(true);
+    try {
+      const items = await window.saphren.trash.list();
+      setTrashItems(items);
+    } catch (err) {
+      setErrorMessage(getErrorMessage(err));
+    } finally {
+      setTrashLoading(false);
+    }
+  }, []);
+
+  const restoreTrashItem = useCallback(
+    async (
+      id: string,
+      options?: RestoreTrashEntryOptions,
+    ): Promise<RestoreTrashItemOutcome> => {
+      try {
+        const result = await window.saphren.trash.restore(id, options);
+        if (result.status === "restored") {
+          filesRef.current = result.files;
+          foldersRef.current = result.folders;
+          setFiles(result.files);
+          setFolders(result.folders);
+          setFileNodes(result.fileNodes);
+          setTrashItems(result.items);
+        }
+        return { ok: true, result };
+      } catch (err) {
+        return { ok: false, error: getErrorMessage(err) };
+      }
+    },
+    [],
+  );
+
+  const deleteTrashItemPermanently = useCallback(async (id: string) => {
+    setErrorMessage(null);
+    try {
+      const items = await window.saphren.trash.deletePermanently(id);
+      setTrashItems(items);
+    } catch (err) {
+      setErrorMessage(getErrorMessage(err));
+    }
+  }, []);
+
+  const emptyTrash = useCallback(async () => {
+    setErrorMessage(null);
+    try {
+      await window.saphren.trash.empty();
+      setTrashItems([]);
+    } catch (err) {
+      setErrorMessage(getErrorMessage(err));
+    }
+  }, []);
+
   const dismissWorkspaceNotice = useCallback(() => {
     setWorkspaceNotice(null);
   }, []);
@@ -2093,6 +2176,8 @@ export function useWorkspace(): UseWorkspaceResult {
     historyLoading,
     revertingHistoryId,
     revertConflictGuard,
+    trashItems,
+    trashLoading,
     agentEditToasts,
     dismissAgentEditToast,
     undoAgentEditToast,
@@ -2127,6 +2212,10 @@ export function useWorkspace(): UseWorkspaceResult {
     cancelRevertConflict,
     confirmForceRevert,
     clearProposalHistory,
+    refreshTrash,
+    restoreTrashItem,
+    deleteTrashItemPermanently,
+    emptyTrash,
     openFileAtMatch,
     createFile,
     createFolder,

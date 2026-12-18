@@ -5,14 +5,18 @@ import type {
   McpAgentsSnapshot,
   McpInstallableAgentId,
   McpStatus,
+  RestoreTrashEntryOptions,
   ThemeSource,
+  TrashEntry,
 } from "@shared/ipc";
-import type { InstallMcpAgentOutcome } from "../hooks/useWorkspace";
+import type { InstallMcpAgentOutcome, RestoreTrashItemOutcome } from "../hooks/useWorkspace";
 import { AppearanceSettingsTab } from "./AppearanceSettingsTab";
+import { TrashSvg } from "./Icons";
 import { McpSettingsTab } from "./McpSettingsTab";
 import { Tooltip } from "./Tooltip";
+import { TrashSettingsTab } from "./TrashSettingsTab";
 
-type SettingsTabId = "appearance" | "mcp";
+type SettingsTabId = "appearance" | "mcp" | "trash";
 
 interface SettingsTabMeta {
   readonly id: SettingsTabId;
@@ -22,9 +26,11 @@ interface SettingsTabMeta {
 const SETTINGS_TABS: readonly SettingsTabMeta[] = [
   { id: "appearance", label: "Appearance" },
   { id: "mcp", label: "MCP" },
+  { id: "trash", label: "Trash" },
 ];
 
 interface SettingsModalProps {
+  hasWorkspace: boolean;
   themePreference: ThemeSource;
   onChangeTheme: (next: ThemeSource) => void;
   mcpStatus: McpStatus;
@@ -33,11 +39,21 @@ interface SettingsModalProps {
   mcpAgentsLoading: boolean;
   installingAgentId: McpInstallableAgentId | null;
   workspaceFiles: readonly string[];
+  trashItems: readonly TrashEntry[];
+  trashLoading: boolean;
   onToggleMcp: () => Promise<void>;
   onRetryMcp: () => Promise<void>;
   onRegenerateMcpToken: () => Promise<void>;
   onRefreshAgents: () => Promise<void>;
   onInstallAgent: (agentId: McpInstallableAgentId) => Promise<InstallMcpAgentOutcome>;
+  onRefreshTrash: () => Promise<void>;
+  onRestoreTrashItem: (
+    id: string,
+    options?: RestoreTrashEntryOptions,
+  ) => Promise<RestoreTrashItemOutcome>;
+  onDeleteTrashItemPermanently: (id: string) => Promise<void>;
+  onEmptyTrash: () => Promise<void>;
+  onOpenRestoredFile: (relPath: string) => void;
   onClose: () => void;
 }
 
@@ -68,6 +84,7 @@ function AppearanceTabIcon() {
 }
 
 export function SettingsModal({
+  hasWorkspace,
   themePreference,
   onChangeTheme,
   mcpStatus,
@@ -76,11 +93,18 @@ export function SettingsModal({
   mcpAgentsLoading,
   installingAgentId,
   workspaceFiles,
+  trashItems,
+  trashLoading,
   onToggleMcp,
   onRetryMcp,
   onRegenerateMcpToken,
   onRefreshAgents,
   onInstallAgent,
+  onRefreshTrash,
+  onRestoreTrashItem,
+  onDeleteTrashItemPermanently,
+  onEmptyTrash,
+  onOpenRestoredFile,
   onClose,
 }: SettingsModalProps) {
   const [activeTab, setActiveTab] = useState<SettingsTabId>("appearance");
@@ -118,7 +142,7 @@ export function SettingsModal({
           <div className="flex items-center justify-between gap-2 px-4 pt-4 pb-3">
             <h2
               id="settings-modal-title"
-              className="text-[15px]/6 font-semibold tracking-[-0.01em] text-text-primary"
+              className="text-[15px]/6 font-medium tracking-[-0.01em] text-text-primary"
             >
               Settings
             </h2>
@@ -175,11 +199,18 @@ export function SettingsModal({
                   >
                     {tab.id === "appearance" ? (
                       <AppearanceTabIcon />
-                    ) : (
+                    ) : tab.id === "mcp" ? (
                       <HugeiconsIcon icon={Plug01Icon} size={16} strokeWidth={1.6} />
+                    ) : (
+                      <TrashSvg size={16} strokeWidth={1.6} />
                     )}
                   </span>
                   <span className="min-w-0 grow truncate">{tab.label}</span>
+                  {tab.id === "trash" && trashItems.length > 0 && (
+                    <span className="shrink-0 text-xs/4 tabular-nums text-text-muted">
+                      {trashItems.length}
+                    </span>
+                  )}
                 </button>
               );
             })}
@@ -235,6 +266,22 @@ export function SettingsModal({
                 onRefreshAgents={onRefreshAgents}
                 onInstallAgent={onInstallAgent}
                 onCopyErrorChange={setCopyError}
+              />
+            )}
+
+            {activeTab === "trash" && (
+              <TrashSettingsTab
+                hasWorkspace={hasWorkspace}
+                items={trashItems}
+                loading={trashLoading}
+                onRefresh={onRefreshTrash}
+                onRestore={onRestoreTrashItem}
+                onDeletePermanently={onDeleteTrashItemPermanently}
+                onEmptyTrash={onEmptyTrash}
+                onOpenRestoredFile={(relPath) => {
+                  onOpenRestoredFile(relPath);
+                  onClose();
+                }}
               />
             )}
           </div>
