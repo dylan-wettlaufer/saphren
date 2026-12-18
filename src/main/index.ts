@@ -1,6 +1,6 @@
 import { join } from "node:path";
 import { app, BrowserWindow, dialog, ipcMain, Menu, nativeTheme, shell } from "electron";
-import { ProposalHistoryStore, WorkspaceRegistry } from "@core/index";
+import { ProposalHistoryStore, TrashStore, WorkspaceRegistry } from "@core/index";
 import { McpConfigStore } from "@mcp/index";
 import {
   IPC_CHANNELS,
@@ -14,6 +14,7 @@ import {
   type ListProposalHistoryOptions,
   type McpInstallableAgentId,
   type OpenFileOptions,
+  type RestoreTrashEntryOptions,
   type RevertProposalHistoryOptions,
   type SaveActiveFileOptions,
   type TreeContextMenuAction,
@@ -85,6 +86,9 @@ function createAppController(): AppController {
   const proposalHistoryStore = new ProposalHistoryStore({
     historyDir: join(userDataDir, "proposal-history"),
   });
+  const trashStore = new TrashStore({
+    trashDir: join(userDataDir, "trash"),
+  });
   boardConverter = new ElectronBoardConverter({
     preloadPath: join(__dirname, "../preload/index.js"),
     loadConverterWindow: async (win) => {
@@ -110,6 +114,7 @@ function createAppController(): AppController {
     registry,
     mcpConfigStore,
     proposalHistoryStore,
+    trashStore,
     boardConverter,
     emit: broadcastEvent,
     onWatcherError: (error) => {
@@ -117,6 +122,9 @@ function createAppController(): AppController {
     },
     onHistoryError: (error) => {
       console.error("[saphren] proposal history error:", error);
+    },
+    onTrashError: (error) => {
+      console.error("[saphren] trash store error:", error);
     },
   });
 }
@@ -262,6 +270,17 @@ function registerIpcHandlers(appController: AppController): void {
       });
     },
   );
+
+  ipcMain.handle(IPC_CHANNELS.TRASH_LIST, () => appController.listTrash());
+  ipcMain.handle(
+    IPC_CHANNELS.TRASH_RESTORE,
+    (_event, id: string, options?: RestoreTrashEntryOptions) =>
+      appController.restoreTrashEntry(id, options),
+  );
+  ipcMain.handle(IPC_CHANNELS.TRASH_DELETE_PERMANENTLY, (_event, id: string) =>
+    appController.deleteTrashEntryPermanently(id),
+  );
+  ipcMain.handle(IPC_CHANNELS.TRASH_EMPTY, () => appController.emptyTrash());
 
   ipcMain.handle(
     IPC_CHANNELS.HISTORY_LIST,
