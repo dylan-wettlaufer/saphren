@@ -286,6 +286,57 @@ export interface WorkspaceRegistrySnapshot {
 /** Kind of workspace tree entry targeted for deletion or OS actions. */
 export type DeleteEntryKind = "file" | "folder";
 
+/** Summary of a recently deleted workspace file or folder stored in Saphren's trash. */
+export interface TrashEntry {
+  /** Unique UUID identifying this trashed item. */
+  readonly id: string;
+  /** Original forward-slash path relative to the workspace root when deleted. */
+  readonly originalPath: string;
+  /** Entry kind (`"file"` or `"folder"`). */
+  readonly kind: DeleteEntryKind;
+  /** Document kind (`"markdown"` or `"board"`) when `kind === "file"`. */
+  readonly fileKind?: WorkspaceFileKind;
+  /** ISO-8601 timestamp when the entry was moved to trash. */
+  readonly deletedAt: string;
+  /** Total size in bytes of the archived payload. */
+  readonly sizeBytes: number;
+  /** Nested visible file/subfolder counts when `kind === "folder"`. */
+  readonly folderSummary?: FolderContentSummary;
+}
+
+/** Reason why restoring a trashed item to its original path resulted in a conflict. */
+export type RestoreTrashConflictReason = "already_exists" | "ancestor_not_directory";
+
+/** Strategy for handling an existing entry at a trashed item's original path on restore. */
+type RestoreTrashConflictStrategy = "error" | "rename";
+
+/** Options controlling `trash.restore`. */
+export interface RestoreTrashEntryOptions {
+  /** How to handle an existing file or folder at `originalPath` (defaults to `"error"`). */
+  readonly onConflict?: RestoreTrashConflictStrategy;
+}
+
+/** Discriminated outcome returned by `trash.restore`. */
+export type RestoreTrashEntryResult =
+  | {
+      readonly status: "restored";
+      readonly id: string;
+      readonly originalPath: string;
+      readonly restoredPath: string;
+      readonly kind: DeleteEntryKind;
+      readonly files: readonly string[];
+      readonly folders: readonly string[];
+      readonly fileNodes: readonly WorkspaceFileNode[];
+      readonly items: readonly TrashEntry[];
+    }
+  | {
+      readonly status: "conflict";
+      readonly entry: TrashEntry;
+      readonly reason: RestoreTrashConflictReason;
+      /** Non-colliding fallback path when `reason === "already_exists"`, or `null` if unavailable. */
+      readonly suggestedPath: string | null;
+    };
+
 /** Supported installable MCP client agent IDs. */
 export type McpInstallableAgentId =
   | "claude-code"
