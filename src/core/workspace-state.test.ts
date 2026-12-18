@@ -768,7 +768,7 @@ describe("WorkspaceState direct agent writes and revert", () => {
       "projects/q4/plan.md",
       "# Q4 Plan\nLine 2\n",
       "Draft Q4 plan",
-      { origin: { source: "mcp", actor: { name: "cursor" } } },
+      { origin: { source: "cli", actor: { name: "cursor" } } },
     );
     expect(createdFile.path).toBe("projects/q4/plan.md");
     expect(createdFile.resultHash).toBe(hashContent("# Q4 Plan\nLine 2\n"));
@@ -778,6 +778,7 @@ describe("WorkspaceState direct agent writes and revert", () => {
     expect(createdFile.historyRecord).toMatchObject({
       kind: "create_file",
       path: "projects/q4/plan.md",
+      source: "cli",
       beforeContent: null,
       afterContent: "# Q4 Plan\nLine 2\n",
       addedLines: 2,

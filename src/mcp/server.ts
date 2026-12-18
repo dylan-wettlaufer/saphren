@@ -8,11 +8,14 @@ import { CORE_VERSION, getErrnoCode, type ProposalHistoryRecord } from "@core/in
 import type { AgentEditAppliedEvent, ProposalActor } from "@shared/workspace-types";
 import type { BoardConverter } from "./board-converter";
 import {
+  API_V1_PREFIX,
   DEFAULT_BIND_HOST,
   DEFAULT_BIND_PORT,
   generateMcpToken,
   MCP_PATH,
 } from "./config-store";
+import { handleApiV1Request } from "./http-api";
+import { createWorkspaceOperations, type WorkspaceOperations } from "./operations";
 import {
   registerSaphrenTools,
   type McpMutationExecutor,
@@ -50,6 +53,8 @@ export interface SaphrenMcpServerOptions {
   boardConverter?: BoardConverter;
   /** Optional callback notified whenever the number of active MCP client sessions changes. */
   onClientsChanged?: (connectedClients: number) => void;
+  /** Whether the optional `/mcp` protocol endpoint is enabled (default: `true`). `/api/v1/*` is always enabled while running. */
+  mcpEnabled?: boolean;
   /**
    * TCP port to bind on `127.0.0.1`.
    *
@@ -69,7 +74,9 @@ export interface SaphrenMcpServerOptions {
 /** Snapshot of the MCP HTTP server runtime status for main/UI reporting. */
 export interface McpServerStatus {
   readonly running: boolean;
+  readonly mcpEnabled: boolean;
   readonly url: string | null;
+  readonly apiUrl: string | null;
   readonly port: number | null;
   readonly token: string;
   readonly connectedClients: number;
@@ -296,10 +303,12 @@ export class SaphrenMcpServer {
   private readonly mutationExecutor?: McpMutationExecutor;
   private readonly boardConverter?: BoardConverter;
   private readonly onClientsChanged?: (connectedClients: number) => void;
+  private readonly operations: WorkspaceOperations;
   private readonly configuredPort: number;
   private readonly token: string;
   private readonly bindRetryAttempts: number;
   private readonly bindRetryDelayMs: number;
+  private mcpEnabled: boolean;
 
   private httpServer: Server | null = null;
   private boundPort: number | null = null;
@@ -336,18 +345,47 @@ export class SaphrenMcpServer {
     this.mutationExecutor = options.mutationExecutor;
     this.boardConverter = options.boardConverter;
     this.onClientsChanged = options.onClientsChanged;
+    this.operations = createWorkspaceOperations({
+      getWorkspaceState: options.getWorkspaceState,
+      trashItem: options.trashItem,
+      onEditApplied: options.onEditApplied,
+      mutationExecutor: options.mutationExecutor,
+      boardConverter: options.boardConverter,
+    });
+    this.mcpEnabled = options.mcpEnabled ?? true;
     this.configuredPort = options.port ?? DEFAULT_BIND_PORT;
     this.token = options.token ?? generateMcpToken();
     this.bindRetryAttempts = options.bindRetryAttempts ?? DEFAULT_BIND_RETRY_ATTEMPTS;
     this.bindRetryDelayMs = options.bindRetryDelayMs ?? DEFAULT_BIND_RETRY_DELAY_MS;
   }
 
-  /** Returns the current running status, bound URL/port, Bearer token, and active client count. */
+  /** Returns whether the optional `/mcp` endpoint is currently enabled. */
+  isMcpEnabled(): boolean {
+    return this.mcpEnabled;
+  }
+
+  /**
+   * Enables or disables the optional `/mcp` protocol endpoint dynamically while keeping
+   * the local CLI JSON API (`/api/v1/*`) listening uninterrupted.
+   */
+  async setMcpEnabled(enabled: boolean): Promise<void> {
+    if (this.mcpEnabled === enabled) {
+      return;
+    }
+    this.mcpEnabled = enabled;
+    if (!enabled) {
+      await this.closeAllMcpSessions();
+    }
+  }
+
+  /** Returns the current running status, bound URLs/port, Bearer token, and active client count. */
   getStatus(): McpServerStatus {
     const running = this.httpServer !== null && this.boundPort !== null;
     return {
       running,
+      mcpEnabled: this.mcpEnabled,
       url: running ? `http://${DEFAULT_BIND_HOST}:${this.boundPort}${MCP_PATH}` : null,
+      apiUrl: running ? `http://${DEFAULT_BIND_HOST}:${this.boundPort}${API_V1_PREFIX}` : null,
       port: running ? this.boundPort : null,
       token: this.token,
       connectedClients: running ? this.sessions.size : 0,
@@ -391,14 +429,7 @@ export class SaphrenMcpServer {
     this.httpServer = null;
     this.boundPort = null;
 
-    const activeSessions = Array.from(this.sessions.values());
-    this.sessions.clear();
-    await Promise.allSettled(
-      activeSessions.map(async (session) => {
-        await session.transport.close();
-        await session.server.close();
-      }),
-    );
+    await this.closeAllMcpSessions();
 
     if (!server) {
       return;
@@ -415,6 +446,21 @@ export class SaphrenMcpServer {
       // Tear down idle keep-alive sockets and SSE streams so shutdown never stalls.
       server.closeAllConnections();
     });
+  }
+
+  private async closeAllMcpSessions(): Promise<void> {
+    const activeSessions = Array.from(this.sessions.values());
+    if (activeSessions.length === 0) {
+      return;
+    }
+    this.sessions.clear();
+    await Promise.allSettled(
+      activeSessions.map(async (session) => {
+        await session.transport.close();
+        await session.server.close();
+      }),
+    );
+    this.onClientsChanged?.(0);
   }
 
   private createHttpServer(): Server {
@@ -492,8 +538,10 @@ export class SaphrenMcpServer {
       return;
     }
 
-    const pathname = new URL(req.url ?? "/", `http://${DEFAULT_BIND_HOST}`).pathname;
-    if (pathname !== MCP_PATH) {
+    const url = new URL(req.url ?? "/", `http://${DEFAULT_BIND_HOST}`);
+    const pathname = url.pathname;
+    const isApiRoute = pathname.startsWith(`${API_V1_PREFIX}/`);
+    if (!isApiRoute && pathname !== MCP_PATH) {
       sendJson(res, 404, { error: "Not Found" });
       return;
     }
@@ -503,8 +551,27 @@ export class SaphrenMcpServer {
         res,
         401,
         { error: "Unauthorized" },
-        { "WWW-Authenticate": 'Bearer realm="saphren-mcp"' },
+        { "WWW-Authenticate": 'Bearer realm="saphren"' },
       );
+      return;
+    }
+
+    if (isApiRoute) {
+      await handleApiV1Request(req, res, url, {
+        operations: this.operations,
+        getWorkspaceState: this.getWorkspaceState,
+        isMcpEnabled: () => this.mcpEnabled,
+        readJsonBody,
+        sendJson,
+        isPayloadTooLargeError: (err) => err instanceof PayloadTooLargeError,
+      });
+      return;
+    }
+
+    if (!this.mcpEnabled) {
+      sendJson(res, 403, {
+        error: "MCP endpoint is disabled. Enable it in Saphren Settings → MCP.",
+      });
       return;
     }
 

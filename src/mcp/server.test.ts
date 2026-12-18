@@ -262,7 +262,9 @@ describe("SaphrenMcpServer", () => {
       await server.stop();
       expect(server.getStatus()).toEqual({
         running: false,
+        mcpEnabled: true,
         url: null,
+        apiUrl: null,
         port: null,
         token: "custom-secret-token",
         connectedClients: 0,

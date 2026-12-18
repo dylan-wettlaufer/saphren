@@ -5,7 +5,9 @@ Read `docs/saphren-v0.1-spec.md` and `docs/ARCHITECTURE.md` before making archit
 
 ## Repo Layout
 - `src/core/` — Headless TypeScript domain (workspace sandbox, file I/O, file watcher, diffs, proposal state). Zero Electron or React dependencies.
-- `src/mcp/` — Local Streamable HTTP MCP server (`@modelcontextprotocol/sdk`). Depends only on `src/core/`.
+- `src/mcp/` — Local loopback HTTP server hosting the default CLI JSON API (`/api/v1/*`), shared workspace operations (`operations.ts`), and the optional Streamable HTTP MCP endpoint (`/mcp`, disabled by default). Depends only on `src/core/`.
+- `src/cli/` — Zero-dependency `saphren` CLI client calling `/api/v1/*` (`status`, `list`, `read`, `search`, `create`, `edit`, `replace`, `mkdir`, `move`, `delete`, `board create/update`, `skill install/status`).
+- `skills/saphren/` — Portable `SKILL.md` teaching coding agents to edit Markdown and `.excalidraw` boards through `saphren`.
 - `src/shared/` — Shared IPC channel names, request/response types, and event payloads.
 - `src/main/` — Thin Electron main process (BrowserWindow, IPC handlers, event forwarding, app lifecycle).
 - `src/preload/` — Thin `contextBridge` preload exposing the typed `window.saphren` API.
@@ -15,7 +17,7 @@ Read `docs/saphren-v0.1-spec.md` and `docs/ARCHITECTURE.md` before making archit
 1. **Keep the renderer dumb:** Never implement diffing, hashing, conflict detection, or filesystem logic in `src/renderer/`. All domain logic belongs in `src/core/`.
 2. **Keep `src/core/` and `src/mcp/` framework-free:** Never import `electron` or `react` in `src/core/` or `src/mcp/`.
 3. **Preserve Electron security boundaries:** Keep `contextIsolation: true`, `nodeIntegration: false`, and `sandbox: true`. All renderer ↔ main communication must use typed channels in `src/shared/ipc.ts` exposed via `src/preload/`.
-4. **No direct disk writes from MCP:** `src/mcp/` tools must never write to disk. All edits go through `propose_edit` and require explicit user approval.
+4. **Keep CLI default & MCP optional:** `src/mcp/operations.ts` shares validation, sandbox errors, and board conversion between `/api/v1/*` and `/mcp`. Keep `/mcp` disabled by default on fresh installs while `/api/v1/*` stays enabled for the `saphren` CLI.
 5. **Enforce the workspace sandbox:** Every file path must be lexically normalized, resolved relative to `workspace.root`, canonicalized via `fs.realpathSync`, and verified to stay inside `workspace.root` (including symlink escape checks).
 6. **Respect v0.1 scope:** Do not add tabs, WYSIWYG/Live Preview, per-hunk diffing, ACP chat, or canvas features unless explicitly requested.
 

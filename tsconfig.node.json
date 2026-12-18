@@ -24,9 +24,11 @@
   },
   "include": [
     "electron.vite.config.ts",
+    "vite.cli.config.ts",
     "vitest.config.ts",
     "src/core/**/*.ts",
     "src/mcp/**/*.ts",
+    "src/cli/**/*.ts",
     "src/shared/**/*.ts",
     "src/main/**/*.ts",
     "src/preload/**/*.ts"

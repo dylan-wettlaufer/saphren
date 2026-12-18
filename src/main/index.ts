@@ -298,6 +298,7 @@ function registerIpcHandlers(appController: AppController): void {
 
   ipcMain.handle(IPC_CHANNELS.MCP_START, () => appController.startMcp());
   ipcMain.handle(IPC_CHANNELS.MCP_STOP, () => appController.stopMcp());
+  ipcMain.handle(IPC_CHANNELS.MCP_RETRY, () => appController.retryMcp());
   ipcMain.handle(IPC_CHANNELS.MCP_GET_STATUS, () => appController.getMcpStatus());
   ipcMain.handle(IPC_CHANNELS.MCP_REGENERATE_TOKEN, () => appController.regenerateMcpToken());
   ipcMain.handle(IPC_CHANNELS.MCP_GET_AGENTS, () => appController.getMcpAgents());

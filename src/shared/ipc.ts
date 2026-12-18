@@ -121,6 +121,7 @@ export const IPC_CHANNELS = {
 
   MCP_START: "mcp:start",
   MCP_STOP: "mcp:stop",
+  MCP_RETRY: "mcp:retry",
   MCP_GET_STATUS: "mcp:get-status",
   MCP_REGENERATE_TOKEN: "mcp:regenerate-token",
   MCP_GET_AGENTS: "mcp:get-agents",
@@ -420,6 +421,7 @@ export interface SaphrenApi {
   mcp: {
     start: () => Promise<McpStatus>;
     stop: () => Promise<McpStatus>;
+    retry: () => Promise<McpStatus>;
     getStatus: () => Promise<McpStatus>;
     regenerateToken: () => Promise<McpStatus>;
     getAgents: () => Promise<McpAgentsSnapshot>;

@@ -235,7 +235,8 @@ const DEFAULT_PROPOSAL_SOURCE: ProposalSource = "mcp";
 const DEFAULT_PROPOSAL_ACTOR: ProposalActor = { name: "unknown" };
 
 function normalizeProposalOrigin(origin?: Partial<ProposalOrigin>): ProposalOrigin {
-  const source: ProposalSource = origin?.source === "acp" ? "acp" : DEFAULT_PROPOSAL_SOURCE;
+  const source: ProposalSource =
+    origin?.source === "acp" ? "acp" : origin?.source === "cli" ? "cli" : DEFAULT_PROPOSAL_SOURCE;
   const rawName = origin?.actor?.name?.trim() ?? "";
   const rawVersion = origin?.actor?.version?.trim() ?? "";
   const actor: ProposalActor =

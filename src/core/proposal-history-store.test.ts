@@ -190,6 +190,8 @@ describe("ProposalHistoryStore", () => {
         id: "h-del",
         kind: "delete",
         path: "obsolete.md",
+        source: "cli",
+        actor: { name: "saphren-cli" },
         beforeContent: "gone\n",
         afterContent: null,
         resultHash: null,
@@ -207,6 +209,8 @@ describe("ProposalHistoryStore", () => {
 
     const deleted = store.get(workspaceRoot, "h-del");
     expect(deleted?.kind).toBe("delete");
+    expect(deleted?.source).toBe("cli");
+    expect(deleted?.actor).toEqual({ name: "saphren-cli" });
     expect(deleted?.afterContent).toBeNull();
     expect(deleted?.diffLines).toEqual([{ type: "removed", value: "gone" }]);
   });

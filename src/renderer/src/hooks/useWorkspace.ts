@@ -2042,7 +2042,7 @@ export function useWorkspace(): UseWorkspaceResult {
     setMcpBusy(true);
     setErrorMessage(null);
     try {
-      const next = await window.saphren.mcp.start();
+      const next = await window.saphren.mcp.retry();
       setMcpStatus(next);
     } catch (err) {
       setErrorMessage(getErrorMessage(err));

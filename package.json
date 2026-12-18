@@ -4,11 +4,15 @@
   "version": "0.1.0",
   "description": "Local-first Markdown workspace alongside AI agents",
   "main": "./out/main/index.js",
+  "bin": {
+    "saphren": "./out/cli/saphren.mjs"
+  },
   "scripts": {
     "postinstall": "install-electron",
     "predev": "install-electron",
     "dev": "electron-vite dev",
-    "build": "npm run typecheck && electron-vite build",
+    "build:cli": "vite build -c vite.cli.config.ts",
+    "build": "npm run typecheck && electron-vite build && npm run build:cli",
     "prepreview": "install-electron",
     "preview": "electron-vite preview",
     "typecheck": "tsc --noEmit -p tsconfig.node.json && tsc --noEmit -p tsconfig.web.json",

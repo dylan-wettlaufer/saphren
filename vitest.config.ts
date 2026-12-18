@@ -14,6 +14,7 @@ export default defineConfig({
     include: [
       "src/core/**/*.test.ts",
       "src/mcp/**/*.test.ts",
+      "src/cli/**/*.test.ts",
       "src/main/**/*.test.ts",
       "src/shared/**/*.test.ts",
       "src/renderer/src/editor/**/*.test.ts",
