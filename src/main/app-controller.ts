@@ -113,8 +113,11 @@ export type ControllerWatcher = Pick<
   | "clearSuppressedDelete"
 >;
 
-/** Minimal MCP server interface owned by `AppController` (defaults to `SaphrenMcpServer`). */
-export type ControllerMcpServer = Pick<SaphrenMcpServer, "getStatus" | "start" | "stop">;
+/** Minimal local HTTP/MCP server interface owned by `AppController` (defaults to `SaphrenMcpServer`). */
+export type ControllerMcpServer = Pick<
+  SaphrenMcpServer,
+  "getStatus" | "start" | "stop" | "setMcpEnabled"
+>;
 
 /** Configuration and injectable dependencies for `AppController`. */
 export interface AppControllerOptions {
@@ -208,6 +211,8 @@ export class AppController {
   private pendingMcpServer: ControllerMcpServer | null = null;
   private mcpError: McpStatusError | null = null;
   private inMemoryMcpEnabled = false;
+  private desiredMcpEnabled = false;
+  private mcpShuttingDown = false;
   private inMemoryMcpToken: string | null = null;
 
   private workspaceGeneration = 0;
@@ -1837,7 +1842,8 @@ export class AppController {
       };
     }
     const status = this.mcpServer.getStatus();
-    if (!status.running) {
+    const mcpActive = status.running && status.mcpEnabled;
+    if (!mcpActive) {
       return {
         running: false,
         enabled,
@@ -1862,37 +1868,41 @@ export class AppController {
   }
 
   /**
-   * Auto-starts the local MCP server on app startup when persisted config has `enabled: true`.
+   * Starts the local HTTP server on app startup so the CLI JSON API (`/api/v1/*`)
+   * is always available by default, while honoring persisted `mcp.json` `enabled`
+   * state (defaults to `false`) for the optional `/mcp` endpoint.
    * Surfaces port conflicts via `McpStatus.error` without throwing.
    */
   async bootstrapMcp(): Promise<McpStatus> {
     if (this.disposed) {
       return this.getMcpStatus();
     }
-    if (!this.mcpConfigStore) {
-      return this.getMcpStatus();
-    }
-
-    const config = this.mcpConfigStore.getConfig();
-    if (!config.enabled) {
-      const status = this.getMcpStatus();
-      this.emit(IPC_CHANNELS.EVENT_MCP_STATUS_CHANGED, status);
-      return status;
-    }
-
-    return this.startMcpWithOptions({ persistEnabled: false });
+    const mcpEnabled = this.mcpConfigStore
+      ? this.mcpConfigStore.getConfig().enabled
+      : this.inMemoryMcpEnabled;
+    return this.startMcpWithOptions({ persistEnabled: false, mcpEnabled });
   }
 
   /**
-   * Starts the local Streamable HTTP MCP server using the persisted Bearer token
-   * (or explicit/in-memory token), persists `enabled: true`, and pushes `mcp:status-changed`.
+   * Enables the optional Streamable HTTP MCP endpoint (`/mcp`), starting the local
+   * HTTP server if it is not already running, persists `enabled: true`, and pushes
+   * `mcp:status-changed`.
    */
   async startMcp(): Promise<McpStatus> {
-    return this.startMcpWithOptions({ persistEnabled: true });
+    return this.startMcpWithOptions({ persistEnabled: true, mcpEnabled: true });
   }
 
   /**
-   * Stops the running MCP server, closes active sessions, persists `enabled: false`,
+   * Retries starting the local HTTP server after a bind failure while preserving
+   * the persisted MCP `enabled` state (never silently enabling `/mcp`).
+   */
+  async retryMcp(): Promise<McpStatus> {
+    return this.bootstrapMcp();
+  }
+
+  /**
+   * Disables the optional MCP endpoint (`/mcp`) and closes active MCP sessions while
+   * keeping the local CLI JSON API (`/api/v1/*`) running. Persists `enabled: false`
    * and pushes `mcp:status-changed`.
    */
   async stopMcp(): Promise<McpStatus> {
@@ -1903,13 +1913,15 @@ export class AppController {
       return this.mcpStopPromise;
     }
 
-    const stopTask = this.stopMcpInternal({ emitChange: true, persistEnabled: true }).finally(
-      () => {
-        if (this.mcpStopPromise === stopTask) {
-          this.mcpStopPromise = null;
-        }
-      },
-    );
+    const stopTask = this.stopMcpInternal({
+      emitChange: true,
+      persistEnabled: true,
+      shutdownServer: false,
+    }).finally(() => {
+      if (this.mcpStopPromise === stopTask) {
+        this.mcpStopPromise = null;
+      }
+    });
     this.mcpStopPromise = stopTask;
     return stopTask;
   }
@@ -1982,7 +1994,7 @@ export class AppController {
       this.boardConverter?.dispose?.();
       await Promise.all([
         this.stopWatcher(),
-        this.stopMcpInternal({ emitChange: false, persistEnabled: false }),
+        this.stopMcpInternal({ emitChange: false, persistEnabled: false, shutdownServer: true }),
       ]);
       this.workspaceState = null;
       this.activeWorkspaceMeta = null;
@@ -1991,8 +2003,17 @@ export class AppController {
     return this.disposePromise;
   }
 
-  private async startMcpWithOptions(options: { persistEnabled: boolean }): Promise<McpStatus> {
+  private async startMcpWithOptions(options: {
+    persistEnabled: boolean;
+    mcpEnabled: boolean;
+  }): Promise<McpStatus> {
     this.assertNotDisposed();
+
+    this.desiredMcpEnabled = options.mcpEnabled;
+    if (options.persistEnabled) {
+      this.mcpConfigStore?.setEnabled(options.mcpEnabled);
+      this.inMemoryMcpEnabled = options.mcpEnabled;
+    }
 
     if (this.mcpRegeneratePromise) {
       await this.mcpRegeneratePromise.catch(() => {});
@@ -2002,18 +2023,34 @@ export class AppController {
       await this.mcpStopPromise;
       this.assertNotDisposed();
     }
-    if (this.mcpServer?.getStatus().running) {
-      if (options.persistEnabled) {
-        this.mcpConfigStore?.setEnabled(true);
-        this.inMemoryMcpEnabled = true;
+    if (this.mcpStartPromise) {
+      await this.mcpStartPromise;
+      this.assertNotDisposed();
+      if (this.mcpServer?.getStatus().running) {
+        const wasEnabled = this.mcpServer.getStatus().mcpEnabled;
+        await this.mcpServer.setMcpEnabled(this.desiredMcpEnabled);
+        const status = this.getMcpStatus();
+        if (wasEnabled !== this.desiredMcpEnabled && !this.disposed) {
+          this.emit(IPC_CHANNELS.EVENT_MCP_STATUS_CHANGED, status);
+        }
+        return status;
       }
       return this.getMcpStatus();
     }
-    if (this.mcpStartPromise) {
-      return this.mcpStartPromise;
+    if (this.mcpServer?.getStatus().running) {
+      const wasEnabled = this.mcpServer.getStatus().mcpEnabled;
+      await this.mcpServer.setMcpEnabled(this.desiredMcpEnabled);
+      const status = this.getMcpStatus();
+      if (wasEnabled !== this.desiredMcpEnabled && !this.disposed) {
+        this.emit(IPC_CHANNELS.EVENT_MCP_STATUS_CHANGED, status);
+      }
+      return status;
     }
 
-    const startTask = this.startMcpInternal(options).finally(() => {
+    const startTask = this.startMcpInternal({
+      persistEnabled: false,
+      mcpEnabled: this.desiredMcpEnabled,
+    }).finally(() => {
       if (this.mcpStartPromise === startTask) {
         this.mcpStartPromise = null;
       }
@@ -2022,11 +2059,15 @@ export class AppController {
     return startTask;
   }
 
-  private async startMcpInternal(options: { persistEnabled: boolean }): Promise<McpStatus> {
+  private async startMcpInternal(options: {
+    persistEnabled: boolean;
+    mcpEnabled: boolean;
+  }): Promise<McpStatus> {
     this.mcpError = null;
+    this.desiredMcpEnabled = options.mcpEnabled;
     if (options.persistEnabled) {
-      this.mcpConfigStore?.setEnabled(true);
-      this.inMemoryMcpEnabled = true;
+      this.mcpConfigStore?.setEnabled(options.mcpEnabled);
+      this.inMemoryMcpEnabled = options.mcpEnabled;
     }
 
     const targetPort = this.resolveConfiguredMcpPort();
@@ -2036,6 +2077,7 @@ export class AppController {
       getWorkspaceState: () => this.getWorkspaceState(),
       mutationExecutor: this.createMcpMutationExecutor(),
       boardConverter: this.boardConverter,
+      mcpEnabled: this.desiredMcpEnabled,
       onClientsChanged: () => {
         if (this.mcpServer === server && !this.disposed) {
           this.emit(IPC_CHANNELS.EVENT_MCP_STATUS_CHANGED, this.getMcpStatus());
@@ -2057,22 +2099,22 @@ export class AppController {
       if (this.disposed) {
         throw new Error("AppController has been disposed");
       }
-      if (this.mcpStopPromise) {
-        // Startup was cancelled by an explicit stopMcp() call.
+      if (this.mcpShuttingDown) {
+        // Startup was aborted by dispose() or token rotation.
         return this.getMcpStatus();
       }
       if (err instanceof McpPortInUseError) {
         this.mcpError = {
           code: "PortInUse",
           port: err.port,
-          message: `Port ${err.port} is already in use by another process. Free port ${err.port} and click Retry to start the local MCP server.`,
+          message: `Port ${err.port} is already in use by another process. Free port ${err.port} and click Retry to start the local API server.`,
         };
       } else {
         const detail = err instanceof Error ? err.message : String(err);
         this.mcpError = {
           code: "StartFailed",
           port: targetPort > 0 ? targetPort : null,
-          message: `Could not start local MCP server: ${detail}`,
+          message: `Could not start local API server: ${detail}`,
         };
       }
       const failedStatus = this.getMcpStatus();
@@ -2084,7 +2126,7 @@ export class AppController {
       this.pendingMcpServer = null;
     }
 
-    if (this.disposed || this.mcpStopPromise) {
+    if (this.disposed || this.mcpShuttingDown) {
       await server.stop().catch(() => {});
       if (this.disposed) {
         throw new Error("AppController has been disposed");
@@ -2092,6 +2134,8 @@ export class AppController {
       return this.getMcpStatus();
     }
 
+    // Apply latest desired MCP toggle in case startMcp()/stopMcp() ran while binding.
+    await server.setMcpEnabled(this.desiredMcpEnabled);
     this.mcpServer = server;
     this.mcpError = null;
     const status = this.getMcpStatus();
@@ -2103,31 +2147,56 @@ export class AppController {
   private async stopMcpInternal(options: {
     emitChange: boolean;
     persistEnabled: boolean;
+    shutdownServer: boolean;
   }): Promise<McpStatus> {
     this.mcpError = null;
     if (options.persistEnabled) {
+      this.desiredMcpEnabled = false;
       this.mcpConfigStore?.setEnabled(false);
       this.inMemoryMcpEnabled = false;
     }
 
-    // Abort any in-flight startup bind retry loop immediately.
-    if (this.pendingMcpServer) {
-      await this.pendingMcpServer.stop().catch(() => {});
-    }
-
-    if (this.mcpStartPromise) {
-      try {
-        await this.mcpStartPromise;
-      } catch {
-        // Ignore startup failure when stopping.
+    if (!options.shutdownServer) {
+      if (this.mcpStartPromise) {
+        try {
+          await this.mcpStartPromise;
+        } catch {
+          // Ignore startup failure when disabling MCP.
+        }
       }
+      if (this.mcpServer?.getStatus().running) {
+        await this.mcpServer.setMcpEnabled(false);
+      }
+      const status = this.getMcpStatus();
+      if (options.emitChange && !this.disposed) {
+        this.emit(IPC_CHANNELS.EVENT_MCP_STATUS_CHANGED, status);
+      }
+      return status;
     }
 
-    const server = this.mcpServer;
-    this.mcpServer = null;
+    this.mcpShuttingDown = true;
+    try {
+      // Abort any in-flight startup bind retry loop immediately.
+      if (this.pendingMcpServer) {
+        await this.pendingMcpServer.stop().catch(() => {});
+      }
 
-    if (server) {
-      await server.stop();
+      if (this.mcpStartPromise) {
+        try {
+          await this.mcpStartPromise;
+        } catch {
+          // Ignore startup failure when shutting down.
+        }
+      }
+
+      const server = this.mcpServer;
+      this.mcpServer = null;
+
+      if (server) {
+        await server.stop();
+      }
+    } finally {
+      this.mcpShuttingDown = false;
     }
 
     const status = this.getMcpStatus();
@@ -2148,7 +2217,9 @@ export class AppController {
       this.assertNotDisposed();
     }
 
-    const wasRunning = Boolean(this.mcpServer?.getStatus().running);
+    const prevStatus = this.mcpServer?.getStatus();
+    const wasRunning = Boolean(prevStatus?.running);
+    const wasMcpEnabled = Boolean(prevStatus?.mcpEnabled);
 
     if (this.mcpConfigStore) {
       this.mcpConfigStore.regenerateToken();
@@ -2162,9 +2233,13 @@ export class AppController {
     }
 
     if (wasRunning) {
-      await this.stopMcpInternal({ emitChange: false, persistEnabled: false });
+      await this.stopMcpInternal({
+        emitChange: false,
+        persistEnabled: false,
+        shutdownServer: true,
+      });
       this.assertNotDisposed();
-      return this.startMcpInternal({ persistEnabled: false });
+      return this.startMcpInternal({ persistEnabled: false, mcpEnabled: wasMcpEnabled });
     }
 
     const status = this.getMcpStatus();

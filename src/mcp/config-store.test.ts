@@ -25,7 +25,7 @@ describe("McpConfigStore", () => {
     const storeA = new McpConfigStore({ configFilePath });
 
     const first = storeA.getConfig();
-    expect(first.enabled).toBe(true);
+    expect(first.enabled).toBe(false);
     expect(first.port).toBe(DEFAULT_BIND_PORT);
     expect(first.token).toMatch(/^[a-f0-9]{64}$/);
     expect(fs.existsSync(configFilePath)).toBe(true);
@@ -45,11 +45,11 @@ describe("McpConfigStore", () => {
     const store = new McpConfigStore({ configFilePath });
 
     const initial = store.getConfig();
-    const disabled = store.setEnabled(false);
-    expect(disabled).toEqual({ ...initial, enabled: false });
+    const enabled = store.setEnabled(true);
+    expect(enabled).toEqual({ ...initial, enabled: true });
 
     const rotated = store.regenerateToken();
-    expect(rotated.enabled).toBe(false);
+    expect(rotated.enabled).toBe(true);
     expect(rotated.port).toBe(DEFAULT_BIND_PORT);
     expect(rotated.token).toMatch(/^[a-f0-9]{64}$/);
     expect(rotated.token).not.toBe(initial.token);
@@ -69,7 +69,7 @@ describe("McpConfigStore", () => {
 
     const store = new McpConfigStore({ configFilePath });
     const recovered = store.getConfig();
-    expect(recovered.enabled).toBe(true);
+    expect(recovered.enabled).toBe(false);
     expect(recovered.port).toBe(DEFAULT_BIND_PORT);
     expect(recovered.token).toMatch(/^[a-f0-9]{64}$/);
     expect(fs.readFileSync(`${configFilePath}.corrupt`, "utf8")).toBe("{ not valid json");

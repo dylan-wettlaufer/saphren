@@ -68,7 +68,37 @@ saphren/
   - If current content hash equals `baseHash` → writes `proposedContent` atomically to disk, updates open buffer if active, removes proposal → `Accepted`
   - If current content hash differs from `baseHash` → returns `Conflicted` state (UI shows Keep My Edits vs. Overwrite with Proposal)
 
-## 3. Local MCP Server (`src/mcp/`)
+## 3. Local HTTP API & Optional MCP Server (`src/mcp/`)
+
+- **Transport & Default Mode:** A single local loopback HTTP server binds strictly to `127.0.0.1:4721` with `Host`/`Origin` allowlisting and constant-time `Bearer` token authentication. The **CLI JSON API (`/api/v1/*`) is enabled by default** whenever Saphren is running. The **MCP endpoint (`/mcp`) coexists on the same server and is disabled by default** (`enabled: false` in newly created `<userData>/mcp.json`). Enabling/disabling MCP toggles `/mcp` dynamically (returning `403` and closing MCP sessions when disabled) without interrupting `/api/v1/*`.
+- **Shared Operations (`src/mcp/operations.ts`):** Both `/api/v1/*` (`src/mcp/http-api.ts`) and `/mcp` (`src/mcp/tools.ts`) delegate to the same Zod schemas, sandbox error mapping, `expectedBaseHash` conflict guards, `BoardConverter` orchestration, and `McpMutationExecutor`.
+- **Provenance:** CLI mutations attach `source: "cli"` with optional `X-Saphren-Actor` / `X-Saphren-Actor-Version` headers. MCP mutations attach `source: "mcp"` with `initialize` handshake `clientInfo`.
+
+### CLI JSON API (`/api/v1/*`)
+
+| **Method** | **Path** | **Purpose** |
+|---|---|---|
+| `GET` | `/api/v1/status` | Health, workspace-open, and MCP-enabled status |
+| `GET` | `/api/v1/files` | Lists `.md`/`.excalidraw` files and folders (`?subpath=`) |
+| `GET` | `/api/v1/file` | Reads live buffer or disk file (`?path=`) with `contentHash` |
+| `GET` | `/api/v1/search` | Case-insensitive substring search across `.md` files (`?query=`) |
+| `POST` | `/api/v1/files/create` | Creates a `.md` file (auto-creates parent folders) |
+| `POST` | `/api/v1/files/edit` | Applies a full-file `.md` edit with optional `expectedBaseHash` |
+| `POST` | `/api/v1/folders/create` | Creates a folder (auto-creates parent folders) |
+| `POST` | `/api/v1/entries/move` | Moves or renames a `.md`/`.excalidraw` file or folder |
+| `POST` | `/api/v1/entries/delete` | Moves a file or folder to OS Trash |
+| `POST` | `/api/v1/boards/create` | Creates a `.excalidraw` board (Mermaid, elements, or empty) |
+| `POST` | `/api/v1/boards/update` | Updates a `.excalidraw` board (`replace` or `append`) |
+
+### `saphren` CLI (`src/cli/`) & Portable Skill (`skills/saphren/SKILL.md`)
+
+- Built to `out/cli/saphren.mjs` via `vite build -c vite.cli.config.ts` with zero external runtime dependencies.
+- Discovers `port` and `token` automatically from `<userData>/mcp.json` (overridable via `--url`/`--token`/`--config` or `SAPHREN_URL`/`SAPHREN_TOKEN`/`SAPHREN_CONFIG`).
+- Exit codes: `0` success, `1` validation/usage/workspace error, `2` connection/auth error, `3` conflict (`StaleBaseHash`, `AlreadyExists`, `WorkspaceChanged`, or skill target conflict).
+- Supports `replace` (read live buffer → exact match replacement → write with `expectedBaseHash`) for surgical Markdown edits.
+- Supports `saphren skill install` (symlinks by default, or `--copy`) into `~/.agents/skills/saphren` and `~/.claude/skills/saphren`, plus `saphren skill status`.
+
+### Optional MCP Server (`/mcp`)
 
 - **Transport:** Streamable HTTP (`@modelcontextprotocol/sdk` using `McpServer` + `StreamableHTTPServerTransport` over Node's `http` server) listening strictly on `http://127.0.0.1:4721/mcp`. On `EADDRINUSE` during startup, retries briefly (~500ms) before surfacing a non-blocking port-busy retry state rather than hopping to a random port.
 - **Persistence & Lifecycle:** Persists `{ enabled, port, token }` atomically in `<userData>/mcp.json` with `0600` permissions (`McpConfigStore`). Auto-starts on app launch when `enabled: true` and stays enabled across quit/reopen so connected agents survive restarts.

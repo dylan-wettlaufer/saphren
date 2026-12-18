@@ -96,8 +96,8 @@ export type SaveActiveFileResult =
       readonly diskHash: string | null;
     };
 
-/** Origin protocol that applied an agent change (`"mcp"` today, `"acp"` for future in-app chat). */
-export type ProposalSource = "mcp" | "acp";
+/** Origin protocol that applied an agent change (`"cli"` default, `"mcp"` optional, `"acp"` future in-app chat). */
+export type ProposalSource = "mcp" | "cli" | "acp";
 
 /** Identity of the agent/client session that applied a change. */
 export interface ProposalActor {

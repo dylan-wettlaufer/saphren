@@ -14,6 +14,9 @@ export const DEFAULT_BIND_ADDR = `${DEFAULT_BIND_HOST}:${DEFAULT_BIND_PORT}`;
 /** HTTP path where the Streamable HTTP MCP endpoint is mounted. */
 export const MCP_PATH = "/mcp";
 
+/** HTTP path prefix where the local CLI/JSON API is mounted. */
+export const API_V1_PREFIX = "/api/v1";
+
 const MCP_FILE_MODE = 0o600;
 
 /** Persisted local MCP server configuration stored in `userData/mcp.json`. */
@@ -102,7 +105,7 @@ export class McpConfigStore {
 
   /**
    * Returns the persisted MCP config, creating and saving a fresh default config
-   * (`enabled: true`, `port: 4721`, random 256-bit hex token) on first launch or
+   * (`enabled: false`, `port: 4721`, random 256-bit hex token) on first launch or
    * after backing up a malformed file.
    */
   getConfig(): McpConfig {
@@ -115,7 +118,7 @@ export class McpConfigStore {
     return loaded;
   }
 
-  /** Persists whether the local MCP server should auto-start on launch. */
+  /** Persists whether the optional MCP endpoint should be enabled on launch. */
   setEnabled(enabled: boolean): McpConfig {
     const current = this.getConfig();
     if (current.enabled === enabled) {
@@ -147,7 +150,7 @@ export class McpConfigStore {
     } catch (err) {
       if (getErrnoCode(err) === "ENOENT") {
         const initial: McpConfig = {
-          enabled: true,
+          enabled: false,
           port: DEFAULT_BIND_PORT,
           token: this.generateTokenFn(),
         };
@@ -176,7 +179,7 @@ export class McpConfigStore {
     }
 
     const recovered: McpConfig = {
-      enabled: true,
+      enabled: false,
       port: DEFAULT_BIND_PORT,
       token: this.generateTokenFn(),
     };

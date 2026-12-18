@@ -32,7 +32,7 @@ const VALID_HISTORY_KINDS: ReadonlySet<string> = new Set<ProposalHistoryKind>([
   "delete",
 ]);
 
-const VALID_SOURCES: ReadonlySet<string> = new Set<ProposalSource>(["mcp", "acp"]);
+const VALID_SOURCES: ReadonlySet<string> = new Set<ProposalSource>(["mcp", "cli", "acp"]);
 
 /** Persisted accepted proposal record stored on disk (diffLines and canRevert computed on read). */
 export interface ProposalHistoryRecord extends Omit<ProposalHistorySummary, "canRevert"> {
